@@ -16,7 +16,11 @@ Cookie 播放，不绕付费墙、不接灰色源。
 
 ## 拿到 IPA
 
-推送到 `main` 分支后，GitHub Actions 会在云端 Mac 上自动编译
+⚠️ **首次需手动建一次 workflow 文件**（Muse 的 GitHub 应用没有
+workflows 权限，无法代建）：在 GitHub 打开仓库 →
+`Add file → Create new file`，文件名填 `.github/workflows/build-ios.yml`，
+把仓库里 `ios-app/build-ios.workflow.yml` 的内容粘贴进去并提交。
+之后每次推送到 `main`，GitHub Actions 都会在云端 Mac 上自动编译
 **未签名 IPA**：
 
 1. 打开仓库的 **Actions** 页 → 最新一次 `Build iOS IPA (unsigned)` 运行
