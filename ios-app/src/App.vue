@@ -9,11 +9,12 @@ import {
 } from './services/sources'
 import { httpRequest } from './services/http'
 import type { Cookies, LyricsLine, Playlist, Song } from './services/types'
-import { STYLE_PACKS, isStylePackId, type StylePackId } from './stylePacks'
+import { STYLE_PACKS, migrateStylePackId, type StylePackId } from './stylePacks'
 
 /* ============================================================
-   Xmusic 2.0 手机端 · 竖屏减法设计
+   Xmusic 2.5 手机端 · 主/播放融合双组合
    每屏一个焦点：主页=一张封面，播放页=一句歌词。
+   组合一=封面墙中央卡放大进播放；组合二=全屏歌词律动舞台，可切换。
    常驻控件只有两个：顶部灵动岛 + 底部一条玻璃胶囊。
    其余功能（搜索/导入/歌单/风格包/播放方式/Cookie/每日）
    全部收进底部抽屉与长按菜单。音源逻辑在 services/，未改动。
@@ -51,7 +52,7 @@ const lyricMode = ref<'framed' | 'glow'>('framed')
 
 /* 风格包：五套整套切换（主界面+播放界面配套），持久化 */
 const stylePack = ref<StylePackId>((() => {
-  try { const v = localStorage.getItem('xmusic-style-pack'); return isStylePackId(v) ? v : 'free' } catch { return 'free' }
+  try { return migrateStylePackId(localStorage.getItem('xmusic-style-pack')) } catch { return 'free' }
 })())
 const packName = computed(() => STYLE_PACKS.find(p => p.id === stylePack.value)?.name ?? '')
 const packFlash = ref('')
@@ -82,10 +83,139 @@ function showToast(msg: string) {
   toastTimer = window.setTimeout(() => (toast.value = ''), 3200)
 }
 
+
+/* ---------- 2.4 主/播放融合双组合（可切换，持久化） ----------
+   wall  = 组合一：封面墙 + 中央卡，点中央卡放大进播放页
+   stage = 组合二：全屏歌词律动舞台，主页与播放页同一舞台 */
+type FusionMode = 'wall' | 'stage'
+const fusionMode = ref<FusionMode>(load('xmusic.fusionMode', 'wall'))
+function setFusionMode(m: FusionMode) {
+  fusionMode.value = m
+  save('xmusic.fusionMode', m)
+  showToast(m === 'wall' ? '组合一 · 封面墙中央卡' : '组合二 · 全屏歌词舞台')
+}
+const expanding = ref(false)
+
+/* 封面加载失败记录：失败/无封面时走雾面渐变占位，绝不露黑框 */
+const brokenCovers = ref<Set<string>>(new Set())
+function coverOk(song: Song | null | undefined): boolean {
+  return !!song?.coverUrl && !brokenCovers.value.has(song.id)
+}
+function markCoverBroken(song: Song) {
+  if (brokenCovers.value.has(song.id)) return
+  const nextSet = new Set(brokenCovers.value); nextSet.add(song.id)
+  brokenCovers.value = nextSet
+}
+
+/* ---------- 2.4 用户上传壁纸（视频/图片）与背景合二为一 ----------
+   上传后自动切到「壁纸画布」并作为全 App 背景；objectURL 即时生效，
+   Blob 存 IndexedDB 持久化，图片另存压缩 dataURL 到 localStorage 兜底，
+   小视频也尝试 dataURL；任一恢复成功即可跨重启保留。 */
+interface CustomWallpaper { kind: 'image' | 'video'; url: string; name: string }
+const customWallpaper = ref<CustomWallpaper | null>(null)
+const wallpaperInput = ref<HTMLInputElement | null>(null)
+let wallpaperObjectUrl = ''
+function idbWallpaper(mode: 'get' | 'put' | 'delete', value?: unknown): Promise<unknown> {
+  return new Promise((resolve) => {
+    try {
+      const open = indexedDB.open('xmusic-wallpaper', 1)
+      open.onupgradeneeded = () => { open.result.createObjectStore('kv') }
+      open.onerror = () => resolve(null)
+      open.onsuccess = () => {
+        const db = open.result
+        const tx = db.transaction('kv', mode === 'get' ? 'readonly' : 'readwrite')
+        const store = tx.objectStore('kv')
+        const req = mode === 'get' ? store.get('custom')
+          : mode === 'put' ? store.put(value, 'custom') : store.delete('custom')
+        req.onsuccess = () => { resolve(req.result ?? null); db.close() }
+        req.onerror = () => { resolve(null); db.close() }
+      }
+    } catch { resolve(null) }
+  })
+}
+function setWallpaperUrl(kind: 'image' | 'video', url: string, name: string, isObjectUrl: boolean) {
+  if (wallpaperObjectUrl) URL.revokeObjectURL(wallpaperObjectUrl)
+  wallpaperObjectUrl = isObjectUrl ? url : ''
+  customWallpaper.value = { kind, url, name }
+}
+async function restoreWallpaper() {
+  const saved = await idbWallpaper('get') as { kind: 'image' | 'video'; name: string; blob: Blob } | null
+  if (saved?.blob) {
+    setWallpaperUrl(saved.kind, URL.createObjectURL(saved.blob), saved.name || '我的壁纸', true)
+    return
+  }
+  try {
+    const raw = localStorage.getItem('xmusic.customWallpaperData')
+    if (raw) {
+      const d = JSON.parse(raw) as { kind: 'image' | 'video'; name: string; dataUrl: string }
+      if (d.dataUrl) setWallpaperUrl(d.kind, d.dataUrl, d.name || '我的壁纸', false)
+    }
+  } catch { /* 忽略 */ }
+}
+function persistWallpaperDataUrl(kind: 'image' | 'video', name: string, file: File) {
+  const saveData = (dataUrl: string) => {
+    try { localStorage.setItem('xmusic.customWallpaperData', JSON.stringify({ kind, name, dataUrl })) }
+    catch { /* 超配额则只靠 IndexedDB */ }
+  }
+  if (kind === 'video') {
+    if (file.size > 2_500_000) return
+    const r = new FileReader(); r.onload = () => saveData(String(r.result)); r.readAsDataURL(file)
+    return
+  }
+  // 图片压缩到最长边 1080 再存 dataURL，尽量塞进 localStorage
+  const url = URL.createObjectURL(file)
+  const img = new Image()
+  img.onload = () => {
+    URL.revokeObjectURL(url)
+    const scale = Math.min(1, 1080 / Math.max(img.width, img.height))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(img.width * scale))
+    canvas.height = Math.max(1, Math.round(img.height * scale))
+    canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height)
+    try { saveData(canvas.toDataURL('image/jpeg', 0.82)) } catch { /* 忽略 */ }
+  }
+  img.onerror = () => URL.revokeObjectURL(url)
+  img.src = url
+}
+async function onWallpaperFile(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  const kind = file.type.startsWith('video/') ? 'video'
+    : file.type.startsWith('image/') ? 'image' : null
+  if (!kind) { showToast('请选择图片或视频作为壁纸'); return }
+  setWallpaperUrl(kind, URL.createObjectURL(file), file.name, true)
+  setStylePack('wallpaper') // 自动设为壁纸背景，界面与壁纸合二为一
+  panel.value = ''
+  showToast('已设为壁纸背景')
+  void idbWallpaper('put', { kind, name: file.name, blob: file })
+  persistWallpaperDataUrl(kind, file.name, file)
+}
+async function clearWallpaper() {
+  if (wallpaperObjectUrl) URL.revokeObjectURL(wallpaperObjectUrl)
+  wallpaperObjectUrl = ''
+  customWallpaper.value = null
+  try { localStorage.removeItem('xmusic.customWallpaperData') } catch { /* 忽略 */ }
+  await idbWallpaper('delete')
+  showToast('已恢复默认壁纸')
+}
+function pickWallpaper() { wallpaperInput.value?.click() }
+
 const activePlaylist = computed(
   () => playlists.value.find((p) => p.id === activePlaylistId.value) ?? playlists.value[0] ?? null,
 )
 const wallTracks = computed(() => activePlaylist.value?.tracks ?? [])
+/** 组合一封面墙格子：真实封面 + 雾面星点填充格（不露空框），至少 20 格 */
+const wallCells = computed(() => {
+  const tracks = wallTracks.value.slice(0, 24)
+  const total = Math.max(20, Math.ceil(tracks.length / 4) * 4)
+  return Array.from({ length: total }, (_, i) => ({
+    key: tracks[i] ? `t-${tracks[i]!.id}-${i}` : `fill-${i}`,
+    song: tracks[i] ?? null,
+    seed: i,
+  }))
+})
 const selectedIdx = computed(() => wallTracks.value.findIndex(s => s.id === selected.value?.id))
 const peekPrev = computed(() => wallTracks.value.length > 1
   ? wallTracks.value[(selectedIdx.value - 1 + wallTracks.value.length) % wallTracks.value.length] : null)
@@ -239,6 +369,21 @@ const splitTokens = computed(() => {
       }, [])
 })
 
+/* ---------- 2.4 歌词逐字弹簧律动 ----------
+   按当前行起止时间估算逐字进度：已唱字点亮、当前字弹簧跳动、未唱字雾化。 */
+const lyricChars = computed(() => Array.from(currentLine.value?.text ?? current.value?.title ?? ''))
+const activeCharIndex = computed(() => {
+  if (!currentLine.value || !lyricChars.value.length) return -1
+  const start = currentLine.value.timeMs
+  const end = nextLine.value?.timeMs ?? start + 4000
+  const ratio = Math.max(0, Math.min(1, (progress.value * 1000 - start) / Math.max(600, end - start)))
+  return Math.min(lyricChars.value.length - 1, Math.floor(ratio * lyricChars.value.length))
+})
+/** 组合二主页舞台歌词：有当前行用当前行，否则用焦点歌曲名 */
+const stageChars = computed(() => current.value && currentLine.value
+  ? lyricChars.value
+  : Array.from(selected.value?.title ?? ''))
+
 function fmt(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) sec = 0
   const m = Math.floor(sec / 60)
@@ -306,6 +451,21 @@ function tapHero() {
   if (!selected.value) return
   if (current.value?.id === selected.value.id) view.value = 'now'
   else playSong(selected.value, wallTracks.value)
+}
+/** 组合一：点中央卡——播放并放大飞入播放页（与主页同一张封面连续过渡） */
+function tapCentral() {
+  if (!selected.value || expanding.value) return
+  const song = selected.value
+  expanding.value = true
+  if (current.value?.id !== song.id) void playSong(song, wallTracks.value)
+  window.setTimeout(() => { view.value = 'now'; expanding.value = false }, 460)
+}
+/** 组合二：点全屏歌词舞台——没在播先播焦点歌，随后进入同一舞台的播放页 */
+function tapStage() {
+  if (current.value) { view.value = 'now'; return }
+  if (!selected.value) return
+  void playSong(selected.value, wallTracks.value)
+  view.value = 'now'
 }
 function next(auto = false) {
   if (!queue.value.length) {
@@ -570,6 +730,7 @@ function pad(n: number) { return String(n).padStart(2, '0') }
 
 onMounted(() => {
   if (wallTracks.value.length) selected.value = wallTracks.value[0]
+  void restoreWallpaper()
 })
 </script>
 
@@ -577,9 +738,15 @@ onMounted(() => {
   <div class="app" :class="[`pack-${stylePack}`, `view-${view}`]"
     @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @click.capture="onClickCapture">
     <!-- 背景层：随风格包与焦点封面走 -->
-    <video v-if="stylePack === 'wallpaper'" class="bg bg-video" :src="defaultWallpaperMobile" autoplay muted loop playsinline /><div v-else class="bg" :style="selected ? coverStyle(selected) : {}" />
+    <!-- 用户上传壁纸优先：视频/图片与界面背景合二为一；否则壁纸包用默认视频，其余包用焦点封面雾化 -->
+    <video v-if="customWallpaper?.kind === 'video'" class="bg bg-video" :src="customWallpaper.url"
+      autoplay muted loop playsinline preload="auto" disablepictureinpicture />
+    <div v-else-if="customWallpaper?.kind === 'image'" class="bg bg-custom-image"
+      :style="{ backgroundImage: `url(&quot;${customWallpaper.url}&quot;)` }" />
+    <video v-else-if="stylePack === 'wallpaper'" class="bg bg-video" :src="defaultWallpaperMobile"
+      autoplay muted loop playsinline preload="auto" disablepictureinpicture />
+    <div v-else class="bg" :style="selected && coverOk(selected) ? coverStyle(selected) : {}" />
     <div class="bg-veil" />
-    <div v-if="stylePack === 'stardust'" class="stars" aria-hidden="true"><i v-for="n in 26" :key="n" :style="{ left: `${(n * 37) % 100}%`, top: `${(n * 53) % 72}%`, opacity: 0.25 + (n % 5) * 0.14 }" /></div>
 
     <!-- 拾音灯边缘光：播放时四边随强调色呼吸（今晚抖音学习融入，不占布局） -->
     <div v-if="playing" class="edge-glow" aria-hidden="true" />
@@ -607,6 +774,11 @@ onMounted(() => {
         <button class="pack-name" @click="panel = 'styles'">{{ packName }} ⌄</button>
       </header>
 
+      <div v-if="wallTracks.length" class="fusion-switch" role="tablist" aria-label="主播放融合组合">
+        <button :class="{ on: fusionMode === 'wall' }" @click="setFusionMode('wall')">组合一 · 封面墙</button>
+        <button :class="{ on: fusionMode === 'stage' }" @click="setFusionMode('stage')">组合二 · 歌词舞台</button>
+      </div>
+
       <div v-if="!wallTracks.length" class="empty">
         <p class="empty-kicker">XMUSIC</p>
         <h1>雾里还没有歌</h1>
@@ -617,79 +789,78 @@ onMounted(() => {
         </div>
       </div>
 
-      <section v-else-if="selected" class="hero" :key="stylePack + selected.id">
-        <!-- 邻居封面只在边缘探头，点按换焦点 -->
-        <button v-if="peekPrev && (stylePack === 'slant' || stylePack === 'free')" class="peek peek-l" aria-label="上一首"
-          :style="coverStyle(peekPrev)" @click="selected = peekPrev" />
-        <button v-if="peekNext && (stylePack === 'slant' || stylePack === 'free')" class="peek peek-r" aria-label="下一首"
-          :style="coverStyle(peekNext)" @click="selected = peekNext" />
-
-        <template v-if="stylePack === 'slant'">
-          <p class="hero-index">{{ pad(selectedIdx + 1) }} <span>/ {{ pad(wallTracks.length) }}</span></p>
-          <div class="hero-cover slant-cover" :style="coverStyle(selected)" role="button" aria-label="播放"
-            @click="tapHero"
-            @touchstart.passive="pressStart($event, selected)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
-            @mousedown="pressStart($event, selected)" @mouseup="pressEnd" @mouseleave="pressEnd">
-            <span v-if="!selected.coverUrl" class="cover-initial">{{ initial(selected) }}</span>
-          </div>
-          <h1 class="hero-title slant-title">{{ selected.title }}</h1>
-          <p class="hero-artist slant-artist">{{ selected.artist }}</p>
-        </template>
-
-        <template v-else-if="stylePack === 'misthand'">
-          <p class="mist-vertical">{{ selected.artist }}</p>
-          <div class="hero-cover mist-cover" :style="coverStyle(selected)" role="button" aria-label="播放"
-            @click="tapHero"
-            @touchstart.passive="pressStart($event, selected)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
-            @mousedown="pressStart($event, selected)" @mouseup="pressEnd" @mouseleave="pressEnd">
-            <span v-if="!selected.coverUrl" class="cover-initial">{{ initial(selected) }}</span>
-          </div>
-          <h1 class="hero-title mist-title">{{ selected.title }}</h1>
-          <p class="mist-hand">{{ current?.id === selected.id && currentLine ? currentLine.text : '雾里写字，歌在慢慢散开' }}</p>
-        </template>
-
-        <template v-else-if="stylePack === 'stardust'">
-          <div class="star-diamond" aria-hidden="true" />
-          <p class="hero-index star-index">{{ pad(selectedIdx + 1) }} <span>/ {{ pad(wallTracks.length) }}</span></p>
-          <div class="hero-cover star-cover" :style="coverStyle(selected)" role="button" aria-label="播放"
-            @click="tapHero"
-            @touchstart.passive="pressStart($event, selected)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
-            @mousedown="pressStart($event, selected)" @mouseup="pressEnd" @mouseleave="pressEnd">
-            <span v-if="!selected.coverUrl" class="cover-initial">{{ initial(selected) }}</span>
-            <span class="anchors" aria-hidden="true"><i /><i /><i /><i /></span>
-          </div>
-          <h1 class="hero-title star-title">{{ selected.title }}</h1>
-          <p class="hero-artist star-artist">{{ selected.artist }}</p>
-        </template>
-
-        <template v-else-if="stylePack === 'wallpaper'">
-          <div class="wp-clock"><span>XMUSIC</span><b>{{ clockText }}</b></div>
-          <div class="wp-center" role="button" aria-label="播放" @click="tapHero"
-            @touchstart.passive="pressStart($event, selected)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
-            @mousedown="pressStart($event, selected)" @mouseup="pressEnd" @mouseleave="pressEnd">
-            <p class="wp-lyric">{{ current?.id === selected.id && currentLine ? currentLine.text : selected.title }}</p>
-            <p class="wp-sub">{{ selected.title }} · {{ selected.artist }}</p>
-          </div>
-        </template>
-
-        <template v-else>
-          <p class="hero-index">{{ pad(selectedIdx + 1) }} <span>/ {{ pad(wallTracks.length) }}</span></p>
-          <div class="free-stage">
-            <div class="hero-cover free-cover" :style="coverStyle(selected)" role="button" aria-label="播放"
-              @click="tapHero"
-              @touchstart.passive="pressStart($event, selected)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
-              @mousedown="pressStart($event, selected)" @mouseup="pressEnd" @mouseleave="pressEnd">
-              <span v-if="!selected.coverUrl" class="cover-initial">{{ initial(selected) }}</span>
+      <!-- 组合一：封面墙 + 中央卡放大进播放 -->
+      <section v-else-if="selected && fusionMode === 'wall'" class="fusion-wall" :class="{ expanding }">
+        <div class="wall-grid" aria-label="封面墙">
+          <template v-for="cell in wallCells" :key="cell.key">
+            <button v-if="cell.song" class="wall-cell"
+              :class="{ on: cell.song.id === selected.id, nocover: !coverOk(cell.song) }"
+              :aria-label="cell.song.title"
+              @click="cell.song.id === selected.id ? tapCentral() : (selected = cell.song)"
+              @touchstart.passive="pressStart($event, cell.song)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
+              @mousedown="pressStart($event, cell.song)" @mouseup="pressEnd" @mouseleave="pressEnd">
+              <img v-if="coverOk(cell.song)" class="cover-fill" :src="cell.song.coverUrl" alt="" draggable="false"
+                @error="markCoverBroken(cell.song)" />
+              <span v-else class="cell-fallback">
+                <i v-for="n in 6" :key="n" class="cell-star"
+                  :style="{ left: `${(cell.seed * 29 + n * 17) % 88 + 4}%`, top: `${(cell.seed * 41 + n * 23) % 82 + 6}%` }" />
+                <b>{{ initial(cell.song) }}</b>
+              </span>
+            </button>
+            <div v-else class="wall-cell fill" aria-hidden="true">
+              <span class="cell-fallback">
+                <i v-for="n in 7" :key="n" class="cell-star"
+                  :style="{ left: `${(cell.seed * 31 + n * 19) % 88 + 4}%`, top: `${(cell.seed * 43 + n * 27) % 82 + 6}%`, opacity: 0.3 + (n % 4) * 0.16 }" />
+              </span>
             </div>
-            <div class="free-reflect" :style="coverStyle(selected)" aria-hidden="true" />
+          </template>
+        </div>
+
+        <div class="central-wrap">
+          <p class="hero-index">{{ pad(selectedIdx + 1) }} <span>/ {{ pad(wallTracks.length) }}</span></p>
+          <div class="central-card" :class="[`central-${stylePack}`, { nocover: !coverOk(selected) }]"
+            role="button" aria-label="播放并进入播放页" @click="tapCentral"
+            @touchstart.passive="pressStart($event, selected)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
+            @mousedown="pressStart($event, selected)" @mouseup="pressEnd" @mouseleave="pressEnd">
+            <img v-if="coverOk(selected)" class="cover-fill" :src="selected.coverUrl" alt="" draggable="false"
+              @error="markCoverBroken(selected)" />
+            <span v-else class="cell-fallback big">
+              <i v-for="n in 12" :key="n" class="cell-star"
+                :style="{ left: `${(n * 37) % 90 + 3}%`, top: `${(n * 53) % 86 + 4}%` }" />
+              <b>{{ initial(selected) }}</b>
+            </span>
           </div>
-          <h1 class="hero-title free-title">{{ selected.title }}</h1>
+          <h1 class="hero-title central-title">{{ selected.title }}</h1>
           <p class="hero-artist">{{ selected.artist }}</p>
           <p v-if="current?.id === selected.id && currentLine" class="free-lyric">{{ currentLine.text }}</p>
-        </template>
+          <p v-else-if="stylePack === 'misthand'" class="mist-hand">雾里写字，歌在慢慢散开</p>
+          <p v-else-if="stylePack === 'wallpaper'" class="wp-sub">{{ clockText }} · 点中央封面进入播放</p>
+        </div>
       </section>
 
-      <p v-if="wallTracks.length" class="hint-line">左右滑切歌 · 上滑播放页 · 长按菜单</p>
+      <!-- 组合二：全屏歌词律动舞台（主页即舞台，点按进播放页同一舞台） -->
+      <section v-else-if="selected" class="fusion-stage" role="button" aria-label="进入播放页"
+        @click="tapStage"
+        @touchstart.passive="pressStart($event, current ?? selected)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
+        @mousedown="pressStart($event, current ?? selected)" @mouseup="pressEnd" @mouseleave="pressEnd">
+        <span class="stage-ring" :class="{ on: playing }" aria-hidden="true" />
+        <span class="stage-disc" :class="{ spin: playing, nocover: !coverOk(current ?? selected) }">
+          <img v-if="coverOk(current ?? selected)" class="cover-fill" :src="(current ?? selected)!.coverUrl" alt=""
+            draggable="false" @error="markCoverBroken((current ?? selected)!)" />
+          <b v-else>{{ initial(current ?? selected) }}</b>
+        </span>
+        <p class="stage-dim fusion-dim">{{ prevLine?.text ?? '' }}</p>
+        <div class="stage-current lyric-spring fusion-lyric" :key="currentLineIndex + (current?.id ?? selected.id)">
+          <span v-for="(ch, i) in stageChars" :key="i" class="lyr-ch"
+            :class="{ sung: !current || !currentLine || i < activeCharIndex, active: !!current && i === activeCharIndex && playing }"
+            :style="{ animationDelay: `${i * 55}ms` }">{{ ch === ' ' ? ' ' : ch }}</span>
+        </div>
+        <p class="stage-dim fusion-dim">{{ nextLine?.text ?? '' }}</p>
+        <p class="fusion-song">{{ (current ?? selected).title }} · {{ (current ?? selected).artist }}</p>
+        <p class="fusion-tip">{{ current ? '点按进入播放页' : '点按播放并进入舞台' }}</p>
+      </section>
+
+      <p v-if="wallTracks.length" class="hint-line">{{ fusionMode === 'wall' ? '点墙选歌 · 点中央卡放大播放' : '逐字律动 · 点舞台进播放页' }} · 左右滑切歌</p>
     </main>
 
     <!-- ===== 播放页：一句歌词 ===== -->
@@ -698,10 +869,10 @@ onMounted(() => {
         @click="lyricMode = lyricMode === 'framed' ? 'glow' : 'framed'">
         {{ lyricMode === 'framed' ? '取景框' : '辉光' }}
       </button>
-      <div v-if="current" class="stage" :key="stylePack"
+      <div v-if="current" class="stage" :class="{ 'stage-fusion': fusionMode === 'stage' }" :key="stylePack + fusionMode"
         @touchstart.passive="pressStart($event, current)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
         @mousedown="pressStart($event, current)" @mouseup="pressEnd" @mouseleave="pressEnd">
-        <div v-if="stylePack === 'stardust'" class="star-diamond now-diamond" aria-hidden="true" />
+        <div v-if="stylePack === 'rhythm'" class="rhythm-bar" aria-hidden="true" />
         <p v-if="stylePack === 'wallpaper'" class="now-clock">{{ clockText }}</p>
         <p v-if="stylePack === 'misthand'" class="mist-vertical now-vertical">{{ current.artist }}</p>
 
@@ -710,7 +881,7 @@ onMounted(() => {
           <div class="split" :key="currentLineIndex">
             <span v-for="(t, i) in splitTokens" :key="i" class="split-token"
               :class="{ key: i === Math.floor(splitTokens.length / 2) }"
-              :style="{ transform: `rotate(${i % 2 ? 3 : -4}deg) translateY(${(i % 3) * 8}px)`, animationDelay: `${i * 45}ms` }">{{ t }}</span>
+              :style="{ '--rot': `${i % 2 ? 3 : -4}deg`, '--ty': `${(i % 3) * 8}px`, animationDelay: `${i * 60}ms` }">{{ t }}</span>
           </div>
           <p class="stage-dim">{{ nextLine?.text ?? '' }}</p>
         </template>
@@ -725,7 +896,11 @@ onMounted(() => {
         </template>
         <template v-else>
           <p class="stage-dim">{{ prevLine?.text ?? '' }}</p>
-          <p class="stage-current" :key="currentLineIndex">{{ currentLine?.text ?? current.title }}</p>
+          <div class="stage-current lyric-spring" :key="currentLineIndex">
+            <span v-for="(ch, i) in lyricChars" :key="i" class="lyr-ch"
+              :class="{ sung: !currentLine || i < activeCharIndex, active: i === activeCharIndex && playing }"
+              :style="{ animationDelay: `${i * 55}ms` }">{{ ch === ' ' ? ' ' : ch }}</span>
+          </div>
           <p v-if="currentLine?.translation" class="stage-trans">{{ currentLine.translation }}</p>
           <p class="stage-dim">{{ nextLine?.text ?? '' }}</p>
         </template>
@@ -777,6 +952,8 @@ onMounted(() => {
       </div>
     </Transition>
 
+    <input ref="wallpaperInput" type="file" accept="image/*,video/*" hidden @change="onWallpaperFile" />
+
     <!-- ===== 抽屉 / 面板：所有次级功能收在这里 ===== -->
     <Transition name="sheet">
       <div v-if="panel" class="sheet-mask" @click.self="panel = ''">
@@ -805,6 +982,9 @@ onMounted(() => {
               <button @click="cyclePlayMode"><b>{{ PLAY_MODE_ICONS[playMode] }}</b><span>{{ PLAY_MODE_LABELS[playMode] }}</span></button>
               <button v-if="capsuleSong" @click="addSongToPlaylist(capsuleSong)"><b>♡</b><span>当前入歌单</span></button>
               <button @click="panel = 'stems'"><b>◍</b><span>人声/伴奏 · {{ stemLabel }}</span></button>
+              <button @click="pickWallpaper"><b>▣</b><span>上传壁纸</span></button>
+              <button @click="setFusionMode(fusionMode === 'wall' ? 'stage' : 'wall')">
+                <b>⇄</b><span>{{ fusionMode === 'wall' ? '组合二舞台' : '组合一封面墙' }}</span></button>
               <button @click="panel = 'settings'"><b>⚙</b><span>会员 Cookie</span></button>
             </div>
             <p class="hint">手势：左右滑切歌 · 上滑进播放页 · 下滑返回 · 长按封面/胶囊出歌曲菜单。</p>
@@ -814,10 +994,23 @@ onMounted(() => {
           <template v-else-if="panel === 'styles'">
             <button v-for="p in STYLE_PACKS" :key="p.id" class="style-card" :class="{ on: p.id === stylePack }"
               @click="setStylePack(p.id); panel = ''">
-              <span class="style-thumb" :class="`thumb-${p.id}`" :style="selected ? coverStyle(selected) : {}" />
+              <span class="style-thumb" :class="`thumb-${p.id}`" :style="coverOk(selected) ? coverStyle(selected!) : {}" />
               <span class="style-meta"><b>{{ p.name }}</b><small>{{ p.hint }}</small></span>
               <span v-if="p.id === stylePack" class="style-check">✓</span>
             </button>
+            <p class="sheet-sub">主 / 播放融合组合</p>
+            <div class="seg">
+              <button :class="{ active: fusionMode === 'wall' }" @click="setFusionMode('wall')">组合一 · 封面墙中央卡</button>
+              <button :class="{ active: fusionMode === 'stage' }" @click="setFusionMode('stage')">组合二 · 歌词舞台</button>
+            </div>
+            <p class="sheet-sub">我的壁纸（图片 / 视频，与界面合二为一）</p>
+            <div class="row">
+              <button class="cta grow-cta" @click="pickWallpaper">上传壁纸并设为背景</button>
+              <button v-if="customWallpaper" class="cta ghost" @click="clearWallpaper">恢复默认</button>
+            </div>
+            <p class="hint">{{ customWallpaper
+              ? `当前壁纸：${customWallpaper.name}（${customWallpaper.kind === 'video' ? '视频' : '图片'}），已保存到本机，重启后自动恢复。`
+              : '上传后自动切到壁纸画布并作为全 App 背景，保存在本机（IndexedDB / dataURL），重启后自动恢复。' }}</p>
             <button class="cta wide ghost-cta" @click="randomStylePack(); panel = ''">⚄ 随机换一套</button>
             <p class="hint">一套风格同时决定主界面与播放界面，一键整套切换；不满意就随机换一套。</p>
           </template>
@@ -1081,13 +1274,13 @@ onMounted(() => {
   margin: 14px 0 0; text-align: center; max-width: 80vw; line-height: 1.65; }
 .pack-misthand .peek { filter: grayscale(1) brightness(.92); opacity: .55; height: 120px; }
 
-/* ---- 星尘选框 stardust ---- */
-.pack-stardust { --accent: #aebfff; }
-.pack-stardust .bg { opacity: .3; filter: blur(70px) saturate(1.5) hue-rotate(18deg); }
-.pack-stardust .bg-veil { background: radial-gradient(110% 78% at 50% 38%, rgba(27,44,85,.66), rgba(5,9,20,.97) 76%); }
+/* ---- 律动海报 rhythm ---- */
+.pack-rhythm { --accent: #aebfff; }
+.pack-rhythm .bg { opacity: .3; filter: blur(70px) saturate(1.5) hue-rotate(18deg); }
+.pack-rhythm .bg-veil { background: radial-gradient(110% 78% at 50% 38%, rgba(27,44,85,.66), rgba(5,9,20,.97) 76%); }
 .stars { position: absolute; inset: 0; pointer-events: none; }
 .stars i { position: absolute; width: 2.5px; height: 2.5px; border-radius: 50%; background: #dfe8ff; }
-.star-diamond { position: absolute; left: 50%; top: 44%; width: min(82vw, 336px); aspect-ratio: 1;
+.rhythm-diamond-removed { position: absolute; left: 50%; top: 44%; width: min(82vw, 336px); aspect-ratio: 1;
   border: 1px solid rgba(190,205,255,.4); transform: translate(-50%,-50%) rotate(45deg); pointer-events: none; }
 .star-index { position: relative; z-index: 2; }
 .star-cover { width: min(66vw, 270px); aspect-ratio: 1; z-index: 2;
@@ -1098,7 +1291,7 @@ onMounted(() => {
 .anchors i:nth-child(3) { right: -6px; bottom: -6px; } .anchors i:nth-child(4) { left: -6px; bottom: -6px; }
 .star-title { font-weight: 300; letter-spacing: .34em; text-indent: .34em; font-size: clamp(28px, 8vw, 38px); }
 .star-artist { letter-spacing: .4em; text-indent: .4em; }
-.pack-stardust .peek { width: 52px; height: 52px; top: 42%; border: 1px solid rgba(190,205,255,.4); }
+.pack-rhythm .peek { width: 52px; height: 52px; top: 42%; border: 1px solid rgba(190,205,255,.4); }
 
 /* ---- 壁纸画布 wallpaper（全屏封面=壁纸） ---- */
 .pack-wallpaper { --accent: #ffffff; }
@@ -1140,8 +1333,8 @@ onMounted(() => {
 
 .pack-misthand .stage-current { font-family: var(--serif); font-style: italic; font-weight: 500; }
 .now-vertical { top: 16%; }
-.pack-stardust .stage { text-align: center; align-items: center; }
-.pack-stardust .stage-current { font-weight: 300; letter-spacing: .14em;
+.pack-rhythm .stage { text-align: center; align-items: center; }
+.pack-rhythm .stage-current { font-weight: 300; letter-spacing: .14em;
   text-shadow: 0 0 26px rgba(150,175,255,.85), 0 0 60px rgba(120,150,255,.45); }
 .now-diamond { top: 46%; }
 .pack-wallpaper .stage { text-align: center; align-items: center; }
@@ -1245,7 +1438,7 @@ onMounted(() => {
   background-size: cover; background-position: center; background-color: #232b3a; }
 .thumb-slant { clip-path: polygon(0 0, 100% 0, 84% 100%, 0 100%); border-radius: 0; }
 .thumb-misthand { filter: grayscale(1); border: 4px solid #fbfbfa; border-radius: 2px; transform: rotate(-2deg); }
-.thumb-stardust { border: 1px solid #aebfff; box-shadow: 0 0 18px rgba(120,150,255,.55); border-radius: 2px; }
+.thumb-rhythm { border: 1px solid #aebfff; box-shadow: 0 0 18px rgba(120,150,255,.55); border-radius: 2px; }
 .thumb-wallpaper { border-radius: 16px; }
 .thumb-free { border: 1.5px solid rgba(240,166,216,.9); border-radius: 4px; }
 .style-meta { flex: 1; display: flex; flex-direction: column; gap: 3px; }
@@ -1338,4 +1531,209 @@ onMounted(() => {
 .pack-toast { letter-spacing: .22em; }
 .toast-enter-active, .toast-leave-active { transition: all .4s var(--ease); }
 .toast-enter-from, .toast-leave-to { opacity: 0; transform: translateX(-50%) translateY(-12px); }
+
+/* ================= 2.4：封面填满 / 空格美化 / 壁纸稳定 / 逐字弹簧 / 双组合 ================= */
+/* 封面一律 object-fit 填满，提亮，不露黑底 */
+.cover-fill { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.hero-cover, .central-card, .wall-cell, .stage-disc { overflow: hidden; }
+.mist-cover, .central-misthand {
+  border: 6px solid #fbfbfa; filter: none;
+  background: linear-gradient(150deg, #eef0ee, #cfd6d2 55%, #aebbb8);
+  box-shadow: 0 40px 84px rgba(30,30,34,.30);
+}
+.central-misthand .cover-fill, .mist-cover .cover-fill {
+  filter: brightness(1.22) saturate(1.08) contrast(.95) grayscale(.18);
+}
+.star-cover, .central-rhythm {
+  background: radial-gradient(120% 120% at 30% 20%, #33477e, #16224a 55%, #0a1230);
+  border: 1px solid rgba(223,232,255,.65);
+}
+.central-rhythm .cover-fill, .star-cover .cover-fill { filter: brightness(1.14) saturate(1.12); }
+.central-slant .cover-fill { filter: brightness(1.08) saturate(1.1); }
+.central-free { border: 1.5px solid rgba(240,166,216,.85);
+  box-shadow: 0 34px 90px rgba(0,0,0,.7), 0 0 44px rgba(232,121,198,.28); }
+.central-wallpaper { border: 1px solid rgba(255,255,255,.35);
+  box-shadow: 0 34px 90px rgba(0,0,0,.65); }
+.central-slant { clip-path: polygon(0 0, 100% 0, 88% 100%, 0 100%); border-radius: 2px !important; }
+.central-misthand { transform: rotate(-2deg); border-radius: 3px !important; }
+.central-rhythm { overflow: visible; border-radius: 3px !important;
+  box-shadow: 0 0 0 7px rgba(10,18,40,.35), 0 0 58px rgba(120,150,255,.45), 0 34px 80px rgba(0,0,0,.65); }
+
+/* 无封面/填充格：雾面渐变 + 星点，绝不露空框黑框 */
+.cell-fallback { position: absolute; inset: 0; display: grid; place-items: center;
+  background:
+    radial-gradient(90% 90% at 25% 15%, rgba(190,205,255,.5), transparent 55%),
+    radial-gradient(80% 80% at 80% 85%, rgba(240,166,216,.38), transparent 55%),
+    linear-gradient(155deg, #3a4a72, #1d2a4d 52%, #101a36); }
+.pack-misthand .cell-fallback {
+  background:
+    radial-gradient(90% 90% at 25% 15%, rgba(255,255,255,.85), transparent 55%),
+    linear-gradient(155deg, #e8ebe8, #c3ccc8 55%, #9fb0ab); }
+.cell-fallback b { font-family: var(--serif); font-size: 30px; font-weight: 500;
+  color: rgba(255,255,255,.88); text-shadow: 0 4px 22px rgba(0,0,0,.45); }
+.pack-misthand .cell-fallback b { color: rgba(25,26,30,.72); text-shadow: none; }
+.cell-fallback.big b { font-size: 76px; }
+.cell-star { position: absolute; width: 3px; height: 3px; border-radius: 50%;
+  background: #e6eeff; box-shadow: 0 0 7px 1px rgba(190,205,255,.85); opacity: .8; }
+.pack-misthand .cell-star { background: #fff; box-shadow: 0 0 7px 1px rgba(255,255,255,.9); }
+
+/* 壁纸画布去抖：视频钉死全屏、无过渡/缩放动画、独立合成层 */
+.bg-video { inset: 0; width: 100%; height: 100%; object-fit: cover;
+  transform: translateZ(0); backface-visibility: hidden; will-change: transform;
+  transition: none; animation: none; pointer-events: none; }
+.bg-custom-image { inset: 0; filter: brightness(.94) saturate(1.05); opacity: 1;
+  background-size: cover; background-position: center; transition: opacity .6s var(--ease); }
+.pack-wallpaper .bg { transition: opacity .6s var(--ease); }
+.pack-wallpaper .hero, .pack-wallpaper .fusion-wall, .pack-wallpaper .fusion-stage { animation: none; }
+/* 通用入场去抖：只淡入+微位移，不再缩放/模糊整屏 */
+@keyframes heroIn { from { opacity: 0; transform: translateY(8px); } }
+@keyframes lineIn { from { opacity: 0; transform: translateY(10px); } }
+
+/* 双组合切换 */
+.fusion-switch { position: relative; z-index: 6; display: flex; gap: 6px; justify-content: center;
+  padding: 12px 24px 0; }
+.fusion-switch button { font-size: 11.5px; letter-spacing: .14em; color: var(--sub);
+  padding: 7px 14px; border-radius: 999px; border: 1px solid rgba(140,150,170,.32);
+  background: rgba(14,18,26,.32); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  transition: all .4s var(--ease); }
+.pack-misthand .fusion-switch button { background: rgba(255,255,255,.45); }
+.fusion-switch button.on { color: var(--ink); border-color: var(--accent);
+  box-shadow: 0 0 18px rgba(240,166,216,.28); }
+.pack-misthand .fusion-switch button.on { color: #191a1e; border-color: rgba(25,26,30,.55); box-shadow: none; }
+
+/* 组合一：封面墙 + 中央卡 */
+.fusion-wall { flex: 1; position: relative; display: flex; align-items: center; justify-content: center;
+  padding: 6px 20px 8px; animation: heroIn .55s var(--ease); }
+.wall-grid { position: absolute; inset: 2px 14px 6px; display: grid;
+  grid-template-columns: repeat(4, 1fr); grid-auto-rows: 1fr; gap: 8px;
+  opacity: .52; filter: saturate(.92) brightness(.9);
+  -webkit-mask-image: radial-gradient(88% 82% at 50% 46%, #000 46%, transparent 96%);
+  mask-image: radial-gradient(88% 82% at 50% 46%, #000 46%, transparent 96%);
+  transition: opacity .45s var(--ease), filter .45s var(--ease); }
+.wall-cell { position: relative; border-radius: 12px; padding: 0; min-height: 0;
+  background: linear-gradient(155deg, #3a4a72, #16224a);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.14); transition: box-shadow .35s var(--ease); }
+.wall-cell .cover-fill { filter: brightness(1.1) saturate(1.06); }
+.pack-misthand .wall-cell .cover-fill { filter: brightness(1.22) grayscale(.2); }
+.pack-rhythm .wall-cell { border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(190,205,255,.45); }
+.pack-slant .wall-cell { border-radius: 2px; clip-path: polygon(0 0, 100% 0, 90% 100%, 0 100%); }
+.wall-cell.on { box-shadow: inset 0 0 0 2px var(--accent), 0 0 22px rgba(240,166,216,.5); }
+.wall-cell.fill { pointer-events: none; }
+.central-wrap { position: relative; z-index: 2; display: flex; flex-direction: column;
+  align-items: center; padding: 0 10px; }
+.central-wrap .hero-index { margin-bottom: 16px; text-shadow: 0 2px 14px rgba(0,0,0,.6); }
+.central-card { position: relative; width: min(60vw, 252px); aspect-ratio: 1; border-radius: 16px;
+  background: linear-gradient(155deg, #46557c, #1d2a4d);
+  box-shadow: 0 36px 92px rgba(0,0,0,.72);
+  transition: transform .46s cubic-bezier(.3,1.25,.4,1), opacity .46s var(--ease), border-radius .46s var(--ease);
+  cursor: pointer; }
+.central-card:active { transform: scale(.978); }
+.central-card .cover-fill { filter: brightness(1.13) saturate(1.08); border-radius: inherit; }
+.central-title { margin-top: 24px; text-shadow: 0 6px 34px rgba(0,0,0,.55); }
+.pack-misthand .central-title { text-shadow: none; font-family: var(--serif); font-weight: 500; }
+.pack-rhythm .central-title { font-weight: 300; letter-spacing: .3em; text-indent: .3em; }
+.pack-slant .central-title { font-style: italic; font-weight: 900; transform: skewX(-6deg); }
+/* 中央卡放大飞入播放页 */
+.fusion-wall.expanding .central-card { transform: scale(2.15); opacity: 0; border-radius: 4px; }
+.fusion-wall.expanding .wall-grid { opacity: 0; filter: blur(10px) brightness(.7); }
+.fusion-wall.expanding .central-title,
+.fusion-wall.expanding .hero-artist,
+.fusion-wall.expanding .hero-index { opacity: 0; transition: opacity .3s var(--ease); }
+
+/* 组合二：全屏歌词律动舞台 */
+.fusion-stage { flex: 1; position: relative; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; text-align: center;
+  padding: 10px 9vw 6px; gap: 22px; cursor: pointer; animation: heroIn .55s var(--ease); }
+.stage-ring { position: absolute; left: 50%; top: 46%; width: min(86vw, 360px); aspect-ratio: 1;
+  border-radius: 50%; border: 1px solid rgba(255,255,255,.16);
+  transform: translate(-50%,-50%); pointer-events: none; }
+.stage-ring.on { animation: ringPulse 2.4s ease-in-out infinite; }
+@keyframes ringPulse {
+  0%,100% { transform: translate(-50%,-50%) scale(1); opacity: .5; }
+  50% { transform: translate(-50%,-50%) scale(1.07); opacity: 1; } }
+.stage-disc { position: relative; width: 92px; height: 92px; border-radius: 50%; flex: none;
+  background: linear-gradient(155deg, #46557c, #1d2a4d);
+  box-shadow: 0 22px 54px rgba(0,0,0,.6), inset 0 0 0 2px rgba(255,255,255,.25);
+  display: grid; place-items: center; }
+.stage-disc b { font-family: var(--serif); font-size: 34px; color: rgba(255,255,255,.9); }
+.stage-disc .cover-fill { filter: brightness(1.13); }
+.stage-disc.spin { animation: spin 14s linear infinite; }
+.fusion-lyric { font-size: clamp(38px, 11vw, 54px); text-align: center; }
+.fusion-dim { text-align: center; max-width: 84vw; }
+.fusion-song { margin: 2px 0 0; font-size: 13px; letter-spacing: .24em; color: var(--sub); }
+.fusion-tip { margin: 0; font-size: 11px; letter-spacing: .3em; color: var(--sub); opacity: .7; }
+.stage-fusion .stage-current { font-size: clamp(38px, 11vw, 54px); }
+
+/* 歌词逐字弹簧跳动 */
+.lyric-spring { display: flex; flex-wrap: wrap; }
+.pack-rhythm .lyric-spring, .pack-wallpaper .lyric-spring,
+.fusion-stage .lyric-spring { justify-content: center; }
+.lyr-ch { display: inline-block; opacity: .42;
+  animation: lyrSpring .66s cubic-bezier(.34,1.8,.4,1) both;
+  transition: opacity .3s var(--ease), color .3s var(--ease); will-change: transform; }
+.lyr-ch.sung { opacity: 1; }
+.lyr-ch.active { opacity: 1; color: var(--accent);
+  text-shadow: 0 0 24px var(--accent);
+  animation: lyrSpring .66s cubic-bezier(.34,1.8,.4,1) both,
+             lyrPulse .46s ease-in-out infinite alternate; }
+.pack-misthand .lyr-ch.active { color: #191a1e; text-shadow: 0 6px 20px rgba(25,26,30,.35); }
+@keyframes lyrSpring {
+  0% { transform: translateY(16px) scale(.8) rotate(-3deg); }
+  45% { transform: translateY(-11px) scale(1.16) rotate(1.5deg); }
+  70% { transform: translateY(4px) scale(.96) rotate(-.6deg); }
+  100% { transform: translateY(0) scale(1) rotate(0); } }
+@keyframes lyrPulse {
+  from { transform: translateY(0) scale(1.04); }
+  to { transform: translateY(-8px) scale(1.17); } }
+.split-token { transform: rotate(var(--rot, 0deg)) translateY(var(--ty, 0));
+  animation: tokenSpring .66s cubic-bezier(.34,1.8,.4,1) both; }
+@keyframes tokenSpring {
+  0% { transform: rotate(var(--rot,0deg)) translateY(calc(var(--ty,0px) + 18px)) scale(.82); opacity: .3; }
+  45% { transform: rotate(var(--rot,0deg)) translateY(calc(var(--ty,0px) - 10px)) scale(1.13); opacity: 1; }
+  100% { transform: rotate(var(--rot,0deg)) translateY(var(--ty,0px)) scale(1); opacity: 1; } }
+.frame-ch { animation: lyrSpring .66s cubic-bezier(.34,1.8,.4,1) both; }
+
+/* 小封面占位渐变（歌单/搜索/胶囊/风格缩略图不露黑框） */
+.pl-cover, .track-cover, .result-cover, .capsule-cover, .island-cover, .style-thumb {
+  background-color: #2c3a5e;
+  background-image: linear-gradient(150deg, #54679b, #27355c 58%, #16224a); }
+.thumb-misthand { background-image: linear-gradient(150deg, #f2f3f1, #c9d1cd); }
+.thumb-rhythm { background-image: radial-gradient(110% 110% at 30% 20%, #3d5396, #101c42); }
+.thumb-wallpaper { background-image: linear-gradient(160deg, #7d8fb8, #2c3a5e 60%, #101a36); }
+.grow-cta { flex: 1; }
+
+@media (prefers-reduced-motion: reduce) {
+  .lyr-ch, .lyr-ch.active, .split-token, .frame-ch, .stage-ring.on, .stage-disc.spin {
+    animation: none !important; }
+  .lyr-ch { opacity: .85; }
+}
+
+/* ===== 2.5 手机端同五套搭配：律动海报替代星尘 / 雾字强跳 / 壁纸静融合 ===== */
+.pack-rhythm { --accent: #ffb37a; }
+.pack-rhythm .bg { opacity: .42; filter: blur(56px) saturate(1.35) brightness(.8); }
+.pack-rhythm .bg-veil { background: linear-gradient(180deg, rgba(24,14,8,.62), rgba(10,6,4,.96) 72%); }
+.central-rhythm { width: min(74vw, 310px); border-radius: 4px !important; overflow: hidden;
+  box-shadow: 0 44px 100px rgba(0,0,0,.78), 0 0 0 1px rgba(255,255,255,.28); }
+.central-rhythm .cover-fill { filter: brightness(1.12) saturate(1.14); }
+.pack-rhythm .central-title { font-weight: 900; letter-spacing: .02em; text-align: left; align-self: flex-start; }
+.pack-rhythm .hero-artist { align-self: flex-start; letter-spacing: .3em; }
+.pack-rhythm .wall-cell { border-radius: 3px; box-shadow: inset 0 0 0 1px rgba(255,179,122,.4); }
+.pack-rhythm .stage { text-align: left; align-items: flex-start; padding-left: 8vw; padding-right: 8vw; }
+.pack-rhythm .stage-current { font-weight: 900; letter-spacing: .02em; justify-content: flex-start;
+  font-size: clamp(40px, 12vw, 58px); }
+.pack-rhythm .lyr-ch.active { outline: 1.5px dashed rgba(255,255,255,.8); outline-offset: 5px; border-radius: 4px; }
+.rhythm-bar { position: absolute; left: 8vw; right: 8vw; bottom: 18vh; height: 2px;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,.75), transparent); }
+.thumb-rhythm { background-image: linear-gradient(155deg, #8a5636, #2a160b 62%, #120d0a); }
+/* 雾字跳动：只有这套当前字大幅弹跳，其余套克制 */
+.lyr-ch.active { animation: lyrSpringSoft .56s cubic-bezier(.34,1.56,.64,1) both; }
+@keyframes lyrSpringSoft { 0% { transform: translateY(5px) scale(.96); } 55% { transform: translateY(-6px) scale(1.07); } 100% { transform: translateY(0) scale(1.03); } }
+.pack-misthand .lyr-ch.active, .pack-rhythm .lyr-ch.active {
+  animation: lyrSpring .66s cubic-bezier(.34,1.8,.4,1) both, lyrPulse .46s ease-in-out infinite alternate; }
+/* 壁纸静融合：背景钉死、歌词不跳、无整屏动画 */
+.pack-wallpaper .bg, .pack-wallpaper .bg-video, .pack-wallpaper .bg-custom-image {
+  transition: none !important; animation: none !important; transform: none; }
+.pack-wallpaper .lyr-ch, .pack-wallpaper .lyr-ch.active { animation: none !important; transform: none !important; }
+.pack-wallpaper .stage-ring { display: none; }
+@media (prefers-reduced-motion: reduce) { .pack-rhythm .lyr-ch.active { animation: none !important; } }
 </style>
