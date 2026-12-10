@@ -1,0 +1,536 @@
+import { neteasePlayUrl, searchNetease, qqPlayUrl, searchQq } from './sources'
+import type { Song } from './types'
+
+/**
+ * 多源聚合（桌面版 musicSource.ts 移植）：QQ + 网易云，只保留原唱完整版。
+ * 匹配铁律：标题归一化相等 + 版本标记一致 + 主唱对上 + 时长贴近，
+ * 直链过完整性校验才采用；宁可不出声也不放翻唱/试听凑数。
+ */
+export type UnionSong = Song
+export interface MusicSourceOptions {
+  neteaseCookie?: string
+  qqCookie?: string
+  excludeId?: string
+}
+
+/** 基础标题归一化：去括号补充说明、去 feat. 尾巴、去重制版后缀、去标点空格 */
+export function normTitle(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/\([^)]*\)|（[^）]*）|\[[^\]]*\]|【[^】]*】/g, ' ')
+    .replace(/\b(feat|ft)\.?\s.*$/g, ' ')
+    .replace(/[-–—]\s*(remaster(ed)?|single|ep)\b.*$/g, ' ')
+    .replace(/[\s\-_·.,!?'\"“”‘’、，。！？：；/\\|]/g, '')
+    .trim()
+}
+
+/** 歌手归一化：去分隔与空格，并去掉重音符号（bôa → boa） */
+const TRAD_TO_SIMP: Record<string, string> = {
+  師: '师', 麼: '么', 這: '这', 們: '们', 國: '国', 愛: '爱', 樂: '乐', 島: '岛',
+  櫻: '樱', 澤: '泽', 濱: '滨', 廣: '广', 東: '东', 車: '车', 馬: '马', 龍: '龙',
+  鳳: '凤', 雲: '云', 風: '风', 傑: '杰', 倫: '伦', 華: '华', 劉: '刘', 張: '张',
+  陳: '陈', 黃: '黄', 楊: '杨', 吳: '吴', 鄭: '郑', 謝: '谢', 蔡: '蔡', 許: '许',
+}
+export function normArtist(input: string): string {
+  return input
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\s&、,/\\]/g, '')
+    .split('')
+    .map((ch) => TRAD_TO_SIMP[ch] ?? ch)
+    .join('')
+}
+
+/**
+ * 版本标记分类。标题与专辑都查（专辑名带 Live 时曲目多半也是现场版）。
+ * 注意避免误伤歌名本身含 Live 的录音室曲（如 "Live Forever"）：
+ * live 只认括号/连字符/后缀位置的标记。
+ */
+const VERSION_TAG_PATTERNS: Array<[string, RegExp]> = [
+  ['live', /(?:[(（\[【\-–—]\s*live\b|\blive\s*[)）\]】]|演唱会|现场版|现场录音)/i],
+  ['remix', /\b(remix|dj)\b|radio\s*edit|混音|夜店版|电音版/i],
+  ['cover', /\bcover\b|翻唱|翻奏|原唱[:：]/i],
+  ['instrumental', /伴奏|纯音乐|instrumental|karaoke|伴唱|off\s*vocal/i],
+  ['acoustic', /钢琴版|吉他版|acoustic|unplugged|不插电/i],
+  ['sped', /加速|降速|倍速|变速|sped\s*up|slowed|男声版|女声版|抖音版|氛围版|0\.\d+\s*x/i],
+  ['demo', /\bdemo\b|试听|片段|剪辑版/i],
+  ['bgm', /\bbgm\b|环绕版|黑胶版|铃声版/i],
+  ['medley', /串烧|组曲|\bmedley\b/i],
+]
+
+export function versionTags(title: string, album = ''): Set<string> {
+  const text = `${title} ${album}`
+  const tags = new Set<string>()
+  for (const [tag, re] of VERSION_TAG_PATTERNS) {
+    if (re.test(text)) tags.add(tag)
+  }
+  return tags
+}
+
+function sameTags(a: Set<string>, b: Set<string>): boolean {
+  if (a.size !== b.size) return false
+  for (const t of a) if (!b.has(t)) return false
+  return true
+}
+
+/** 是否带非原版版本标记（搜索过滤用：只保留录音室原版） */
+export function isVersiony(text: string): boolean {
+  return versionTags(text).size > 0
+}
+
+/** 把歌手串按顺序拆成片段（保留顺序，第一位即主唱） */
+function splitArtists(s: string): string[] {
+  return s
+    .replace(/[（()）[\]【】]/g, ' ')
+    .split(/[/&、,;；]+|\bfeat\.?\b|\bft\.?\b/i)
+    .map((x) => normArtist(x.trim()))
+    .filter((x) => x.length >= 2)
+}
+
+/**
+ * 歌手是否对得上（主唱口径）：
+ * 候选第一歌手必须在目标歌手集合内，且目标第一歌手必须在候选集合内。
+ * 这样「翻唱歌手 feat. 原唱」不会因为蹭到原唱名字就通过。
+ */
+export function artistMatches(target: string, candidate: string): boolean {
+  const as = splitArtists(target)
+  const cs = splitArtists(candidate)
+  if (as.length === 0 || cs.length === 0) return false
+  if (as.includes(cs[0]) && cs.includes(as[0])) return true
+  // 歌手名带后缀差异（如「周杰伦」vs「周杰伦JayChou」、「邓紫棋」vs「G.E.M.邓紫棋」）：
+  // 主唱互为子串才算对上，但蹭名上传要挡：「田馥甄的小迷妹」含「的」、
+  // 「HF薛之谦」只有 2 字母前缀，都不是原唱本人
+  const a0 = as[0]
+  const c0 = cs[0]
+  if (a0.length < 2 || c0.length < 2) return false
+  const [short, long] = a0.length <= c0.length ? [a0, c0] : [c0, a0]
+  if (!long.includes(short)) return false
+  const extra = long.replace(short, '')
+  if (extra.includes('的')) return false
+  if (/^[a-z]{1,2}$/.test(extra)) return false
+  return true
+}
+
+/** 专辑是否对得上（加分/放宽时长用，不作唯一硬闸：精选集收录同一录音很常见） */
+export function albumMatches(target: string, candidate: string): boolean {
+  const t = normTitle(target)
+  const c = normTitle(candidate)
+  if (!t || !c) return false
+  return t === c || t.includes(c) || c.includes(t)
+}
+
+/** 候选打分（0–100）：只用于排序，是否采用由 isOriginalMatch 决定 */
+export function scoreCandidate(
+  candidate: UnionSong,
+  title: string,
+  artist: string,
+  durationMs: number,
+  album = '',
+): number {
+  let score = 0
+  if (normTitle(candidate.title) === normTitle(title)) score += 50
+  if (sameTags(versionTags(candidate.title, candidate.album), versionTags(title, album))) score += 15
+  else score -= 60
+  if (artist && artistMatches(artist, candidate.artist)) score += 25
+  else score -= 20
+  if (album && candidate.album && albumMatches(album, candidate.album)) score += 10
+  if (candidate.isPaid) score -= 4
+  if (candidate.unavailable) score -= 15
+  if (durationMs > 0 && candidate.durationSec > 0) {
+    const diff = Math.abs(candidate.durationSec - durationMs / 1000)
+    if (diff <= 2) score += 10
+    else if (diff <= 5) score += 6
+    else if (diff > 10) score -= 40
+  }
+  return Math.max(0, Math.min(100, score))
+}
+
+/**
+ * 同版原曲判定。任何一关不过就返回 false：
+ * 基础标题相等 + 版本标记一致 + 主唱对上 + 时长贴近（或专辑佐证）。
+ */
+export function isOriginalMatch(
+  c: UnionSong,
+  title: string,
+  durationMs: number,
+  artist = '',
+  album = '',
+  allowUnavailable = false,
+): boolean {
+  // unavailable（privilege st<0/pl=0）是账号/地区相关的权益标记：
+  // 默认不配，但兜底最后尝试时可放行——直链校验会做最终裁决，
+  // 国内网络/带会员 Cookie 时这类候选的 outer url 有时仍可播
+  if (!c.title || c.previewOnly || (c.unavailable && !allowUnavailable)) return false
+  if (!c.durationSec || c.durationSec < 50) return false
+  if (normTitle(c.title) !== normTitle(title)) return false
+  if (!sameTags(versionTags(c.title, c.album), versionTags(title, album))) return false
+
+  const targetSec = durationMs > 0 ? durationMs / 1000 : 0
+  const diff = targetSec > 0 ? Math.abs(c.durationSec - targetSec) : Infinity
+  const albumOk = Boolean(album && c.album && albumMatches(album, c.album))
+
+  if (targetSec > 0) {
+    if (diff > 5 && !(albumOk && diff <= 10)) return false
+  } else if (!albumOk) {
+    // 目标时长未知时没有可靠锚点：必须有专辑佐证才敢配
+    return false
+  }
+
+  if (!artist || !c.artist) return false
+  if (artistMatches(artist, c.artist)) return true
+
+  // 跨语种歌手名（Utada ↔ 宇多田ヒカル）：只在时长几乎严丝合缝且专辑同名时放行。
+  // 但专辑名=歌名的单曲不算佐证——翻唱上传常把专辑填成歌名、时长照抄原版，
+  // 2026-12-10 用户歌单审计实测：麦恩莉/七里香/安和桥的翻唱靠此后门冒充原唱
+  const albumStrong =
+    albumOk && normTitle(album) !== normTitle(title) && normTitle(c.album) !== normTitle(c.title)
+  // 还必须是真的跨语种（一边拉丁字母、一边汉字/假名/谚文）：
+  // 两边都是中文名却对不上就是翻唱（成都/半盒利群、如愿/莉莉晓审计实测）
+  const a0 = splitArtists(artist)[0] ?? ''
+  const c0 = splitArtists(c.artist)[0] ?? ''
+  const isLatin = (s: string) => /^[a-z0-9.]+$/.test(s)
+  const crossLanguage = isLatin(a0) !== isLatin(c0)
+  return diff <= 3 && albumStrong && crossLanguage
+}
+
+async function searchAll(
+  keyword: string,
+  limit: number,
+  options: MusicSourceOptions = {},
+): Promise<UnionSong[]> {
+  const results = await Promise.allSettled([
+    searchNetease(keyword, limit, options.neteaseCookie ?? ''),
+    searchQq(keyword, limit, options.qqCookie ?? ''),
+  ])
+  const out: UnionSong[] = []
+  for (const r of results) {
+    if (r.status === 'fulfilled') {
+      r.value.forEach((song, i) => out.push({ ...song, rank: i }))
+    }
+  }
+  return out
+}
+
+async function playUrlOf(song: UnionSong, options: MusicSourceOptions): Promise<string | null> {
+  try {
+    if (song.src === 'qq') {
+      return await qqPlayUrl(song.key, options.qqCookie ?? '', song.durationSec)
+    }
+    return await neteasePlayUrl(song.key, options.neteaseCookie ?? '', song.durationSec)
+  } catch {
+    return null
+  }
+}
+
+/** 搜索相关性打分：标题/歌手与关键词的贴合程度，免费源优先 */
+function relevance(song: UnionSong, keyword: string): number {
+  const kw = normTitle(keyword)
+  const title = normTitle(song.title)
+  const artist = normArtist(song.artist)
+  let score = 0
+  if (title && title === kw) score += 50
+  else if (title && kw.includes(title)) score += 40
+  if (title && title.includes(kw)) score += 30
+  if (artist && normArtist(keyword).includes(artist)) score += 25
+  if (song.album) score += 6
+  if (song.coverUrl) score += 2
+  if (song.isPaid) score -= 6
+  if (song.unavailable) score -= 10
+  return score
+}
+
+/**
+ * 同名候选只保留原唱：按标题分组，用跨平台一致性、出现次数、
+ * 排名与官方专辑给歌手打分，胜出歌手即原唱，其他歌手的翻唱
+ * 一律过滤——哪怕翻唱可播、原唱暂时需会员也不拿翻唱凑数。
+ * 跨语种同名歌手（Utada / 宇多田ヒカル）分数接近时一并保留。
+ */
+export function filterOriginalArtists(
+  candidates: UnionSong[],
+  originalHints: string[] = [],
+): UnionSong[] {
+  const hintSet = new Set(originalHints.map((h) => normArtist(h)).filter(Boolean))
+  const groups = new Map<string, UnionSong[]>()
+  for (const c of candidates) {
+    const key = normTitle(c.title)
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key)!.push(c)
+  }
+  const keep = new Set<UnionSong>()
+  for (const group of groups.values()) {
+    const byArtist = new Map<
+      string,
+      { songs: UnionSong[]; srcs: Set<string>; bestRank: number; score: number }
+    >()
+    group.forEach((song, idx) => {
+      const primary = splitArtists(song.artist)[0] ?? normArtist(song.artist)
+      if (!byArtist.has(primary)) {
+        byArtist.set(primary, { songs: [], srcs: new Set(), bestRank: song.rank ?? idx, score: 0 })
+      }
+      const entry = byArtist.get(primary)!
+      entry.songs.push(song)
+      entry.srcs.add(song.src)
+      entry.bestRank = Math.min(entry.bestRank, song.rank ?? idx)
+    })
+    if (byArtist.size <= 1) {
+      group.forEach((song) => keep.add(song))
+      continue
+    }
+    for (const [primary, entry] of byArtist) {
+      entry.score =
+        entry.srcs.size * 30 +
+        // 条数封顶：同一歌手在单平台刷出 5 条下架记录不应压过另一平台的原唱
+        Math.min(entry.songs.length, 2) * 10 +
+        // 平台自身名次陡衰减：第 1 名是平台认定的最相关（多为原唱），
+        // 用合并下标会让先入池的网易云翻唱压过 QQ 第 1 名的原唱
+        Math.round(60 / (entry.bestRank + 1)) +
+        (entry.songs.some((x) => x.album) ? 5 : 0) +
+        (entry.songs.some((x) => !x.isPaid) ? 3 : 0) +
+        // 标题带 with/feat. 合作歌手多为原版单曲，翻唱很少这样标
+        (entry.songs.some((x) => /[(（]\s*(with|feat\.?|ft\.?)\b/i.test(x.title)) ? 8 : 0) +
+        // 全曲无版权/下架（privilege st<0 且 pl=0）多为蹭热度翻唱上传，
+        // 不能让它在原唱判定里赢过可播的原唱
+        (entry.songs.every((x) => x.unavailable) ? -10 : 0) +
+        // 其他版本标题里明写的「原唱：X」是最硬的原唱证据
+        (hintSet.has(primary) ? 40 : 0)
+    }
+    const ranked = [...byArtist.values()].sort(
+      (a, b) =>
+        b.score - a.score ||
+        Number(a.songs.every((x) => x.unavailable)) - Number(b.songs.every((x) => x.unavailable)) ||
+        a.bestRank - b.bestRank,
+    )
+    const winner = ranked[0]
+    for (const entry of ranked) {
+      const isWinner = entry === winner
+      // 跨语种同名歌手（Utada / 宇多田ヒカル）在两平台都会有多条记录；
+      // 只出现一次的近分歌手多为翻唱，不再凭名次靠前保留
+      const crossLanguagePeer = entry.score >= winner.score * 0.7 && entry.songs.length >= 2
+      if (isWinner || crossLanguagePeer) entry.songs.forEach((song) => keep.add(song))
+    }
+  }
+  return candidates.filter((c) => keep.has(c))
+}
+
+/**
+ * 关键词里的歌手名（如「晴天 周杰伦」中的周杰伦）：结果主唱必须对上，
+ * 否则搜到的全是标题里蹭原唱名字的翻唱。
+ * 歌手 token 必须整词对上主唱片段，不能子串匹配——
+ * 否则英文歌名里的 to/me 会被误判为歌手名，把原唱全过滤掉。
+ * 关键词本身就是完整歌名时，歌名 token 不能再当歌手名：
+ * 搜「Guts」时艺人 GuTs 会让 guts 被误判为歌手 token，
+ * LAUV 原唱因主唱不对上被全过滤（2026-12-10 审计实测）。
+ */
+export function detectArtistTokens(
+  pool: UnionSong[],
+  tokens: string[],
+  exactTitle: string,
+  hasExactTitle: boolean,
+): string[] {
+  return tokens
+    .map((t) => normArtist(t))
+    .filter(
+      (t) =>
+        t.length >= 2 &&
+        !(hasExactTitle && normTitle(t) === exactTitle) &&
+        pool.some(
+          (s) => splitArtists(s.artist).includes(t) || normArtist(s.artist) === t,
+        ),
+    )
+}
+
+/**
+ * 聚合搜索：QQ + 网易云并发 → 过滤非原版/试听 → 同名只留原唱 →
+ * 相关性排序 → 逐条校验直链完整性 → 跨源去重。
+ * 原唱暂时拿不到直链（VIP/地区）时仍返回原唱候选，播放时再
+ * 聚合匹配或提示 Cookie，绝不拿翻唱凑数。
+ * 关键词含明确歌名时结果限定在该歌名内，绝不拿同歌手的其他歌凑数。
+ */
+export async function aggregateSearch(
+  keyword: string,
+  limit = 12,
+  options: MusicSourceOptions = {},
+): Promise<Song[]> {
+  const kw = keyword.trim()
+  if (!kw) return []
+
+  const pool = await searchAll(kw, 30, options)
+  // 诊断日志（仅主进程控制台，不进 UI）：真机排查某平台 0 结果/原唱被过滤
+  console.log(
+    `[search] "${kw}" pool qq=${pool.filter((s) => s.src === 'qq').length}` +
+      ` netease=${pool.filter((s) => s.src === 'netease').length}` +
+      ` top=${pool.slice(0, 6).map((s) => `${s.src}#${s.rank}:${s.title}/${s.artist}`).join(' | ')}`,
+  )
+  const tokens = kw.split(/\s+/).filter(Boolean)
+  // 关键词本身就是完整歌名时只留同名曲，不拿 Back To Me 这类近名凑数
+  const exactTitle = normTitle(kw)
+  const hasExactTitle = pool.some(
+    (s) =>
+      normTitle(s.title) === exactTitle &&
+      s.durationSec >= 50 &&
+      versionTags(s.title, s.album).size === 0,
+  )
+  const artistTokens = detectArtistTokens(pool, tokens, exactTitle, hasExactTitle)
+  const titleTokens = tokens
+    .map((t) => normTitle(t))
+    .filter(
+      (t) =>
+        t.length >= 2 &&
+        !artistTokens.includes(normArtist(t)) &&
+        pool.some((s) => normTitle(s.title).includes(t) || t.includes(normTitle(s.title))),
+    )
+
+  const seenIds = new Set<string>()
+  const candidates = pool
+    .filter((s) => {
+      const id = `${s.src}:${s.key}`
+      if (seenIds.has(id)) return false
+      seenIds.add(id)
+      if (s.previewOnly) return false
+      if (!s.durationSec || s.durationSec < 50) return false
+      if (versionTags(s.title, s.album).size > 0) return false
+      if (!s.artist) return false
+      if (hasExactTitle && normTitle(s.title) !== exactTitle) return false
+      if (
+        titleTokens.length > 0 &&
+        !titleTokens.some((t) => normTitle(s.title).includes(t) || t.includes(normTitle(s.title)))
+      ) {
+        return false
+      }
+      if (
+        artistTokens.length > 0 &&
+        !artistTokens.some(
+          (t) => splitArtists(s.artist).includes(t) || normArtist(s.artist) === t,
+        )
+      ) {
+        return false
+      }
+      return true
+    })
+  // 其他版本（钢琴版/翻唱）标题里常明写「原唱：X」，收集为原唱证据
+  const originalHints: string[] = []
+  for (const s of pool) {
+    const m = /原唱[:：]\s*([A-Za-z0-9\u4e00-\u9fa5·・]+)/.exec(s.title)
+    if (m) originalHints.push(m[1])
+  }
+  // 原唱判定用各平台自身名次，判定后再按相关性排序
+  const originals = filterOriginalArtists(candidates, originalHints)
+    .sort((a, b) => relevance(b, kw) - relevance(a, kw))
+    .slice(0, Math.max(limit * 2, 24))
+
+  console.log(
+    `[search] "${kw}" candidates=${candidates.length} originals=` +
+      originals.map((s) => `${s.src}:${s.title}/${s.artist}${s.unavailable ? '(unavailable)' : ''}`).join(' | '),
+  )
+  const hits: Song[] = []
+  const seenSongs = new Set<string>()
+  const concurrency = 4
+  const verifiable = originals.filter((s) => !s.unavailable)
+  for (let i = 0; i < verifiable.length && hits.length < limit; i += concurrency) {
+    const batch = verifiable.slice(i, i + concurrency)
+    const urls = await Promise.all(batch.map((s) => playUrlOf(s, options)))
+    batch.forEach((s, idx) => {
+      if (!urls[idx] || hits.length >= limit) return
+      const primary = splitArtists(s.artist)[0] ?? normArtist(s.artist)
+      const dedupeKey = `${normTitle(s.title)}|${primary}|${Math.round(s.durationSec / 10)}`
+      if (seenSongs.has(dedupeKey)) return
+      seenSongs.add(dedupeKey)
+hits.push(s)
+    })
+  }
+  // 原唱暂时验不到直链（VIP/地区受限）也保留：入库后播放时聚合匹配/提示 Cookie
+  for (const s of originals) {
+    if (hits.length >= limit) break
+    const primary = splitArtists(s.artist)[0] ?? normArtist(s.artist)
+    const dedupeKey = `${normTitle(s.title)}|${primary}|${Math.round(s.durationSec / 10)}`
+    if (seenSongs.has(dedupeKey)) continue
+    seenSongs.add(dedupeKey)
+hits.push(s)
+  }
+  return hits
+}
+
+export interface ExternalResolveResult {
+  url: string
+  matched: UnionSong
+  score: number
+}
+
+/**
+ * 给一首导入曲目在外部源找**同版原曲**的完整可播直链。
+ * 关键词逐轮回退；闸门全过且直链通过完整性校验才采用，
+ * 取不到返回 null，由调用方提示配会员 Cookie 或明确报错。
+ */
+export async function resolveForTrack(
+  title: string,
+  artist: string,
+  durationMs: number,
+  album = '',
+  options: MusicSourceOptions = {},
+): Promise<ExternalResolveResult | null> {
+  const bareTitle = title.replace(/\([^)]*\)|（[^）]*）|\[[^\]]*\]|【[^】]*】/g, ' ').trim()
+  const keywords = [
+    `${title} ${artist}`.trim(),
+    album ? `${bareTitle} ${album}`.trim() : '',
+    bareTitle,
+    title.trim(),
+  ].filter((k, i, arr) => k.length >= 2 && arr.indexOf(k) === i)
+  const tried = new Set<string>()
+  if (options.excludeId) tried.add(options.excludeId)
+
+  let unavailableAttempts = 0
+  for (const keyword of keywords) {
+    const candidates = await searchAll(keyword, 30, options)
+    const ranked = candidates
+      .filter(
+        (c) =>
+          !tried.has(`${c.src}:${c.key}`) &&
+          isOriginalMatch(c, title, durationMs, artist, album, true),
+      )
+      .map((c) => ({ c, score: scoreCandidate(c, title, artist, durationMs, album) }))
+      // 可播候选优先；unavailable 只是权益标记，最后尝试（直链校验裁决），
+      // 总尝试数封顶 3，避免每首失败曲都拖长等待
+      .sort((x, y) => Number(x.c.unavailable ?? false) - Number(y.c.unavailable ?? false) || y.score - x.score)
+
+    for (const { c, score } of ranked.slice(0, 10)) {
+      if (c.unavailable && unavailableAttempts >= 3) continue
+      if (c.unavailable) unavailableAttempts++
+      tried.add(`${c.src}:${c.key}`)
+      const url = await playUrlOf(c, options)
+      if (url) return { url, matched: c, score }
+    }
+  }
+  return null
+}
+
+/**
+ * 只找同版原曲的匹配曲目（不验直链），歌词服务用：
+ * 原平台无歌词时拿匹配曲目的歌词。闸门与播放兜底完全一致。
+ */
+export async function findMatchedSong(
+  title: string,
+  artist: string,
+  durationMs: number,
+  album = '',
+  options: MusicSourceOptions = {},
+): Promise<UnionSong | null> {
+  const bareTitle = title.replace(/\([^)]*\)|（[^）]*）|\[[^\]]*\]|【[^】]*】/g, ' ').trim()
+  const keywords = [`${title} ${artist}`.trim(), bareTitle].filter(
+    (k, i, arr) => k.length >= 2 && arr.indexOf(k) === i,
+  )
+  for (const keyword of keywords) {
+    const candidates = await searchAll(keyword, 30, options)
+    const ranked = candidates
+      .filter(
+        (c) =>
+          `${c.src}:${c.key}` !== options.excludeId &&
+          // 歌词不依赖播放权益，unavailable 候选的歌词照样可用
+          isOriginalMatch(c, title, durationMs, artist, album, true),
+      )
+      .map((c) => ({ c, score: scoreCandidate(c, title, artist, durationMs, album) }))
+      .sort((x, y) => y.score - x.score)
+    if (ranked.length > 0) return ranked[0].c
+  }
+  return null
+}
