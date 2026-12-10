@@ -1,0 +1,68 @@
+# Codemagic: build unsigned Xmusic IPA (Capacitor iOS)
+# File must live at the repository root. No code signing here:
+# the produced Xmusic.ipa is unsigned and must be signed with the
+# user's own Apple ID (AltStore / Sideloadly) before installing.
+workflows:
+  xmusic-ios-unsigned:
+    name: Xmusic iOS IPA (unsigned)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      node: 20
+      xcode: latest
+      cocoapods: default
+    # No triggering section: builds are started manually from the
+    # Codemagic UI (Start new build) so free minutes are not spent
+    # on every push.
+    scripts:
+      - name: Install dependencies
+        script: |
+          cd ios-app
+          npm ci
+      - name: Build web assets
+        script: |
+          cd ios-app
+          npm run build
+      - name: Sync Capacitor iOS
+        script: |
+          cd ios-app
+          npx cap sync ios
+      - name: Install app icon and splash
+        script: |
+          cd ios-app
+          base64 -D -i assets/icon-1024.png.b64 -o ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png
+          for f in ios/App/App/Assets.xcassets/Splash.imageset/splash-2732x2732*.png; do
+            base64 -D -i assets/splash.png.b64 -o "$f"
+          done
+      - name: Pod install
+        script: |
+          cd ios-app/ios/App
+          pod install
+      - name: Build unsigned .app
+        script: |
+          cd ios-app
+          xcodebuild \
+            -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+      - name: Package unsigned IPA
+        script: |
+          cd ios-app
+          APP=$(find build/Build/Products -maxdepth 2 -name '*.app' | head -1)
+          echo "App bundle: $APP"
+          test -n "$APP"
+          rm -rf Payload Xmusic.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -r Xmusic.ipa Payload
+          ls -lh Xmusic.ipa
+    artifacts:
+      - ios-app/Xmusic.ipa
+      - /tmp/xcodebuild_logs/*.log
