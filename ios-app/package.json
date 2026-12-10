@@ -1,14 +1,15 @@
 {
   "name": "xmusic-ios",
-  "version": "0.7.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
+    "build": "node scripts/ensure-wallpaper.cjs && vue-tsc --noEmit && vite build",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@capacitor/android": "^6.2.4",
     "@capacitor/core": "^6.2.0",
     "@capacitor/ios": "^6.2.0",
     "vue": "^3.5.13"
