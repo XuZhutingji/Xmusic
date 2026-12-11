@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import bunnyIcon from './assets/bunny-icon.png'
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { aggregateSearch } from './services/aggregate'
@@ -60,22 +60,55 @@ function closePanel() { clearTimeout(pressTimer); panel.value = ''; menuSong.val
 /* 3.0.0 Folia 三态留白：墙 → 中央小播放器 → 全屏歌词舞台；舞台静止 2.5s 胶囊淡出只留进度细线，触摸即恢复 */
 const chromeIdle = ref(false)
 let chromeIdleTimer = 0
+/** 3.2 单击舞台空白=控件显隐：手动隐藏后不被自动唤醒抢回，再单击才显示 */
+const chromeManualHidden = ref(false)
 function wakeChrome() {
+  if (chromeManualHidden.value) return
   chromeIdle.value = false
   clearTimeout(chromeIdleTimer)
   if (view.value === 'now' && !panel.value) {
     chromeIdleTimer = window.setTimeout(() => { if (view.value === 'now' && !panel.value) chromeIdle.value = true }, 2500)
   }
 }
-watch(view, () => { wakeChrome(); startCameraLoop() })
+watch(view, () => { chromeManualHidden.value = false; wakeChrome(); startCameraLoop() })
+function onStageBlankClick(e: MouseEvent) {
+  const t = e.target as HTMLElement
+  if (t.closest('button, input, a')) return
+  if (!chromeIdle.value && !chromeManualHidden.value) {
+    chromeManualHidden.value = true
+    chromeIdle.value = true
+    clearTimeout(chromeIdleTimer)
+  } else {
+    chromeManualHidden.value = false
+    wakeChrome()
+  }
+}
 watch(progress, () => { if (!playing.value) startCameraLoop() })
 watch(panel, (v) => { wakeChrome(); if (!v) startCameraLoop() })
 const menuSong = ref<Song | null>(null)
 const toast = ref('')
+/* 应用内弹窗（替代 window.prompt：安卓 WebView 不支持原生 prompt，
+   调用会无响应/白屏）。新建/改名=输入框，加入歌单=歌单列表点选。 */
+interface PromptDialogState {
+  kind: 'create' | 'rename' | 'pick'
+  title: string
+  value: string
+  playlistId?: string
+  song?: Song
+}
+const promptDialog = ref<PromptDialogState | null>(null)
+const promptInput = ref<HTMLInputElement | null>(null)
+function openPrompt(dialog: PromptDialogState) {
+  promptDialog.value = dialog
+  if (dialog.kind !== 'pick') {
+    void nextTick(() => { promptInput.value?.focus(); promptInput.value?.select() })
+  }
+}
+function closePrompt() { promptDialog.value = null }
 
 /* 风格包：五套整套切换（主界面+播放界面配套），持久化 */
 const stylePack = ref<StylePackId>((() => {
-  try { return migrateStylePackId(localStorage.getItem('xmusic-style-pack')) } catch { return 'free' }
+  try { return migrateStylePackId(localStorage.getItem('xmusic-style-pack')) } catch { return 'slant' }
 })())
 const packName = computed(() => STYLE_PACKS.find(p => p.id === stylePack.value)?.name ?? '')
 const packFlash = ref('')
@@ -86,11 +119,6 @@ function setStylePack(id: StylePackId) {
   packFlash.value = STYLE_PACKS.find(p => p.id === id)?.name ?? ''
   clearTimeout(packFlashTimer)
   packFlashTimer = window.setTimeout(() => (packFlash.value = ''), 1400)
-}
-function randomStylePack() {
-  const others = STYLE_PACKS.filter(p => p.id !== stylePack.value)
-  const pick = others[Math.floor(Math.random() * others.length)]
-  if (pick) setStylePack(pick.id)
 }
 
 /* ---------- 屏幕方向：竖屏 / 横屏（设置里切换，持久化） ----------
@@ -1180,7 +1208,7 @@ function onTouchStart(e: TouchEvent) {
   touchStart = t ? { x: t.clientX, y: t.clientY, t: Date.now() } : null
 }
 function onTouchEnd(e: TouchEvent) {
-  if (!touchStart || panel.value) { touchStart = null; return }
+  if (!touchStart || panel.value || promptDialog.value) { touchStart = null; return }
   const t = e.changedTouches[0]
   if (!t) return
   let dx = t.clientX - touchStart.x
@@ -1505,19 +1533,34 @@ function removePlaylist(id: string) {
   playlists.value = playlists.value.filter((p) => p.id !== id)
   if (activePlaylistId.value === id) activePlaylistId.value = playlists.value[0]?.id ?? ''
 }
+/* 无参：模板 @click="createPlaylist" 会把点击事件当实参传入，不能在这里接 song */
 function createPlaylist() {
-  const name = window.prompt('新建歌单名称', '我的歌单')
-  if (!name?.trim()) return
-  const playlist = { id: `local:custom-${Date.now()}`, platform: 'local' as const, name: name.trim(), coverUrl: '', tracks: [] as Song[] }
-  playlists.value.unshift(playlist)
-  activePlaylistId.value = playlist.id
-  showToast(`已创建歌单「${name.trim()}」`)
+  openPrompt({ kind: 'create', title: '新建歌单名称', value: '我的歌单' })
 }
 function renamePlaylist(id: string, oldName: string) {
-  const name = window.prompt('重命名歌单', oldName)
-  if (!name?.trim()) return
-  const target = playlists.value.find((p) => p.id === id)
-  if (target) target.name = name.trim()
+  openPrompt({ kind: 'rename', title: '重命名歌单', value: oldName, playlistId: id })
+}
+/** 输入类弹窗（新建/改名）确认；空名不关弹窗（确认按钮已禁用，这里兜底） */
+function confirmPrompt() {
+  const dialog = promptDialog.value
+  if (!dialog || dialog.kind === 'pick') return
+  const name = dialog.value.trim()
+  if (!name) return
+  closePrompt()
+  if (dialog.kind === 'create') {
+    const playlist = { id: `local:custom-${Date.now()}`, platform: 'local' as const, name, coverUrl: '', tracks: [] as Song[] }
+    // 无歌单时从「加入歌单」进来：建好直接把歌放进去，不再多弹一次选择
+    if (dialog.song) {
+      playlist.tracks.push(dialog.song)
+      if (dialog.song.coverUrl) playlist.coverUrl = dialog.song.coverUrl
+    }
+    playlists.value.unshift(playlist)
+    activePlaylistId.value = playlist.id
+    showToast(dialog.song ? `已创建歌单「${name}」并加入歌曲` : `已创建歌单「${name}」`)
+  } else {
+    const target = playlists.value.find((p) => p.id === dialog.playlistId)
+    if (target) target.name = name
+  }
 }
 function deletePlaylist(id: string, name: string) {
   if (!window.confirm(`删除歌单「${name}」？`)) return
@@ -1525,12 +1568,16 @@ function deletePlaylist(id: string, name: string) {
   showToast('歌单已删除')
 }
 function addSongToPlaylist(song: Song) {
-  if (!playlists.value.length) { createPlaylist(); if (!playlists.value.length) return }
-  const names = playlists.value.map((p, i) => `${i + 1}. ${p.name}`).join('\n')
-  const choice = window.prompt(`加入哪个歌单？输入序号：\n${names}`, '1')
-  const idx = Number(choice) - 1
-  const target = playlists.value[idx]
-  if (!target) return
+  if (!playlists.value.length) {
+    openPrompt({ kind: 'create', title: '新建歌单名称', value: '我的歌单', song })
+    return
+  }
+  openPrompt({ kind: 'pick', title: '加入哪个歌单？', value: '', song })
+}
+function pickPlaylistForSong(target: Playlist) {
+  const song = promptDialog.value?.song
+  closePrompt()
+  if (!song) return
   if (!target.tracks.some((t: Song) => t.id === song.id)) target.tracks.push(song)
   if (!target.coverUrl && song.coverUrl) target.coverUrl = song.coverUrl
   showToast(`已加入「${target.name}」`)
@@ -1587,7 +1634,8 @@ onMounted(() => {
   })
   window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return
-    if (panel.value) closePanel()
+    if (promptDialog.value) closePrompt()
+    else if (panel.value) closePanel()
     else if (view.value === 'now' || expanding.value) exitStage()
   })
 })
@@ -1607,8 +1655,7 @@ onMounted(() => {
     <!-- ===== 主页：一个焦点 ===== -->
     <main v-show="view === 'home'" class="home">
       <header class="toprow">
-        <button class="wordmark" @click="openPanel('drawer')">Xmusic</button>
-        <button class="pack-name" @click="openPanel('styles')">{{ packName }} ⌄</button>
+        <button class="wordmark" aria-label="菜单" @click="openPanel('drawer')">☰ Xmusic</button>
       </header>
 
       <div v-if="!wallTracks.length" class="empty" :class="`empty-${stylePack}`">
@@ -1623,7 +1670,7 @@ onMounted(() => {
           <button class="cta ghost" @click="openPanel('search')">搜索歌曲</button>
           <button v-if="playlists.length" class="cta ghost" @click="openPanel('playlists')">换个歌单</button>
         </div>
-        <p class="empty-tip">顶部点「Xmusic」打开菜单 · 点风格名换一套界面</p>
+        <p class="empty-tip">左上点「☰ Xmusic」打开菜单，搜索 / 歌单 / 同步 / 风格都在里面</p>
       </div>
       <!-- 有歌但焦点未就绪的兜底：永不整屏空白 -->
       <div v-else-if="!selected" class="empty">
@@ -1646,7 +1693,7 @@ onMounted(() => {
           <p class="slant-kicker">{{ pad(selectedIdx + 1) }} / {{ pad(wallTracks.length) }} · SLANT STAGE</p>
           <h1 class="slant-bigtitle" :key="'st-' + selected.id">{{ selected.title }}</h1>
           <p class="slant-artist">{{ selected.artist }}</p>
-          <div class="slant-band" role="button" aria-label="播放并进入播放页" @click="tapCentral"
+          <div class="slant-band" role="button" aria-label="双击播放并进入播放页" @dblclick="tapCentral"
             @touchstart.passive="pressStart($event, selected)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
             @mousedown="pressStart($event, selected)" @mouseup="pressEnd" @mouseleave="pressEnd">
             <img v-if="coverOk(selected)" class="cover-fill" :src="selected.coverUrl" alt="" draggable="false"
@@ -1659,7 +1706,7 @@ onMounted(() => {
           <div class="slant-index" aria-label="歌单索引">
             <button v-for="(s2, i) in wallTracks.slice(0, 10)" :key="s2.id"
               :class="{ on: s2.id === selected.id }"
-              @click="s2.id === selected.id ? tapCentral() : (selected = s2)">
+              @click="selected = s2" @dblclick="selected = s2; tapCentral()">
               <i>{{ pad(i + 1) }}</i><span>{{ s2.title }}</span>
             </button>
           </div>
@@ -1675,7 +1722,7 @@ onMounted(() => {
         <!-- 雾字跳动：浅雾纸面、拍立得偏置、竖排歌手、横线本歌单 -->
         <div v-else-if="stylePack === 'misthand' && !isLandscape" class="mist-home">
           <p class="mist-vertical home-vertical">{{ selected.artist }}</p>
-          <div class="mist-polaroid" role="button" aria-label="播放并进入播放页" @click="tapCentral"
+          <div class="mist-polaroid" role="button" aria-label="双击播放并进入播放页" @dblclick="tapCentral"
             @touchstart.passive="pressStart($event, selected)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
             @mousedown="pressStart($event, selected)" @mouseup="pressEnd" @mouseleave="pressEnd">
             <span class="mist-photo">
@@ -1689,7 +1736,7 @@ onMounted(() => {
           <div class="mist-lines" aria-label="歌单">
             <button v-for="s2 in wallTracks.slice(0, 4)" :key="s2.id"
               :class="{ on: s2.id === selected.id }"
-              @click="s2.id === selected.id ? tapCentral() : (selected = s2)">
+              @click="selected = s2" @dblclick="selected = s2; tapCentral()">
               <span>{{ s2.title }}</span><i /><small>{{ s2.artist }}</small>
             </button>
           </div>
@@ -1704,7 +1751,7 @@ onMounted(() => {
 
         <!-- 律动海报：整幅海报封面、标题压海报左下、底部胶片条选歌 -->
         <div v-else-if="stylePack === 'rhythm' && !isLandscape" class="rhythm-home">
-          <div class="poster" role="button" aria-label="播放并进入播放页" @click="tapCentral"
+          <div class="poster" role="button" aria-label="双击播放并进入播放页" @dblclick="tapCentral"
             @touchstart.passive="pressStart($event, selected)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
             @mousedown="pressStart($event, selected)" @mouseup="pressEnd" @mouseleave="pressEnd">
             <img v-if="coverOk(selected)" class="cover-fill" :src="selected.coverUrl" alt="" draggable="false"
@@ -1722,7 +1769,7 @@ onMounted(() => {
           <div class="filmstrip" aria-label="胶片选歌">
             <button v-for="s2 in wallTracks.slice(0, 14)" :key="s2.id"
               :class="{ on: s2.id === selected.id, nocover: !coverOk(s2) }" :aria-label="s2.title"
-              @click="s2.id === selected.id ? tapCentral() : (selected = s2)">
+              @click="selected = s2" @dblclick="selected = s2; tapCentral()">
               <img v-if="coverOk(s2)" class="cover-fill" :src="s2.coverUrl" alt="" draggable="false"
                 @error="markCoverBroken(s2)" />
               <b v-else>{{ initial(s2) }}</b>
@@ -1744,7 +1791,7 @@ onMounted(() => {
             <button v-if="cell.song" class="wall-cell"
               :class="{ on: cell.song.id === selected.id, nocover: !coverOk(cell.song) }"
               :aria-label="cell.song.title"
-              @click="cell.song.id === selected.id ? tapCentral() : (selected = cell.song)"
+              @click="selected = cell.song" @dblclick="selected = cell.song; tapCentral()"
               @touchstart.passive="pressStart($event, cell.song)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
               @mousedown="pressStart($event, cell.song)" @mouseup="pressEnd" @mouseleave="pressEnd">
               <img v-if="coverOk(cell.song)" class="cover-fill" :src="cell.song.coverUrl" alt="" draggable="false"
@@ -1768,7 +1815,7 @@ onMounted(() => {
           <span class="frame-corners" aria-hidden="true"><i /><i /><i /><i /></span>
           <p class="hero-index">{{ pad(selectedIdx + 1) }} <span>/ {{ pad(wallTracks.length) }}</span></p>
           <div class="central-card" :key="selected.id" :class="[`central-${stylePack}`, { nocover: !coverOk(selected) }]"
-            role="button" aria-label="播放并进入播放页" @click="tapCentral"
+            role="button" aria-label="双击播放并进入播放页" @dblclick="tapCentral"
             @touchstart.passive="pressStart($event, selected)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
             @mousedown="pressStart($event, selected)" @mouseup="pressEnd" @mouseleave="pressEnd">
             <img v-if="coverOk(selected)" class="cover-fill" :src="selected.coverUrl" alt="" draggable="false"
@@ -1796,18 +1843,13 @@ onMounted(() => {
               </template>
       </section>
 
-      <p v-if="wallTracks.length" class="hint-line">{{ isLandscape ? '点墙选歌 · 点中央卡放大播放'
-        : stylePack === 'slant' ? '点编号选歌 · 点斜切带播放'
-        : stylePack === 'misthand' ? '点横线选歌 · 点拍立得播放'
-        : stylePack === 'rhythm' ? '点胶片选歌 · 点海报播放'
-        : '点墙选歌 · 点中央卡放大播放' }} · 左右滑切歌</p>
+      <p v-if="wallTracks.length" class="hint-line">点封面选歌 · 点播放播放 · 点展开进舞台 · 双击直达舞台 · 左右滑切歌</p>
     </main>
 
     <!-- ===== 播放页重排（3.1）：顶栏 / 曲目条 / 巨字歌词运镜舞台 / 底部控制舱 ===== -->
     <main v-show="view === 'now'" class="now" :class="{ contracting }">
       <header class="now-top">
         <button class="now-back" aria-label="返回主页" @click="exitStage">⌄ 返回</button>
-        <button class="pack-name" @click="openPanel('styles')">{{ packName }} ⌄</button>
       </header>
       <div v-if="current" class="now-meta">
         <span class="now-meta-cover" :class="{ spin: playing }" :style="coverStyle(current)" />
@@ -1815,9 +1857,8 @@ onMounted(() => {
           <b>{{ current.title }}</b>
           <small>{{ current.artist }}<template v-if="current.album"> · {{ current.album }}</template></small>
         </span>
-        <button class="mode-btn" @click="cyclePlayMode">{{ PLAY_MODE_ICONS[playMode] }} {{ PLAY_MODE_LABELS[playMode].slice(0, 2) }}</button>
       </div>
-      <div v-if="current" class="stage" :key="stylePack" :style="lyricStageStyle"
+      <div v-if="current" class="stage" :key="stylePack" :style="lyricStageStyle" @click="onStageBlankClick"
         @touchstart.passive="pressStart($event, current)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
         @mousedown="pressStart($event, current)" @mouseup="pressEnd" @mouseleave="pressEnd">
         <div v-if="coverOk(current)" class="now-glow" :style="coverStyle(current)" aria-hidden="true" />
@@ -1927,7 +1968,7 @@ onMounted(() => {
             <input class="seek stem-seek" type="range" min="-100" max="100" step="1" aria-label="人声伴奏比例"
               :value="stemBalance" @pointerdown="prefetchStem" @input="setStemBalance(Number(($event.target as HTMLInputElement).value))" />
             <button class="deck-stem-label" @click="setStemBalance(100, true)">人声</button>
-            <button class="deck-stem-val" @click="openPanel('stems')">{{ stemLoading ? '载入…' : stemLabel }}</button>
+            <span class="deck-stem-val">{{ stemLoading ? '载入…' : stemLabel }}</span>
           </div>
         </template>
       </div>
@@ -1976,8 +2017,7 @@ onMounted(() => {
               <span class="style-meta"><b>{{ p.name }}</b><small>{{ p.hint }}</small></span>
               <span v-if="p.id === stylePack" class="style-check">✓</span>
             </button>
-            <button class="cta wide ghost-cta" @click="randomStylePack(); closePanel()">⚄ 随机换一套</button>
-            <p class="hint">一套风格同时决定主界面与播放界面，一键整套切换；不满意就随机换一套。</p>
+            <p class="hint">一套风格同时决定主界面与播放界面，一键整套切换；按钮位置与点击方式全套一致。</p>
           </template>
 
           <!-- 歌单列表 -->
@@ -2145,6 +2185,34 @@ onMounted(() => {
               <button @click="openPanel('stems')">人声 / 伴奏 · {{ stemLabel }}</button>
               <button @click="openPanel('styles')">换风格包 · {{ packName }}</button>
               <button @click="openPanel('settings')">会员 Cookie 设置</button>
+            </div>
+          </template>
+        </section>
+      </div>
+    </Transition>
+
+    <!-- ===== 应用内弹窗：替代 window.prompt（安卓 WebView 不支持） ===== -->
+    <Transition name="prompt">
+      <div v-if="promptDialog" class="prompt-mask" @click.self="closePrompt">
+        <section class="prompt-card" role="dialog" aria-modal="true" :aria-label="promptDialog.title">
+          <h2 class="prompt-title">{{ promptDialog.title }}</h2>
+          <template v-if="promptDialog.kind === 'pick'">
+            <div class="prompt-list">
+              <button v-for="p in playlists" :key="p.id" class="prompt-option" @click="pickPlaylistForSong(p)">
+                <span class="pl-cover" :style="p.coverUrl ? { backgroundImage: `url(&quot;${p.coverUrl}&quot;)` } : {}" />
+                <span class="pl-meta"><b>{{ p.name }}</b><small>{{ p.tracks.length }} 首</small></span>
+              </button>
+            </div>
+            <button class="cta ghost wide" @click="closePrompt">取消</button>
+          </template>
+          <template v-else>
+            <input ref="promptInput" v-model="promptDialog.value" class="field" type="text"
+              :placeholder="promptDialog.kind === 'create' ? '歌单名称' : '新的歌单名称'"
+              enterkeyhint="done" @keyup.enter="confirmPrompt" />
+            <div class="prompt-actions">
+              <button class="cta ghost" @click="closePrompt">取消</button>
+              <button class="cta" :disabled="!promptDialog.value.trim()" @click="confirmPrompt">
+                {{ promptDialog.kind === 'create' ? '创建' : '保存' }}</button>
             </div>
           </template>
         </section>
@@ -2513,6 +2581,25 @@ onMounted(() => {
 .sheet-enter-active .sheet, .sheet-leave-active .sheet { transition:transform .55s var(--ease); }
 .sheet-enter-from, .sheet-leave-to { opacity: 0; }
 .sheet-enter-from .sheet, .sheet-leave-to .sheet { transform: translateY(70px); }
+
+/* ---- 应用内弹窗（替代 window.prompt，盖在面板之上） ---- */
+.prompt-mask { position: absolute; inset: 0; z-index: 60; background: rgba(4,6,10,.62);
+  display: grid; place-items: center; padding: 24px; }
+.prompt-card { width: min(420px, 100%); max-height: 82%; overflow-y: auto; color: #eef1f6;
+  background: rgba(17,21,30,.97); border: 1px solid rgba(255,255,255,.12);
+  border-radius: 24px; padding: 22px; box-shadow: 0 24px 64px rgba(0,0,0,.5); }
+.prompt-title { font-size: 18px; font-weight: 800; margin: 0 0 16px; }
+.prompt-actions { display: flex; gap: 10px; margin-top: 16px; }
+.prompt-actions .cta { flex: 1; }
+.prompt-list { display: flex; flex-direction: column; }
+.prompt-option { display: flex; align-items: center; gap: 12px; width: 100%;
+  text-align: left; padding: 10px 2px; color: inherit;
+  border-bottom: 1px solid rgba(255,255,255,.06); }
+.prompt-option:active { color: #f0a6d8; }
+.prompt-enter-active, .prompt-leave-active { transition:opacity .3s var(--ease); }
+.prompt-enter-active .prompt-card, .prompt-leave-active .prompt-card { transition:transform .35s var(--ease); }
+.prompt-enter-from, .prompt-leave-to { opacity: 0; }
+.prompt-enter-from .prompt-card, .prompt-leave-to .prompt-card { transform: translateY(18px) scale(.97); }
 
 .toast { position: absolute; left: 50%; top: calc(env(safe-area-inset-top) + 68px);
   transform: translateX(-50%); z-index: 50; max-width: 86vw;

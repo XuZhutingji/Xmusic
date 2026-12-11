@@ -73,3 +73,85 @@ input { min-width: 0; }
 @media (orientation: landscape) {
   html, body, #app { height: 100%; height: 100dvh; width: 100%; overflow: hidden; overflow: clip; }
 }
+
+/* ===== 安卓性能降级（html.is-android，main.ts 打标；iOS/桌面不受影响） =====
+   审计大头：①全屏 .bg blur(24px)+inset:-70px 随运镜 rAF 逐帧变换、
+   80vw .now-glow 同为 blur(24px)——安卓 WebView 高 DPR 下整屏重栅格；
+   ②胶囊等 backdrop-filter 压在移动的歌词/背景上逐帧重模糊；
+   ③律动柱用 height 动画（逐帧 layout）、text-shadow/border-radius
+   无限动画逐帧 paint、12 粒子、封面墙整层 blur+逐格 filter。
+   降级只减半径/层数/改合成器动画，版式与配色语义不变；用 !important
+   压 App.vue 的 scoped 规则，避免特异性军备竞赛。枚举选择器而非
+   通配符，不波及后续新增的弹窗等区域。 */
+/* ① 全屏模糊减半 + 缩小过扫描（blur12 只需约 24px 边距，视差仅 ±8px） */
+html.is-android .app .bg { inset: -28px; filter: blur(12px) saturate(1.2) !important; }
+html.is-android .app.view-now .bg { filter: blur(12px) saturate(1.05) brightness(.52) contrast(1.05) !important; }
+html.is-android .app.pack-slant.view-now .bg { filter: blur(12px) saturate(.9) brightness(.46) contrast(1.05) !important; }
+html.is-android .app.pack-rhythm.view-now .bg { filter: blur(12px) saturate(1.05) brightness(.5) contrast(1.04) !important; }
+html.is-android .app.pack-misthand .bg { filter: grayscale(.55) blur(12px) brightness(1.16) saturate(.8) !important; }
+html.is-android .app.pack-misthand.view-now .bg { filter: grayscale(.55) blur(12px) brightness(.88) saturate(.72) !important; }
+html.is-android .app .now-glow { filter: blur(14px) saturate(1.2) brightness(.85) !important; }
+html.is-android .app.pack-misthand .now-glow { filter: blur(14px) grayscale(.4) brightness(1.02) !important; }
+/* 封面墙整层小半径 blur 与逐格 filter：整墙重栅格，安卓只留明暗/饱和 */
+html.is-android .app .wall-grid { filter: saturate(.8) brightness(.78) !important; }
+html.is-android .app.state-mid .wall-grid { filter: saturate(.72) brightness(.68) !important; }
+html.is-android .app.pack-misthand .wall-grid { filter: grayscale(.7) brightness(1.15) !important; }
+html.is-android .app .wall-cell .cover-fill { filter: none !important; }
+/* 展开转场的大容器 blur 过渡：只留 opacity/transform */
+html.is-android .app .fusion-wall.expanding .slant-home,
+html.is-android .app .fusion-wall.expanding .mist-home,
+html.is-android .app .fusion-wall.expanding .rhythm-home,
+html.is-android .app .fusion-wall.expanding .central-wrap,
+html.is-android .app .fusion-wall.expanding .central-card,
+html.is-android .app .fusion-wall.expanding .wall-grid { filter: none !important; }
+html.is-android .app .capsule.is-idle { filter: none !important; }
+html.is-android .app .lyric-echo { will-change: auto !important; }
+/* free 中央卡倒影：整卡二次绘制，安卓去掉 */
+html.is-android .app.pack-free .central-card { -webkit-box-reflect: none !important; }
+
+/* ② backdrop-filter 全撤（枚举现有玻璃件），底色加实保可读性 */
+html.is-android .app .capsule,
+html.is-android .app .sheet,
+html.is-android .app .toast,
+html.is-android .app .mid-btn,
+html.is-android .app .mid-enter,
+html.is-android .app .now-back,
+html.is-android .app .slant-index button {
+  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+}
+html.is-android .app .capsule { background: rgba(16,20,28,.9) !important; }
+html.is-android .app.pack-misthand .capsule { background: rgba(255,255,255,.92) !important; }
+html.is-android .app .mid-btn { background: rgba(10,13,18,.62) !important; }
+html.is-android .app .mid-btn.is-play { background: #fff !important; }
+html.is-android .app .mid-enter { background: rgba(10,13,18,.62) !important; }
+html.is-android .app .slant-index button { background: rgba(10,13,18,.6) !important; }
+
+/* ③ 律动柱 height 动画 → scaleY（合成器），长写属性保住各自 animation-delay */
+@keyframes android-bar { from { transform: scaleY(.22); } to { transform: scaleY(1); } }
+@keyframes android-wave { 0%,100% { transform: scaleY(.3); } 50% { transform: scaleY(1); } }
+html.is-android .app .poster-bars.on i {
+  height: 28px; transform-origin: 50% 100%;
+  animation-name: android-bar; animation-duration: .72s;
+  animation-timing-function: ease-in-out; animation-iteration-count: infinite;
+  animation-direction: alternate;
+}
+html.is-android .app .island-wave.on i {
+  height: 17px; transform-origin: 50% 100%;
+  animation-name: android-wave; animation-duration: 1.05s;
+  animation-timing-function: ease-in-out; animation-iteration-count: infinite;
+}
+html.is-android .app .track-bars i {
+  height: 13px; transform-origin: 50% 100%;
+  animation-name: android-wave; animation-duration: .9s;
+  animation-timing-function: ease-in-out; animation-iteration-count: infinite;
+}
+/* 逐帧 paint 的无限动画停掉（静态阴影/圆角保留）：巨字呼吸影、流体取景框 */
+html.is-android .app.chrome-idle .stage-current { animation: none !important; }
+html.is-android .app.pack-free .hud-corner { animation: none !important; }
+/* 逐字四层 text-shadow → 两层；边缘光阴影半径收小 */
+html.is-android .app.view-now .cam-ch {
+  text-shadow: 0 3px 14px rgba(0,0,0,.78), 0 0 14px var(--accent) !important;
+}
+html.is-android .app .edge-glow { box-shadow: inset 0 0 18px 3px var(--accent) !important; }
+/* 粒子 12 → 6（仅 free 套可见，transform 漂移本身保留） */
+html.is-android .app .particles i:nth-child(n+7) { display: none !important; }
