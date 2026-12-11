@@ -811,7 +811,9 @@ function next(auto = false) {
   }
   if (auto && playMode.value === 'one') {
     audio.currentTime = 0
+    progress.value = 0
     audio.play().catch(() => undefined)
+    pushIsland(true) // 单曲循环 current/playing 都不变，不主动推锁屏进度会停在结尾
     return
   }
   if (playMode.value === 'shuffle' && queue.value.length > 1) {
@@ -833,7 +835,12 @@ function prev() {
     if (peekPrev.value) selected.value = peekPrev.value
     return
   }
-  if (audio.currentTime > 3) { audio.currentTime = 0; return }
+  if (audio.currentTime > 3) {
+    audio.currentTime = 0
+    progress.value = 0
+    pushIsland(true) // 回到本曲开头同理，锁屏/灵动岛进度立即归零
+    return
+  }
   queueIndex.value = (queueIndex.value - 1 + queue.value.length) % queue.value.length
   const song = queue.value[queueIndex.value]
   selected.value = song
@@ -846,6 +853,7 @@ function seek(e: Event) {
   try { audio.currentTime = v } catch { /* 忽略 */ }
   progress.value = v
   updatePositionState()
+  pushIsland(true) // 应用内拖进度也要同步 iOS 锁屏卡/灵动岛，不能等 5 秒节流推送
   pushAndroidMedia(true)
   startCameraLoop() // 暂停拖进度时歌词运镜一帧到位
 }
@@ -892,15 +900,19 @@ function updateMediaSession(song: Song) {
   } catch { /* 忽略 */ }
 }
 
-/* ---------- iOS 原生灵动岛（Live Activity）桥 ----------
+/* ---------- iOS 原生灵动岛（Live Activity）+ 原生锁屏卡桥 ----------
    原生插件 DynamicIsland 由 ios/App/App/DynamicIslandPlugin.swift 提供，
    Widget 扩展源码在 ios/XmusicWidget/（需在 Xcode 里加 target，见 docs）。
+   update 一份数据同时喂 Live Activity 与 MPNowPlayingInfoCenter 锁屏卡
+   （大封面 + 歌名 + 歌手·歌词行 + 可拖进度）；锁屏/耳机的
+   MPRemoteCommandCenter 命令经 'remote' 事件回这里。
    非原生环境（安卓/Web 预览）静默跳过，界面内的灵动岛形态照常工作。 */
 interface DynamicIslandPlugin {
   update(opts: { title: string; artist: string; album: string; coverUrl: string; playing: boolean; lyric: string; progress: number; position: number; duration: number; updatedAt: number }): Promise<void>
   end(): Promise<void>
   consumePendingOpen(): Promise<{ pending: boolean }>
   addListener(event: 'openNow', cb: () => void): Promise<{ remove: () => void }>
+  addListener(event: 'remote', cb: (d: { action: string; seekTime: number }) => void): Promise<{ remove: () => void }>
 }
 const dynamicIsland = registerPlugin<DynamicIslandPlugin>('DynamicIsland')
 let islandLastPush = 0
@@ -910,13 +922,19 @@ function pushIsland(force = false) {
   if (!force && nowMs - islandLastPush < 900) return
   islandLastPush = nowMs
   const song = current.value
+  // 位置取数：切歌解析中 audio 还是上一首的 currentTime，用已归零的 progress；
+  // 真直链已接管时以 audio.currentTime 为准（含 seek 到 0，不能用 || 回退旧 progress）；
+  // 尚无直链（恢复队列未播）时用 progress。时长同理优先已同步的 duration
+  // （loadAndPlay 先写入歌曲时长，loadedmetadata 再校准），避免新歌名配旧时长
+  const hasRealSrc = !!audio.src && !audio.src.startsWith('data:')
+  const position = loadingTrack.value || !hasRealSrc ? progress.value : audio.currentTime
   const call = song
     ? dynamicIsland.update({
         title: song.title, artist: song.artist, album: song.album, coverUrl: song.coverUrl,
         playing: playing.value, lyric: currentLine.value?.text ?? '',
         progress: duration.value > 0 ? Math.min(1, progress.value / duration.value) : 0,
-        position: audio.currentTime || progress.value,
-        duration: audio.duration || duration.value || 0,
+        position,
+        duration: duration.value > 0 ? duration.value : (audio.duration || 0),
         updatedAt: Date.now() / 1000,
       })
     : dynamicIsland.end()
@@ -983,6 +1001,38 @@ if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'ios') {
   dynamicIsland.consumePendingOpen()
     .then((r) => { if (r.pending) openNowFromIsland() })
     .catch(() => undefined)
+  /* 原生锁屏卡 / 耳机远程命令回流（MPRemoteCommandCenter）。
+     只在 iOS 原生注册，与安卓 MediaPlayback 的 'action' 监听互斥，不会双重执行；
+     Web MediaSession 的 handler 在 WKWebView 里不驱动系统锁屏卡，与此也不冲突。 */
+  dynamicIsland.addListener('remote', (d) => {
+    if (d.action === 'play') {
+      if (!current.value) { if (selected.value) playSong(selected.value, wallTracks.value) }
+      else if (audio.paused) {
+        if (audio.ended) { try { audio.currentTime = 0 } catch { /* 忽略 */ } progress.value = 0 }
+        // 直链未就绪/已失效时对空元素 play 没用，重新走完整解析链（同 togglePlay）
+        if (!audio.src || audio.src.startsWith('data:') || audio.error) {
+          void loadAndPlay(current.value, { force: !!audio.error })
+        } else {
+          audio.play().catch(() => { if (current.value) void loadAndPlay(current.value, { force: true }) })
+        }
+      }
+    } else if (d.action === 'pause') {
+      audio.pause()
+    } else if (d.action === 'toggle') {
+      togglePlay()
+    } else if (d.action === 'next') next()
+    else if (d.action === 'prev') prev()
+    else if (d.action === 'seek' && Number.isFinite(d.seekTime)) {
+      // 原生侧已钳过一次，这里再按 JS 侧时长钳一遍，防两边时长认知不一致
+      const dur = audio.duration || duration.value
+      const v = Math.max(0, dur > 0 && Number.isFinite(dur) ? Math.min(d.seekTime, dur) : d.seekTime)
+      try { audio.currentTime = v } catch { /* 忽略 */ }
+      progress.value = v
+      updatePositionState()
+      startCameraLoop() // 暂停时锁屏拖进度，歌词运镜一帧到位
+    }
+    pushIsland(true) // 命令执行后立即回推锁屏卡/灵动岛，不等 watch/节流
+  }).catch(() => undefined)
 }
 
 /* ---------- 手势：左右滑切歌，上下滑进出播放页 ---------- */
