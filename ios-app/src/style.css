@@ -27,3 +27,49 @@ button { font: inherit; color: inherit; background: none; border: none; padding:
 input, textarea { font: inherit; color: var(--text); }
 img { -webkit-user-drag: none; }
 ::-webkit-scrollbar { display: none; }
+
+/* 防溢出兜底：根层裁剪、媒体/表单不撑破容器（布局细则在 App.vue） */
+html, body { width: 100%; overflow: hidden; overflow: clip; }
+#app { overflow: hidden; overflow: clip; }
+img, input, button { max-width: 100%; }
+input { min-width: 0; }
+
+/* ===== 屏幕方向：竖屏 / 横屏（设置里切换，App.vue 持久化） =====
+   .app 是尺寸容器：内部 cqw/cqh 按界面自身宽高算，自然横屏与强转
+   横屏数值一致。--sa-* 是界面方向的安全区：自然方向等于 env()，
+   强转时把物理安全区换算到界面四边（刘海/Home 条不压控件）。 */
+#app .app {
+  container-type: size;
+  --sa-t: env(safe-area-inset-top, 0px);
+  --sa-r: env(safe-area-inset-right, 0px);
+  --sa-b: env(safe-area-inset-bottom, 0px);
+  --sa-l: env(safe-area-inset-left, 0px);
+}
+/* 手机上选了横屏但手机还竖着（iOS WebView 无方向锁）：整界面转 90°，
+   宽高互换铺满物理屏；把手机转到横屏后视口翻转，本类自动撤掉。 */
+#app .app.force-landscape, .splash.force-landscape {
+  position: fixed; inset: auto; left: 50%; top: 50%;
+  width: 100dvh; height: 100dvw;
+  transform: translate(-50%, -50%) rotate(90deg);
+}
+#app .app.force-landscape {
+  --sa-t: env(safe-area-inset-right, 0px);
+  --sa-r: env(safe-area-inset-bottom, 0px);
+  --sa-b: env(safe-area-inset-left, 0px);
+  --sa-l: env(safe-area-inset-top, 0px);
+}
+/* 选了竖屏但手机横着：同理转回竖屏界面，不被物理方向带跑 */
+#app .app.force-portrait, .splash.force-portrait {
+  position: fixed; inset: auto; left: 50%; top: 50%;
+  width: 100dvh; height: 100dvw;
+  transform: translate(-50%, -50%) rotate(-90deg);
+}
+#app .app.force-portrait {
+  --sa-t: env(safe-area-inset-left, 0px);
+  --sa-r: env(safe-area-inset-top, 0px);
+  --sa-b: env(safe-area-inset-right, 0px);
+  --sa-l: env(safe-area-inset-bottom, 0px);
+}
+@media (orientation: landscape) {
+  html, body, #app { height: 100%; height: 100dvh; width: 100%; overflow: hidden; overflow: clip; }
+}

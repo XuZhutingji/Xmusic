@@ -32,7 +32,7 @@ export interface QrSession {
   createdAt: number
 }
 export interface QrStart { session: QrSession; qrImage: string }
-export interface QrPoll { state: QrState; message: string; cookie?: string }
+export interface QrPoll { state: QrState; message: string; cookie?: string; diag?: string }
 
 export interface RemotePlaylist {
   platform: SourceId
@@ -55,6 +55,20 @@ const QQ_XLOGIN_URL =
   `&pt_3rd_aid=${QQ_3RD_AID}`
 
 const jarHeader = (jar: Map<string, string>) => [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; ')
+const jarNames = (jar: Map<string, string>) => [...jar.keys()].sort().join(',')
+/** 3.1.1 根因修：iOS CapacitorHttp(URLSession) 不保证 disableRedirects，
+ * check_sig 自动跟跳时中间 302 的 Set-Cookie(p_skey) 不回 JS，jar 里
+ * 永远没 p_skey →「已确认但登录态未建立」。票据其实进了原生
+ * HTTPCookieStorage，从原生仓按域回收并入 jar（取码前已清仓，不串旧票）。 */
+async function harvestNativeCookies(jar: Map<string, string>): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return
+  for (const url of ['https://ssl.ptlogin2.qq.com/','https://xui.ptlogin2.qq.com/','https://graph.qq.com/','https://y.qq.com/','https://u.y.qq.com/','https://qq.com/']) {
+    try {
+      const got = await CapacitorCookies.getCookies({ url })
+      for (const [k, v] of Object.entries(got ?? {})) if (v) jar.set(k, String(v))
+    } catch { /* 单域失败不阻断 */ }
+  }
+}
 
 function mergeCookieString(jar: Map<string, string>, cookie: string) {
   for (const part of cookie.split(';')) {
@@ -332,7 +346,7 @@ async function startQqQr(): Promise<QrStart> {
   }
 }
 
-interface FollowResult { finalUrl: string; status: number; body: string }
+interface FollowResult { finalUrl: string; status: number; body: string; trace: string }
 
 /**
  * 逐跳跟随重定向收集 Set-Cookie（自动重定向会丢中间票据）。
@@ -349,6 +363,7 @@ async function followRedirects(
   let ref = referer
   let body = ''
   let status = 0
+  const trace: string[] = []
   for (let hop = 0; hop < 8; hop++) {
     const isPost = hop === 0 && !!form
     const res = await httpRequest(url, {
@@ -363,7 +378,9 @@ async function followRedirects(
       timeoutMs: 30000,
     })
     mergeSetCookieHeader(jar, res.headers['set-cookie'])
+    await harvestNativeCookies(jar)
     status = res.status
+    trace.push(`${new URL(url).hostname}:${status}`)
     body = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '')
     const location = res.headers.location
     if (res.status >= 300 && res.status < 400 && location) {
@@ -371,16 +388,17 @@ async function followRedirects(
       url = new URL(location, url).toString()
       continue
     }
-    return { finalUrl: res.url || url, status, body }
+    return { finalUrl: res.url || url, status, body, trace: trace.join('>') }
   }
-  return { finalUrl: url, status, body }
+  return { finalUrl: url, status, body, trace: trace.join('>') }
 }
 
 /** authorize 换 code（POST 表单优先，GET 兜底）→ QQLogin 换 musickey */
 async function exchangeQqMusicKey(
   jar: Map<string, string>,
-): Promise<{ musickey: string | null; errorCode: string }> {
+): Promise<{ musickey: string | null; errorCode: string; diag: string }> {
   let lastErrorCode = ''
+  const diag: string[] = []
   const attempts: Array<() => Promise<FollowResult>> = [
     // GET 只回授权页 HTML 拿不到 code（100012=非 POST），必须 POST 表单
     () => followRedirects(
@@ -396,11 +414,12 @@ async function exchangeQqMusicKey(
     try {
       const landed = await attempt()
       code = extractAuthorizeCode(landed.finalUrl, landed.body)
+      diag.push(`auth[${landed.trace}]code=${code ? 1 : 0}`)
       if (!code) {
         const errorCode = extractQqErrorCode(landed.finalUrl, landed.body)
         if (errorCode) lastErrorCode = errorCode
       }
-    } catch { continue }
+    } catch { diag.push('auth=neterr'); continue }
     if (!code) continue
     // code 一次性：拿到就立刻换 musickey
     try {
@@ -415,16 +434,20 @@ async function exchangeQqMusicKey(
         timeoutMs: 30000,
       })
       mergeSetCookieHeader(jar, res.headers['set-cookie'])
-      const { musickey, musicid } = parseMusickeyResponse(res.data)
+      await harvestNativeCookies(jar)
+      const parsedKey = parseMusickeyResponse(res.data)
+      const musickey = parsedKey.musickey || jar.get('qm_keyst') || jar.get('qqmusic_key') || ''
+      const musicid = parsedKey.musicid
+      diag.push(`qqlogin:${res.status}/req=${String((res.data as any)?.req?.code ?? (res.data as any)?.code ?? '?')}/key=${musickey ? 1 : 0}`)
       if (musickey) {
         if (musicid) jar.set('uin', `o${musicid.replace(/^o/, '')}`)
         jar.set('qm_keyst', musickey)
         jar.set('qqmusic_key', musickey)
-        return { musickey, errorCode: '' }
+        return { musickey, errorCode: '', diag: diag.join(' ') }
       }
-    } catch { /* code 已消费，下一轮 authorize 拿新 code 再试 */ }
+    } catch { diag.push('qqlogin=neterr') /* code 已消费，下一轮 authorize 拿新 code 再试 */ }
   }
-  return { musickey: null, errorCode: lastErrorCode }
+  return { musickey: null, errorCode: lastErrorCode, diag: diag.join(' ') }
 }
 
 async function pollQqQr(session: QrSession): Promise<QrPoll> {
@@ -474,21 +497,28 @@ async function pollQqQr(session: QrSession): Promise<QrPoll> {
   if (!parsed.redirect) {
     return { state: 'error', message: 'QQ 已确认登录但没拿到跳转凭据，正在刷新二维码请重扫，或改用粘贴 Cookie' }
   }
+  let checkTrace = ''
   try {
-    await followRedirects(parsed.redirect, session.jar, QQ_XLOGIN_URL)
+    checkTrace = (await followRedirects(parsed.redirect, session.jar, QQ_XLOGIN_URL)).trace
+    await harvestNativeCookies(session.jar)
+    if (!session.jar.has('p_skey') && !session.jar.has('skey')) {
+      // 原生仓回收偶发延迟：等 600ms 再收一次，仍无才判失败
+      await new Promise((r) => setTimeout(r, 600))
+      await harvestNativeCookies(session.jar)
+    }
   } catch {
     return { state: 'error', message: 'QQ 已确认登录但换取登录凭据时网络失败，正在刷新二维码请重扫' }
   }
   // authorize 前派生 uin（graph 靠 uin 认人，只有 p_uin 会回 100035）
   deriveQqUin(session.jar, parsed.redirect)
   if (!session.jar.has('p_skey') && !session.jar.has('skey')) {
-    return { state: 'error', message: 'QQ 已确认登录但登录态未建立，正在刷新二维码请重扫，或改用粘贴 Cookie' }
+    return { state: 'error', diag: `check[${checkTrace}] cookies=${jarNames(session.jar)}`, message: `QQ 已确认登录但登录态未建立（诊断 check[${checkTrace}] cookies=${jarNames(session.jar)}），正在刷新二维码请重扫，或改用粘贴 Cookie` }
   }
   const exchange = await exchangeQqMusicKey(session.jar)
   if (!exchange.musickey) {
     // 不再拿只有 uin/p_skey 的空壳登录态假报成功：同步歌单/VIP 都会失败，
     // 表现为「授权了不登录」。按阶段报错并刷新二维码重扫。
-    return { state: 'error', message: qqAuthorizeErrorMessage(exchange.errorCode) }
+    return { state: 'error', diag: exchange.diag, message: `${qqAuthorizeErrorMessage(exchange.errorCode)}（诊断 ${exchange.diag} cookies=${jarNames(session.jar)}）` }
   }
   if (!deriveQqUin(session.jar)) {
     return { state: 'error', message: 'QQ 已确认登录但没拿到账号信息，正在刷新二维码请重扫，或改用粘贴 Cookie' }

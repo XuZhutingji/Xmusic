@@ -76,12 +76,18 @@ public class DynamicIslandPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// AppDelegate 转交深链：能直接通知 JS 就通知，否则暂存等 JS 来取
+    /// AppDelegate 转交深链：能直接通知 JS 就通知，否则暂存等 JS 来取。
+    /// 来源三路：widgetURL/Link 深链 xmusic://now（compact/minimal/
+    /// 锁屏走 widgetURL、展开态走 Link）、Live Activity userActivity 兜底。
     public static func handleOpenNow() {
         // 先记 pending 再通知：JS 还没挂监听时事件会丢，pending 兜底；
-        // JS 收到事件后会调 consumePendingOpen 清掉，不会重复跳
+        // JS 收到事件后会调 consumePendingOpen 清掉，不会重复跳。
+        // 通知切主队列：冷启动时 didFinishLaunching 与 openURL 会先后
+        // 各调一次，主队列串行后 JS 侧 openNowFromIsland 幂等落播放页。
         pendingOpenNow = true
-        shared?.notifyListeners("openNow", data: [:])
+        DispatchQueue.main.async {
+            shared?.notifyListeners("openNow", data: [:])
+        }
     }
 
     @objc func consumePendingOpen(_ call: CAPPluginCall) {

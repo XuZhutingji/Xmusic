@@ -4,10 +4,13 @@ import WidgetKit
 
 /// Xmusic 灵动岛 / 锁屏 Live Activity。
 ///
-/// 点按回 App（实测修）：锁屏横幅与灵动岛展开态都挂
-/// `.widgetURL(xmusic://now)`，App 的 Info.plist 注册了 `xmusic`
-/// URL scheme，AppDelegate 收到后经 DynamicIslandPlugin 通知 JS
-/// 直接落到播放页。旧版两处都没有：点开灵动岛无处可去，回不了 App。
+/// 点按回 App（实测修）：按 Apple 文档分工——锁屏横幅与灵动岛
+/// compact/minimal 靠 `.widgetURL(xmusic://now)` 点按回 App；
+/// 展开态（expanded，长按 compact 出现）的深链不走 widgetURL，
+/// 必须在各区域内容外包 SwiftUI `Link(destination:)`，否则点按
+/// 展开态无处可去、回不了 App（此前只有 widgetURL，展开态点按
+/// 无效即此因）。App 的 Info.plist 注册了 `xmusic` URL scheme，
+/// AppDelegate 收到后经 DynamicIslandPlugin 通知 JS 直接落播放页。
 ///
 /// 锁屏展示：封面雾化溶解为背景（与 App 内播放页同一语言），
 /// 左封面、歌名/歌手/专辑、右侧播放状态与声波，底部 XMUSIC 字标
@@ -17,8 +20,9 @@ struct XmusicWidgetBundle: WidgetBundle {
     var body: some Widget { XmusicLiveActivity() }
 }
 
-/// 点按灵动岛/锁屏横幅的回 App 深链（scheme 在 App Info.plist 注册）
-private let openNowURL = URL(string: "xmusic://now")
+/// 点按灵动岛/锁屏横幅的回 App 深链（scheme 在 App Info.plist 注册）。
+/// 字面量恒合法，故非可选：展开态 Link(destination:) 不接受可选 URL。
+private let openNowURL = URL(string: "xmusic://now")!
 private let accent = Color(red: 0.94, green: 0.65, blue: 0.85)
 
 struct XmusicLiveActivity: Widget {
@@ -30,43 +34,54 @@ struct XmusicLiveActivity: Widget {
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {
+                // 展开态每个区域都包 Link：widgetURL 只管 compact/minimal
+                // 与锁屏，展开态点按回 App 靠 Link（见文件头注释）。
+                // 四个区域全包，点封面/歌名/声波/底部任意处都回播放页。
                 DynamicIslandExpandedRegion(.leading) {
-                    cover(context.state.coverUrl, size: 54, radius: 13)
-                        .padding(.leading, 4)
+                    Link(destination: openNowURL) {
+                        cover(context.state.coverUrl, size: 54, radius: 13)
+                            .padding(.leading, 4)
+                    }
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(context.state.title)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        Text(subtitle(context.state))
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(.white.opacity(0.62))
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                DynamicIslandExpandedRegion(.trailing) {
-                    wave(context.state.playing)
-                        .padding(.trailing, 6)
-                }
-                DynamicIslandExpandedRegion(.bottom) {
-                    HStack(spacing: 8) {
-                        statusPill(context.state.playing)
-                        if !context.state.lyric.isEmpty {
-                            Text(context.state.lyric)
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.55))
+                    Link(destination: openNowURL) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(context.state.title)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            Text(subtitle(context.state))
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.white.opacity(0.62))
                                 .lineLimit(1)
                         }
-                        Spacer()
-                        Text("点按回到 Xmusic")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.45))
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(.horizontal, 6)
-                    .padding(.top, 2)
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    Link(destination: openNowURL) {
+                        wave(context.state.playing)
+                            .padding(.trailing, 6)
+                    }
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    Link(destination: openNowURL) {
+                        HStack(spacing: 8) {
+                            statusPill(context.state.playing)
+                            if !context.state.lyric.isEmpty {
+                                Text(context.state.lyric)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.55))
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Text("点按回到 Xmusic")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.white.opacity(0.45))
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.top, 2)
+                    }
                 }
             } compactLeading: {
                 cover(context.state.coverUrl, size: 24, radius: 7)

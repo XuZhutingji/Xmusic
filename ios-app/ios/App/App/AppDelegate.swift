@@ -14,6 +14,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         if let url = launchOptions?[.url] as? URL, url.scheme == "xmusic" {
             DynamicIslandPlugin.handleOpenNow()
         }
+        // 兜底通道：系统未带 widgetURL/Link 深链、改以 Live Activity
+        // userActivity 冷启动 App 时（activityType 字面量即
+        // NSUserActivityTypeLiveActivity），同样落到播放页。
+        if let activityInfo = launchOptions?[.userActivityDictionary] as? [AnyHashable: Any],
+           activityInfo["UIApplicationLaunchOptionsUserActivityTypeKey"] as? String == "NSUserActivityTypeLiveActivity" {
+            DynamicIslandPlugin.handleOpenNow()
+        }
         return true
     }
 
@@ -50,6 +57,12 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, continue userActivity: NSUserActivity, restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void) -> Bool {
+        // 灵动岛/锁屏点按的兜底通道：系统以 Live Activity userActivity
+        // 唤起 App（无 widgetURL 深链时）也落到播放页，不只回 App 首页。
+        if userActivity.activityType == "NSUserActivityTypeLiveActivity" {
+            DynamicIslandPlugin.handleOpenNow()
+            return true
+        }
         // Called when the app was launched with an activity, including Universal Links.
         // Feel free to add additional processing here, but if you want the App API to support
         // tracking app url opens, make sure to keep this call
