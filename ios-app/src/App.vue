@@ -12,14 +12,16 @@ import {
 } from './services/sync'
 import type { Cookies, LyricsLine, Playlist, Song } from './services/types'
 import { STYLE_PACKS, migrateStylePackId, type StylePackId } from './stylePacks'
+import { classifyGenreMood, genreMoodStyle } from './genreMood'
 
 /* ============================================================
-   Xmusic 3.1.0 手机端 · Folia 三态留白（与桌面同方向）
-   每屏一个焦点：主页=一张封面，播放页=一句歌词。
-   三态同一空间：封面墙选歌 → 中央卡原地成小播放器 → 展开溶解为全屏留白歌词舞台，收回逆向。
-   常驻控件只有两个：顶部灵动岛 + 底部一条玻璃胶囊。
-   其余功能（搜索/扫码同步歌单/歌单/风格包/播放方式/Cookie/每日）
-   全部收进底部抽屉与长按菜单。音源逻辑在 services/，未改动。
+   Xmusic 移动端新 UI（与桌面同设计语言，三端同步）
+   两空间：主页（中央大卡+侧卡半露、大留白）⇄ 播放页（全屏歌词舞台）。
+   控件三处锁死、全风格不变位：顶部胶囊 / 底部进度胶囊（触摸展开）/
+   右下圆钮（开面板⇄同位变 ×）。卡点击=聚焦，播放=卡上显式圆钮。
+   背景=封面取色双层 crossfade；动效词表见 style.css（0.12/0.22/0.30/0.48）。
+   其余功能（搜索/扫码同步/歌单/风格包/播放方式/人声/Cookie/每日）
+   全收进右下圆钮的面板与长按菜单。音源逻辑在 services/，未改动。
    ============================================================ */
 
 /* ---------- 状态（localStorage 持久化，键名与 1.1 兼容） ---------- */
@@ -55,8 +57,27 @@ type Panel = '' | 'drawer' | 'styles' | 'playlists' | 'search' | 'sync' | 'setti
 const splashOn = ref(true); setTimeout(()=>{splashOn.value=false},1600)
 const panel = ref<Panel>('')
 /** 面板统一开关：打开/关闭都清掉长按计时，防止长按菜单在关面板后又自己弹出来（关不掉感） */
-function openPanel(next: Panel) { clearTimeout(pressTimer); panel.value = next }
+function openPanel(next: Panel) { clearTimeout(pressTimer); capsuleExpanded.value = false; panel.value = next }
 function closePanel() { clearTimeout(pressTimer); panel.value = ''; menuSong.value = null }
+/* 底部进度胶囊：默认只露 时间—进度—时间，触摸展开控制层，4s 无操作自动收回 */
+const capsuleExpanded = ref(false)
+let capsuleTimer = 0
+function setCapsuleExpanded(on: boolean) {
+  capsuleExpanded.value = on
+  clearTimeout(capsuleTimer)
+  if (on) capsuleTimer = window.setTimeout(() => { capsuleExpanded.value = false }, 4500)
+}
+function pokeCapsule() { if (capsuleExpanded.value) setCapsuleExpanded(true) }
+/** 右下圆钮：同一个按钮同一位置，开面板⇄变 × 关面板（点一下开、再点一下关） */
+function togglePanelFab() {
+  if (panel.value) closePanel()
+  else openPanel('drawer')
+}
+/** 面板内返回逐层：子面板→抽屉→关面板，永不一步跳没 */
+function panelBack() {
+  if (panel.value && panel.value !== 'drawer') openPanel('drawer')
+  else closePanel()
+}
 /* 3.0.0 Folia 三态留白：墙 → 中央小播放器 → 全屏歌词舞台；舞台静止 2.5s 胶囊淡出只留进度细线，触摸即恢复 */
 const chromeIdle = ref(false)
 let chromeIdleTimer = 0
@@ -67,7 +88,7 @@ function wakeChrome() {
   chromeIdle.value = false
   clearTimeout(chromeIdleTimer)
   if (view.value === 'now' && !panel.value) {
-    chromeIdleTimer = window.setTimeout(() => { if (view.value === 'now' && !panel.value) chromeIdle.value = true }, 2500)
+    chromeIdleTimer = window.setTimeout(() => { if (view.value === 'now' && !panel.value) { chromeIdle.value = true; capsuleExpanded.value = false } }, 2500)
   }
 }
 watch(view, () => { chromeManualHidden.value = false; wakeChrome(); startCameraLoop() })
@@ -179,6 +200,7 @@ motionMq?.addEventListener?.('change', (e) => { reducedMotionCache = e.matches }
 const reducedMotion = () => reducedMotionCache
 /** 中间态 → 舞台：中央封面放大溶解、墙退入雾中，舞台歌词随后浮起（同一空间连续） */
 function enterStage() {
+  capsuleExpanded.value = false
   if (view.value === 'now' || expanding.value) return
   clearTimeout(stageTimer); contracting.value = false
   if (reducedMotion()) { view.value = 'now'; return }
@@ -187,6 +209,7 @@ function enterStage() {
 }
 /** 舞台 → 中间态：歌词先沉回雾里，再落回中央小播放器（逆向连续，不跳变） */
 function exitStage() {
+  capsuleExpanded.value = false
   // 展开动画中途也能取消：清计时器直接落回主页，界面永不卡在半路关不掉
   if (expanding.value) { clearTimeout(stageTimer); expanding.value = false; view.value = 'home'; return }
   if (view.value !== 'now' || contracting.value) return
@@ -195,6 +218,17 @@ function exitStage() {
   contracting.value = true
   clearTimeout(stageTimer)
   stageTimer = window.setTimeout(() => { view.value = 'home'; contracting.value = false }, 380)
+}
+
+/** 返回逐层（Esc / 安卓返回键经 history / 下滑共用同一栈）：
+ *  弹窗 → 面板（子面板先回抽屉）→ 胶囊展开层 → 播放页 → 主页。
+ *  返回 true 表示吃掉这一层；主页无层可退返回 false 交给系统。 */
+function goBackLayer(): boolean {
+  if (promptDialog.value) { closePrompt(); return true }
+  if (panel.value) { panelBack(); return true }
+  if (capsuleExpanded.value) { setCapsuleExpanded(false); return true }
+  if (view.value === 'now' || expanding.value) { exitStage(); return true }
+  return false
 }
 
 /* 封面加载失败记录：失败/无封面时走雾面渐变占位，绝不露黑框 */
@@ -230,6 +264,14 @@ const peekPrev = computed(() => wallTracks.value.length > 1
   ? wallTracks.value[(selectedIdx.value - 1 + wallTracks.value.length) % wallTracks.value.length] : null)
 const peekNext = computed(() => wallTracks.value.length > 1
   ? wallTracks.value[(selectedIdx.value + 1) % wallTracks.value.length] : null)
+/** 主页「接下来」横条：焦点之后顺排（回绕），点小封面只聚焦不播放 */
+const queueStrip = computed(() => {
+  const list = wallTracks.value
+  if (list.length < 2) return []
+  const i = selectedIdx.value >= 0 ? selectedIdx.value : 0
+  return Array.from({ length: Math.min(10, list.length - 1) },
+    (_, k) => list[(i + 1 + k) % list.length])
+})
 /** 底部胶囊承载的歌：正在播的优先，否则焦点封面 */
 const capsuleSong = computed(() => current.value ?? selected.value)
 const capsuleLabel = computed(() => !current.value ? '轻点播放'
@@ -562,7 +604,7 @@ async function runSyncStemSource(opts: { quiet?: boolean; forcePlain?: boolean }
       // 用开始时的快照会把暂停的歌擅自播起来、位置也倒退
       const posNow = plainAudio.currentTime
       const playingNow = !plainAudio.paused
-      if (Math.abs(stemAudio.currentTime - posNow) > 0.35) {
+      if (Math.abs(stemAudio.currentTime - posNow) > 0.12) {
         try { stemAudio.currentTime = posNow } catch { /* 忽略 */ }
       }
       audio = stemAudio
@@ -580,6 +622,13 @@ async function runSyncStemSource(opts: { quiet?: boolean; forcePlain?: boolean }
         }
       }
       plainAudio.pause()
+      if (document.hidden && stemBalance.value !== 0) {
+        // 切换途中进了后台：forcePlain 可能已提前返回（当时还在 plain），
+        // 现在落点是 stem，必须再切回 plain，否则后台声道图被挂起=静音
+        stemBgSuspended = true
+        void syncStemSource({ quiet: true, forcePlain: true })
+        return
+      }
       if (!opts.quiet) showToast(`分离已生效 · ${stemLabel.value}`)
     } else {
       // plain 的 src 必须是当前曲直链：旧曲残留 src 会切回上一首的声音
@@ -589,7 +638,7 @@ async function runSyncStemSource(opts: { quiet?: boolean; forcePlain?: boolean }
       }
       const posNow = stemAudio.currentTime
       const playingNow = !stemAudio.paused
-      if (Math.abs(plainAudio.currentTime - posNow) > 0.35) {
+      if (Math.abs(plainAudio.currentTime - posNow) > 0.12) {
         try { plainAudio.currentTime = posNow } catch { /* 忽略 */ }
       }
       audio = plainAudio
@@ -659,6 +708,51 @@ const splitTokens = computed(() => {
       }, [])
 })
 
+/* ---------- 曲风氛围（rhythm 按曲风变样子，见 genreMood.ts） ----------
+   焦点歌/正在播的歌各算一份；歌词只喂给正在播的那首，浏览别的歌时
+   只靠歌名/歌手/专辑，避免拿当前歌词给焦点歌分类。 */
+const lyricsText = computed(() => lyrics.value.slice(0, 60).map(l => l.text).join(' '))
+const selectedMood = computed(() => selected.value
+  ? classifyGenreMood({
+      title: selected.value.title, artist: selected.value.artist, album: selected.value.album,
+      lyricsText: current.value?.id === selected.value.id ? lyricsText.value : '',
+    })
+  : classifyGenreMood({ title: '', artist: '' }))
+const currentMood = computed(() => current.value
+  ? classifyGenreMood({
+      title: current.value.title, artist: current.value.artist, album: current.value.album,
+      lyricsText: lyricsText.value,
+    })
+  : selectedMood.value)
+const selectedMoodStyle = computed(() => genreMoodStyle(selectedMood.value))
+
+/* ---------- Folia 拼贴墙格子（rhythm 主页） ----------
+   整面墙铺满：竖屏 4×7、横屏 8×4，直角黑缝；以焦点歌为中心取
+   窗口（歌多时邻歌都在墙上，歌少时循环填满不露空框）。每格带
+   距中心距离档位，邻格压暗、远格更暗，中央格由小播放器盖住膨胀。 */
+const foliaCells = computed(() => {
+  const cols = isLandscape.value ? 8 : 4
+  const rows = isLandscape.value ? 4 : 7
+  const total = cols * rows
+  const list = wallTracks.value
+  if (!list.length) return []
+  const focus = selectedIdx.value >= 0 ? selectedIdx.value : 0
+  const start = focus - Math.floor(total / 2)
+  const cx = (cols - 1) / 2
+  const cy = (rows - 1) / 2
+  return Array.from({ length: total }, (_, i) => {
+    const song = list[(((start + i) % list.length) + list.length) % list.length]
+    const dist = Math.hypot((i % cols) - cx, Math.floor(i / cols) - cy)
+    return {
+      key: `folia-${i}-${song.id}`,
+      song,
+      // 0=贴中央（最亮）… 3=墙角（最暗）
+      dim: dist < 1.6 ? 0 : dist < 2.6 ? 1 : dist < 3.6 ? 2 : 3,
+      on: song.id === selected.value?.id,
+    }
+  })
+})
+
 /* ---------- 2.4 歌词逐字弹簧律动 ----------
    按当前行起止时间估算逐字进度：已唱字点亮、当前字弹簧跳动、未唱字雾化。 */
 const lyricChars = computed(() => Array.from(currentLine.value?.text ?? current.value?.title ?? ''))
@@ -684,6 +778,10 @@ const lyricStageStyle = computed(() => {
       : n <= 26 ? 'min(9.5cqw,6.8cqh)' : 'min(8.2cqw,6cqh)')
   return { '--lyr-size': size } as Record<string, string>
 })
+/** rhythm 舞台样式 = 巨字字号 + 曲风变量（辉光色/压暗/强度/字重） */
+const currentMoodStyle = computed(() => ({
+  ...lyricStageStyle.value, ...genreMoodStyle(currentMood.value),
+}))
 
 /* 逐字版式轮换：每句换一种排布（弧线/散点/叠排/竖排），顺序按风格包错开，
    同一句内稳定、换句才轮换；版式只改逐字 --vx/--vy/--vr/--vs 变量，
@@ -692,12 +790,19 @@ type LyricVariant = 'arc' | 'scatter' | 'stack' | 'vertical'
 /* 每套一个签名版式（3/4 的行）+ 一个专属副版式（每 4 行一次）：
    旧版四套轮换同一组四种版式，播几句就同脸（用户反馈三种重复换色） */
 const VARIANT_ORDER: Record<StylePackId, [LyricVariant, LyricVariant]> = {
-  slant: ['scatter', 'stack'],
-  misthand: ['vertical', 'arc'],
+  slant: ['stack', 'stack'],
+  misthand: ['vertical', 'vertical'],
   rhythm: ['stack', 'scatter'],
-  free: ['arc', 'vertical'],
+  free: ['arc', 'arc'],
+  bravais: ['scatter', 'scatter'],
 }
 const lineVariant = computed<LyricVariant>(() => {
+  // rhythm 按曲风定形态（古风/伤感竖排、说唱/摇滚散布、电子/爵士弧线、
+  // 抒情/民谣横排叠压），每 4 行轮换该曲风的副形态；其余套不变。
+  if (stylePack.value === 'rhythm') {
+    const m = currentMood.value
+    return Math.abs(currentLineIndex.value) % 4 === 3 ? m.altVariant : m.variant
+  }
   const [main, sub] = VARIANT_ORDER[stylePack.value]
   return Math.abs(currentLineIndex.value) % 4 === 3 ? sub : main
 })
@@ -710,38 +815,41 @@ function charVariantStyle(i: number, n: number): Record<string, string> {
   const v = lineVariant.value
   const t = n <= 1 ? 0.5 : i / (n - 1)
   const seed = currentLineIndex.value * 97 + i * 13
+  // rhythm 动效强度随曲风：伤感/古风收着（amp≈0.6），说唱/摇滚放开（amp≈1.1）
+  const amp = stylePack.value === 'rhythm' ? 0.35 + 0.75 * currentMood.value.intensity : 1
   if (v === 'arc') {
     return {
       '--vx': '0px',
-      '--vy': `${(-Math.sin(t * Math.PI) * 0.42).toFixed(3)}em`,
-      '--vr': `${((t - 0.5) * 26).toFixed(1)}deg`,
-      '--vs': (1 + Math.sin(t * Math.PI) * 0.16).toFixed(3),
+      '--vy': `${(-Math.sin(t * Math.PI) * 0.42 * amp).toFixed(3)}em`,
+      '--vr': `${((t - 0.5) * 26 * amp).toFixed(1)}deg`,
+      '--vs': (1 + Math.sin(t * Math.PI) * 0.16 * amp).toFixed(3),
     }
   }
   if (v === 'scatter') {
     return {
-      '--vx': `${((seedRand(seed) - 0.5) * 0.22).toFixed(3)}em`,
-      '--vy': `${((seedRand(seed + 1) - 0.5) * 0.72).toFixed(3)}em`,
-      '--vr': `${((seedRand(seed + 2) - 0.5) * 30).toFixed(1)}deg`,
-      '--vs': (0.82 + seedRand(seed + 3) * 0.5).toFixed(3),
+      '--vx': `${((seedRand(seed) - 0.5) * 0.22 * amp).toFixed(3)}em`,
+      '--vy': `${((seedRand(seed + 1) - 0.5) * 0.72 * amp).toFixed(3)}em`,
+      '--vr': `${((seedRand(seed + 2) - 0.5) * 30 * amp).toFixed(1)}deg`,
+      '--vs': (0.82 + seedRand(seed + 3) * 0.5 * amp).toFixed(3),
     }
   }
   if (v === 'stack') {
     return {
-      '--vx': `${(i % 2 ? 0.1 : -0.06).toFixed(2)}em`,
-      '--vy': `${((i % 3) - 1) * 0.14}em`,
-      '--vr': `${(i % 2 ? 2.5 : -2.5)}deg`,
-      '--vs': (i % 4 === 0 ? 1.22 : 0.94).toFixed(2),
+      '--vx': `${((i % 2 ? 0.1 : -0.06) * amp).toFixed(2)}em`,
+      '--vy': `${(((i % 3) - 1) * 0.14 * amp).toFixed(3)}em`,
+      '--vr': `${((i % 2 ? 2.5 : -2.5) * amp).toFixed(1)}deg`,
+      '--vs': (i % 4 === 0 ? 1 + 0.22 * amp : 0.94).toFixed(2),
     }
   }
   return { '--vx': '0px', '--vy': '0px', '--vr': '0deg', '--vs': '1' } // vertical 由容器 writing-mode 实现
 }
 /** 逐字样式缓存：progress 每 0.2s 触发整树重渲染时不再逐字重算伪随机/拼对象 */
-const CHAR_DELAY: Record<StylePackId, number> = { slant: 60, misthand: 70, rhythm: 45, free: 40 }
+const CHAR_DELAY: Record<StylePackId, number> = { slant: 60, misthand: 70, rhythm: 45, free: 40, bravais: 55 }
 const charStyles = computed(() => lyricChars.value.map((_, i) => ({
   ...charVariantStyle(i, lyricChars.value.length),
   '--i': i, '--n': lyricChars.value.length,
-  animationDelay: `${i * CHAR_DELAY[stylePack.value]}ms`,
+  // rhythm 逐字间隔随曲风（说唱快、伤感慢）
+  animationDelay: `${i * (stylePack.value === 'rhythm' ? currentMood.value.charDelay : CHAR_DELAY[stylePack.value])}ms`,
 })))
 const tokenStyles = computed(() => splitTokens.value.map((_, i) => ({
   '--rot': `${i % 2 ? 3 : -4}deg`, '--ty': `${(i % 3) * 8}px`,
@@ -778,10 +886,67 @@ function cameraTarget(pack: StylePackId, p: number) {
   switch (pack) {
     case 'slant': return { x: -18 + 36 * p, y: 12 - 24 * p, s: 1.0 + 0.08 * p, r: -1.6 + 2.6 * p }
     case 'misthand': return { x: 8 - 16 * p, y: 16 - 32 * p, s: 0.99 + 0.05 * p, r: 0.6 - 1.2 * p }
-    case 'rhythm': return { x: -12 + 24 * p, y: 6 - 12 * p, s: 1.01 + 0.05 * Math.sin(p * Math.PI * 4) + 0.04 * p, r: -0.9 + 1.8 * p }
+    case 'rhythm': {
+      // 运镜幅度随曲风强度：伤感几乎静止推近，说唱/摇滚大幅摇移
+      const k = 0.3 + currentMood.value.intensity
+      return { x: (-12 + 24 * p) * k, y: (6 - 12 * p) * k, s: 1.01 + (0.05 * Math.sin(p * Math.PI * 4) + 0.04 * p) * k, r: (-0.9 + 1.8 * p) * k }
+    }
     default: return { x: -8 + 16 * p, y: 12 - 24 * p, s: 0.98 + 0.12 * p, r: -0.5 + 1 * p }
   }
 }
+/* ---------- 背景：封面取色双层 crossfade ----------
+   两层 .bg-layer 轮换：新封面先解码成功才翻到前层，旧层留在底下
+   淡出，切歌/换焦点不黑闪（Mineradio 双层纪律）。取色用小画布采样
+   饱和像素均值写 --cover-accent（CORS 污染/失败就保留风格包强调色）。 */
+const bgLayers = ref<[string, string]>(['', ''])
+const bgFront = ref<0 | 1>(0)
+let bgToken = 0
+const focusCoverUrl = computed(() => {
+  const song = view.value === 'now' ? (current.value ?? selected.value) : selected.value
+  return song && coverOk(song) ? song.coverUrl : ''
+})
+function sampleAccent(url: string, token: number) {
+  const img = new Image()
+  img.crossOrigin = 'anonymous'
+  img.onload = () => {
+    if (token !== bgToken) return
+    try {
+      const cv = document.createElement('canvas'); cv.width = 24; cv.height = 24
+      const cx = cv.getContext('2d'); if (!cx) return
+      cx.drawImage(img, 0, 0, 24, 24)
+      const d = cx.getImageData(0, 0, 24, 24).data
+      let r = 0, g = 0, b = 0, w = 0
+      for (let i = 0; i < d.length; i += 4) {
+        const R = d[i], G = d[i + 1], B = d[i + 2]
+        const mx = Math.max(R, G, B), mn = Math.min(R, G, B)
+        const weight = (mx - mn) / 255 * (mx / 255) + 0.02
+        r += R * weight; g += G * weight; b += B * weight; w += weight
+      }
+      if (!w) return
+      r /= w; g /= w; b /= w
+      const lift = (v: number) => Math.round(Math.min(255, v * 1.25 + 36))
+      appEl.value?.style.setProperty('--cover-accent', `rgb(${lift(r)},${lift(g)},${lift(b)})`)
+    } catch { /* 画布被污染：保留风格包强调色 */ }
+  }
+  img.src = url
+}
+watch(focusCoverUrl, (url) => {
+  const token = ++bgToken
+  if (!url) { bgLayers.value = ['', '']; return }
+  if (bgLayers.value[bgFront.value] === url) return
+  const img = new Image()
+  img.onload = () => {
+    if (token !== bgToken) return
+    const back = (1 - bgFront.value) as 0 | 1
+    const next: [string, string] = [...bgLayers.value] as [string, string]
+    next[back] = url
+    bgLayers.value = next
+    requestAnimationFrame(() => { if (token === bgToken) bgFront.value = back })
+  }
+  img.src = url
+  sampleAccent(url, token)
+}, { immediate: true })
+
 function cameraVisible() {
   return !document.hidden && !panel.value
     && view.value === 'now'
@@ -936,6 +1101,26 @@ async function loadAndPlay(song: Song, opts: { force?: boolean; skipDirect?: boo
   }
 }
 
+async function playFromRemote() {
+  if (!current.value) return
+  if (audio.ended) { try { audio.currentTime = 0 } catch { /* 忽略 */ } progress.value = 0 }
+  if (!audio.src || audio.src.startsWith('data:') || audio.error) {
+    void loadAndPlay(current.value, { force: !!audio.error })
+    return
+  }
+  if (audio === stemAudio && (document.hidden || stemCtx?.state !== 'running')) {
+    if (!document.hidden && await ensureStemCtxRunning() && audio === stemAudio) {
+      await audio.play().catch(() => undefined)
+      return
+    }
+    // 图起不来/在后台：切 plain 直链保活出声，分离比例保留
+    stemBgSuspended = stemBalance.value !== 0
+    await syncStemSource({ quiet: true, forcePlain: true })
+    if (audio.paused) await audio.play().catch(() => { if (current.value) void loadAndPlay(current.value, { force: true }) })
+    return
+  }
+  await audio.play().catch(() => { if (current.value) void loadAndPlay(current.value, { force: true }) })
+}
 function togglePlay() {
   unlockAudio()
   resumeStemCtx()
@@ -951,6 +1136,15 @@ function togglePlay() {
     return
   }
   audio.play().catch(() => { void loadAndPlay(current.value!, { force: true }) })
+  if (audio === stemAudio && stemCtx?.state !== 'running') {
+    // 元素在播但声道图被系统打断 = 静音假播：唤醒不成就切回 plain
+    void ensureStemCtxRunning().then((ok) => {
+      if (!ok && audio === stemAudio && !audio.paused) {
+        stemBgSuspended = stemBalance.value !== 0
+        void syncStemSource({ quiet: true, forcePlain: true })
+      }
+    })
+  }
 }
 /** 点焦点封面：没在播这首→播放；正在播这首→进播放页 */
 function tapHero() {
@@ -965,6 +1159,34 @@ function tapCentral() {
   // 先落到中间态（中央卡即小播放器开始播），再展开到舞台，避免墙直跳全屏
   if (current.value?.id !== song.id) void playSong(song, wallTracks.value)
   enterStage()
+}
+/** 卡点击=聚焦（只换中央卡，不播放）；播放永远走显式圆钮 */
+function focusSong(song: Song | null) {
+  if (!song || song.id === selected.value?.id) return
+  selected.value = song
+}
+/** 中央卡圆钮：没播这首→只播不跳（留在主页）；正在播这首→暂停/继续 */
+function playSelected() {
+  if (!selected.value) return
+  if (current.value?.id === selected.value.id) togglePlay()
+  else void playSong(selected.value, wallTracks.value)
+}
+/** 主页控制行上下首：焦点就是正在播的歌→真切歌；只是在浏览别的歌→移动焦点，
+ *  不打断正在播的（与左右滑语义一致） */
+function homePrev() {
+  if (current.value && selected.value && current.value.id === selected.value.id) prev()
+  else focusStep(-1)
+}
+function homeNext() {
+  if (current.value && selected.value && current.value.id === selected.value.id) next()
+  else focusStep(1)
+}
+/** 主页左右滑=移动焦点（不打断正在播的歌）；播放页左右滑=切歌 */
+function focusStep(dir: 1 | -1) {
+  const list = wallTracks.value
+  if (list.length < 2) return
+  const i = selectedIdx.value >= 0 ? selectedIdx.value : 0
+  selected.value = list[(i + dir + list.length) % list.length]
 }
 function next(auto = false) {
   if (!auto) unlockAudio()
@@ -1044,7 +1266,7 @@ function updateMediaSession(song: Song) {
       title: song.title, artist: song.artist, album: song.album,
       artwork: song.coverUrl ? [{ src: song.coverUrl, sizes: '500x500' }] : [],
     })
-    navigator.mediaSession.setActionHandler('play', () => audio.play())
+    navigator.mediaSession.setActionHandler('play', () => { void playFromRemote() })
     navigator.mediaSession.setActionHandler('pause', () => audio.pause())
     navigator.mediaSession.setActionHandler('nexttrack', () => next())
     navigator.mediaSession.setActionHandler('previoustrack', () => prev())
@@ -1136,7 +1358,7 @@ if (isAndroidNative()) {
   mediaPlayback.addListener('action', (d) => {
     if (d.action === 'play') {
       if (!current.value) { if (selected.value) playSong(selected.value, wallTracks.value) }
-      else if (audio.paused) audio.play().catch(() => { if (current.value) void loadAndPlay(current.value, { force: true }) })
+      else if (audio.paused) void playFromRemote()
     } else if (d.action === 'pause' || d.action === 'stop') {
       audio.pause()
     } else if (d.action === 'next') next()
@@ -1171,15 +1393,7 @@ if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'ios') {
   dynamicIsland.addListener('remote', (d) => {
     if (d.action === 'play') {
       if (!current.value) { if (selected.value) playSong(selected.value, wallTracks.value) }
-      else if (audio.paused) {
-        if (audio.ended) { try { audio.currentTime = 0 } catch { /* 忽略 */ } progress.value = 0 }
-        // 直链未就绪/已失效时对空元素 play 没用，重新走完整解析链（同 togglePlay）
-        if (!audio.src || audio.src.startsWith('data:') || audio.error) {
-          void loadAndPlay(current.value, { force: !!audio.error })
-        } else {
-          audio.play().catch(() => { if (current.value) void loadAndPlay(current.value, { force: true }) })
-        }
-      }
+      else if (audio.paused) void playFromRemote() // 含 stem 图挂起时切 plain 保活
     } else if (d.action === 'pause') {
       audio.pause()
     } else if (d.action === 'toggle') {
@@ -1223,10 +1437,11 @@ function onTouchEnd(e: TouchEvent) {
   if (target.closest('input, textarea, .sheet-mask')) return
   suppressClickUntil = Date.now() + 350
   if (ax > ay * 1.4) {
-    if (dx < 0) next(); else prev()
+    if (view.value === 'home') focusStep(dx < 0 ? 1 : -1)
+    else if (dx < 0) next(); else prev()
   } else if (ay > ax * 1.4) {
-    if (dy < 0 && view.value === 'home' && capsuleSong.value) enterStage()
-    else if (dy > 0 && view.value === 'now') exitStage()
+    if (dy < 0 && view.value === 'home' && current.value) enterStage()
+    else if (dy > 0 && view.value === 'now') goBackLayer()
   }
 }
 function onClickCapture(e: MouseEvent) {
@@ -1347,13 +1562,13 @@ async function startQr(mode: 'manual' | 'expired' | 'error' = 'manual') {
   qrMsg.value = '正在获取二维码…'
   try {
     const platform = syncPlatform.value
-    const { session, qrImage: img } = await startQrLogin(platform)
+    const { session, qrImage: img, diag } = await startQrLogin(platform)
     if (gen !== qrGeneration || panel.value !== 'sync' || syncPlatform.value !== platform) return
     qrSession = session
     qrImage.value = img
-    qrMsg.value = mode === 'expired'
+    qrMsg.value = (mode === 'expired'
       ? `二维码已自动刷新（${qrAutoRefresh}/${QR_AUTO_REFRESH_MAX}），请重新扫码`
-      : '等待扫码'
+      : '等待扫码') + (diag ? `\n诊断 ${diag}` : '')
     qrTimer = window.setInterval(() => { void pollQr() }, 1500)
     void pollQr()
   } catch (err) {
@@ -1369,7 +1584,7 @@ async function pollQr() {
   try {
     const out = await pollQrLogin(sess)
     if (qrSession !== sess) return // 期间已刷新/切平台，旧会话结果作废
-    qrMsg.value = out.message
+    qrMsg.value = out.message + (out.diag ? `\n诊断 ${out.diag}` : '')
     if (out.state === 'success' && out.cookie) {
       // 登录态立即同步落盘（不等 watch 的异步保存），切后台/杀进程也不丢；
       // 平台以会话为准，不以当前界面选中为准
@@ -1633,11 +1848,16 @@ onMounted(() => {
     if (panel.value === 'sync' && qrSession) void pollQr()
   })
   window.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return
-    if (promptDialog.value) closePrompt()
-    else if (panel.value) closePanel()
-    else if (view.value === 'now' || expanding.value) exitStage()
+    if (e.key === 'Escape') goBackLayer()
   })
+  /* 安卓返回键/WebView 后退走同一层栈：吃掉一层就补一条 history，
+     主页无层可退时不再拦截，交给系统退出 */
+  try {
+    history.pushState({ xmusic: 1 }, '')
+    window.addEventListener('popstate', () => {
+      if (goBackLayer()) history.pushState({ xmusic: 1 }, '')
+    })
+  } catch { /* file:// 等环境无 history 权限时忽略，Esc/下滑仍可用 */ }
 })
 </script>
 
@@ -1645,18 +1865,40 @@ onMounted(() => {
   <div v-if="splashOn" class="splash" :class="{ 'force-landscape': forceLandscape, 'force-portrait': forcePortrait }"><img :src="bunnyIcon" alt=""/><p>XMUSIC</p></div>
   <div ref="appEl" class="app" :class="[`pack-${stylePack}`, `view-${view}`, `state-${homeState}`, { 'chrome-idle': chromeIdle, contracting, 'is-landscape': isLandscape, 'force-landscape': forceLandscape, 'force-portrait': forcePortrait }]"
     @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @touchcancel.passive="pressEnd" @click.capture="onClickCapture">
-    <!-- 背景层：焦点封面雾化溶解为氛围（舞台态更淡，只留歌词） -->
-    <div ref="bgEl" class="bg" :style="selected && coverOk(selected) ? coverStyle(selected) : {}" />
+    <!-- 背景层：封面取色双层 crossfade（新层解码成功才翻面，旧层垫底淡出，不黑闪） -->
+    <div ref="bgEl" class="bg-stack" aria-hidden="true">
+      <div v-for="(u, i) in bgLayers" :key="i" class="bg-layer"
+        :class="{ front: bgFront === i && !!u }"
+        :style="u ? { backgroundImage: `url(&quot;${u}&quot;)` } : {}" />
+    </div>
     <div class="bg-veil" />
+    <div class="cover-glow" aria-hidden="true" />
 
     <!-- 拾音灯边缘光：播放时四边随强调色呼吸（今晚抖音学习融入，不占布局） -->
     <div v-if="playing" class="edge-glow" aria-hidden="true" />
 
-    <!-- ===== 主页：一个焦点 ===== -->
+    <!-- ===== 控件①顶部胶囊：两空间同位同高，只换内容 ===== -->
+    <header class="top-capsule" :class="{ 'in-now': view === 'now' }">
+      <template v-if="view === 'home'">
+        <span class="top-mark">Xmusic</span>
+        <span class="top-div" aria-hidden="true" />
+        <button class="top-pl" @click="openPanel('playlists')">
+          {{ activePlaylist?.name ?? '我的音乐' }}<i aria-hidden="true">⌄</i>
+        </button>
+        <button class="top-ico" aria-label="搜索原唱" @click="openPanel('search')">⌕</button>
+      </template>
+      <template v-else>
+        <button class="top-back" aria-label="返回主页" @click="goBackLayer">‹</button>
+        <span class="top-song">
+          <b>{{ current?.title ?? '播放页' }}</b>
+          <small>{{ current?.artist ?? '' }}</small>
+        </span>
+        <span v-if="stemBalance !== 0" class="top-stem">{{ stemLabel }}</span>
+      </template>
+    </header>
+
+    <!-- ===== 空间一 · 主页：中央大卡 + 侧卡半露，大留白 ===== -->
     <main v-show="view === 'home'" class="home">
-      <header class="toprow">
-        <button class="wordmark" aria-label="菜单" @click="openPanel('drawer')">☰ Xmusic</button>
-      </header>
 
       <div v-if="!wallTracks.length" class="empty" :class="`empty-${stylePack}`">
         <span class="empty-orn" aria-hidden="true"><i /><i /><i /><i /><i /></span>
@@ -1670,7 +1912,7 @@ onMounted(() => {
           <button class="cta ghost" @click="openPanel('search')">搜索歌曲</button>
           <button v-if="playlists.length" class="cta ghost" @click="openPanel('playlists')">换个歌单</button>
         </div>
-        <p class="empty-tip">左上点「☰ Xmusic」打开菜单，搜索 / 歌单 / 同步 / 风格都在里面</p>
+        <p class="empty-tip">右下圆钮打开面板，搜索 / 歌单 / 同步 / 风格都在里面</p>
       </div>
       <!-- 有歌但焦点未就绪的兜底：永不整屏空白 -->
       <div v-else-if="!selected" class="empty">
@@ -1682,183 +1924,164 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- 四套主页真形态（结构各异，不是同一布局换色）：
-           slant 对角斜切带+编号索引 / misthand 拍立得+横线歌单 /
-           rhythm 海报+胶片条 / free 环形封面墙+取景框展柜 -->
-      <section v-else-if="selected" class="fusion-wall"
-        :class="[`home-${stylePack}`, { expanding }]">
-
-        <!-- 斜切舞台：巨字压顶、封面成对角带、底部编号索引横滑选歌 -->
-        <div v-if="stylePack === 'slant' && !isLandscape" class="slant-home">
-          <p class="slant-kicker">{{ pad(selectedIdx + 1) }} / {{ pad(wallTracks.length) }} · SLANT STAGE</p>
-          <h1 class="slant-bigtitle" :key="'st-' + selected.id">{{ selected.title }}</h1>
-          <p class="slant-artist">{{ selected.artist }}</p>
-          <div class="slant-band" role="button" aria-label="双击播放并进入播放页" @dblclick="tapCentral"
-            @touchstart.passive="pressStart($event, selected)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
-            @mousedown="pressStart($event, selected)" @mouseup="pressEnd" @mouseleave="pressEnd">
-            <img v-if="coverOk(selected)" class="cover-fill" :src="selected.coverUrl" alt="" draggable="false"
-              @error="markCoverBroken(selected)" />
-            <span v-else class="cell-fallback big"><b>{{ initial(selected) }}</b></span>
-            <span class="slant-band-play">{{ playing && current?.id === selected.id ? '❚❚' : '▶' }}</span>
-          </div>
-          <p v-if="current?.id === selected.id && currentLine" class="mid-lyric slant-lyric"
-            :key="current.id + currentLineIndex">{{ currentLine.text }}</p>
-          <div class="slant-index" aria-label="歌单索引">
-            <button v-for="(s2, i) in wallTracks.slice(0, 10)" :key="s2.id"
-              :class="{ on: s2.id === selected.id }"
-              @click="selected = s2" @dblclick="selected = s2; tapCentral()">
-              <i>{{ pad(i + 1) }}</i><span>{{ s2.title }}</span>
-            </button>
-          </div>
-          <div class="mid-controls" @click.stop>
-            <button type="button" class="mid-btn" aria-label="上一首" @click="prev">‹‹</button>
-            <button type="button" class="mid-btn is-play" :aria-label="playing ? '暂停' : '播放'"
-              @click="current?.id === selected.id ? togglePlay() : playSong(selected, wallTracks)">{{ playing && current?.id === selected.id ? '❚❚' : '▶' }}</button>
-            <button type="button" class="mid-btn" aria-label="下一首" @click="next()">››</button>
-            <button type="button" class="mid-enter" @click="tapCentral">展开舞台</button>
-          </div>
+      <!-- rhythm 主页 = Folia 形态：整面拼贴墙（直角黑缝、邻格压暗、
+           格内小歌名），中央焦点格膨胀成大方格小播放器（全彩+取色
+           描边发光，格内歌名/歌手/歌词一行/播放/展开/细进度）。
+           点小格只聚焦、圆钮播放、展开钮/双击进舞台，与其它套一致。
+           横屏墙更宽（8×4）。序号在格顶、歌名在格底，互不压。 -->
+      <section v-else-if="selected && stylePack === 'rhythm'" class="folia-home"
+        :class="[`genre-${selectedMood.id}`, { expanding }]" :style="selectedMoodStyle">
+        <div class="folia-wall" aria-label="封面拼贴墙，点格聚焦">
+          <button v-for="cell in foliaCells" :key="cell.key" class="folia-cell"
+            :class="[`dim-${cell.dim}`, { on: cell.on }]"
+            :aria-label="`聚焦 ${cell.song.title}`"
+            @click="focusSong(cell.song)"
+            @dblclick="focusSong(cell.song); tapCentral()">
+            <img v-if="coverOk(cell.song)" class="cover-fill" :src="cell.song.coverUrl" alt=""
+              draggable="false" @error="markCoverBroken(cell.song)" />
+            <span v-else class="cell-fallback"><b>{{ initial(cell.song) }}</b></span>
+            <span class="folia-cell-title">{{ cell.song.title }}</span>
+          </button>
         </div>
 
-        <!-- 雾字跳动：浅雾纸面、拍立得偏置、竖排歌手、横线本歌单 -->
-        <div v-else-if="stylePack === 'misthand' && !isLandscape" class="mist-home">
-          <p class="mist-vertical home-vertical">{{ selected.artist }}</p>
-          <div class="mist-polaroid" role="button" aria-label="双击播放并进入播放页" @dblclick="tapCentral"
-            @touchstart.passive="pressStart($event, selected)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
-            @mousedown="pressStart($event, selected)" @mouseup="pressEnd" @mouseleave="pressEnd">
-            <span class="mist-photo">
-              <img v-if="coverOk(selected)" class="cover-fill" :src="selected.coverUrl" alt="" draggable="false"
-                @error="markCoverBroken(selected)" />
-              <span v-else class="cell-fallback big"><b>{{ initial(selected) }}</b></span>
-            </span>
-            <span class="mist-caption" :key="'mc-' + selected.id">{{ selected.title }}</span>
-          </div>
-          <p class="mist-handline">{{ current?.id === selected.id && currentLine ? currentLine.text : '雾里写字，歌在慢慢散开' }}</p>
-          <div class="mist-lines" aria-label="歌单">
-            <button v-for="s2 in wallTracks.slice(0, 4)" :key="s2.id"
-              :class="{ on: s2.id === selected.id }"
-              @click="selected = s2" @dblclick="selected = s2; tapCentral()">
-              <span>{{ s2.title }}</span><i /><small>{{ s2.artist }}</small>
-            </button>
-          </div>
-          <div class="mid-controls" @click.stop>
-            <button type="button" class="mid-btn" aria-label="上一首" @click="prev">‹‹</button>
-            <button type="button" class="mid-btn is-play" :aria-label="playing ? '暂停' : '播放'"
-              @click="current?.id === selected.id ? togglePlay() : playSong(selected, wallTracks)">{{ playing && current?.id === selected.id ? '❚❚' : '▶' }}</button>
-            <button type="button" class="mid-btn" aria-label="下一首" @click="next()">››</button>
-            <button type="button" class="mid-enter" @click="tapCentral">展开舞台</button>
-          </div>
-        </div>
-
-        <!-- 律动海报：整幅海报封面、标题压海报左下、底部胶片条选歌 -->
-        <div v-else-if="stylePack === 'rhythm' && !isLandscape" class="rhythm-home">
-          <div class="poster" role="button" aria-label="双击播放并进入播放页" @dblclick="tapCentral"
-            @touchstart.passive="pressStart($event, selected)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
-            @mousedown="pressStart($event, selected)" @mouseup="pressEnd" @mouseleave="pressEnd">
-            <img v-if="coverOk(selected)" class="cover-fill" :src="selected.coverUrl" alt="" draggable="false"
-              @error="markCoverBroken(selected)" />
-            <span v-else class="cell-fallback big"><b>{{ initial(selected) }}</b></span>
-            <span class="poster-bars" :class="{ on: playing }" aria-hidden="true"><i v-for="n in 9" :key="n" :style="{ animationDelay: `${n * 90}ms` }" /></span>
-            <span class="poster-meta">
-              <b :key="'pt-' + selected.id">{{ selected.title }}</b>
-              <small>{{ selected.artist }}<template v-if="selected.album"> — {{ selected.album }}</template></small>
-            </span>
-            <span class="poster-no">{{ pad(selectedIdx + 1) }} / {{ pad(wallTracks.length) }}</span>
-          </div>
-          <p v-if="current?.id === selected.id && currentLine" class="mid-lyric"
-            :key="current.id + currentLineIndex">{{ currentLine.text }}</p>
-          <div class="filmstrip" aria-label="胶片选歌">
-            <button v-for="s2 in wallTracks.slice(0, 14)" :key="s2.id"
-              :class="{ on: s2.id === selected.id, nocover: !coverOk(s2) }" :aria-label="s2.title"
-              @click="selected = s2" @dblclick="selected = s2; tapCentral()">
-              <img v-if="coverOk(s2)" class="cover-fill" :src="s2.coverUrl" alt="" draggable="false"
-                @error="markCoverBroken(s2)" />
-              <b v-else>{{ initial(s2) }}</b>
-            </button>
-          </div>
-          <div class="mid-controls" @click.stop>
-            <button type="button" class="mid-btn" aria-label="上一首" @click="prev">‹‹</button>
-            <button type="button" class="mid-btn is-play" :aria-label="playing ? '暂停' : '播放'"
-              @click="current?.id === selected.id ? togglePlay() : playSong(selected, wallTracks)">{{ playing && current?.id === selected.id ? '❚❚' : '▶' }}</button>
-            <button type="button" class="mid-btn" aria-label="下一首" @click="next()">››</button>
-            <button type="button" class="mid-enter" @click="tapCentral">展开舞台</button>
-          </div>
-        </div>
-
-        <!-- 雾中展柜：环形封面墙让位、取景框中央卡+倒影 -->
-        <template v-else>
-<div class="wall-grid" aria-label="封面墙">
-          <template v-for="cell in wallCells" :key="cell.key">
-            <button v-if="cell.song" class="wall-cell"
-              :class="{ on: cell.song.id === selected.id, nocover: !coverOk(cell.song) }"
-              :aria-label="cell.song.title"
-              @click="selected = cell.song" @dblclick="selected = cell.song; tapCentral()"
-              @touchstart.passive="pressStart($event, cell.song)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
-              @mousedown="pressStart($event, cell.song)" @mouseup="pressEnd" @mouseleave="pressEnd">
-              <img v-if="coverOk(cell.song)" class="cover-fill" :src="cell.song.coverUrl" alt="" draggable="false"
-                @error="markCoverBroken(cell.song)" />
-              <span v-else class="cell-fallback">
-                <i v-for="n in 6" :key="n" class="cell-star"
-                  :style="{ left: `${(cell.seed * 29 + n * 17) % 88 + 4}%`, top: `${(cell.seed * 41 + n * 23) % 82 + 6}%` }" />
-                <b>{{ initial(cell.song) }}</b>
-              </span>
-            </button>
-            <div v-else class="wall-cell fill" aria-hidden="true">
-              <span class="cell-fallback">
-                <i v-for="n in 7" :key="n" class="cell-star"
-                  :style="{ left: `${(cell.seed * 31 + n * 19) % 88 + 4}%`, top: `${(cell.seed * 43 + n * 27) % 82 + 6}%`, opacity: 0.3 + (n % 4) * 0.16 }" />
-              </span>
+        <div class="folia-central" :key="selected.id"
+          @dblclick="tapCentral"
+          @touchstart.passive="pressStart($event, selected)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
+          @mousedown="pressStart($event, selected)" @mouseup="pressEnd" @mouseleave="pressEnd">
+          <img v-if="coverOk(selected)" class="cover-fill" :src="selected.coverUrl" alt=""
+            draggable="false" @error="markCoverBroken(selected)" />
+          <span v-else class="cell-fallback big"><b>{{ initial(selected) }}</b></span>
+          <span class="folia-scrim" aria-hidden="true" />
+          <span class="folia-top">
+            <span class="folia-index">{{ pad(selectedIdx + 1) }} / {{ pad(wallTracks.length) }}</span>
+            <span class="folia-genre">{{ selectedMood.label }}</span>
+          </span>
+          <div class="folia-meta">
+            <h1 class="folia-title">{{ selected.title }}</h1>
+            <p class="folia-artist">{{ selected.artist }}<template v-if="selected.album"> · {{ selected.album }}</template></p>
+            <p class="folia-lyric">{{ current?.id === selected.id && currentLine
+              ? currentLine.text
+              : (selected.durationSec ? fmt(selected.durationSec) : '') }}</p>
+            <div class="folia-controls">
+              <button class="folia-step" aria-label="上一首" @click.stop="homePrev">⏮</button>
+              <button class="folia-play"
+                :aria-label="playing && current?.id === selected.id ? '暂停' : '播放这首'"
+                @click.stop="playSelected">
+                {{ loadingTrack && current?.id === selected.id ? '…' : playing && current?.id === selected.id ? '❚❚' : '▶' }}
+              </button>
+              <button class="folia-step" aria-label="下一首" @click.stop="homeNext">⏭</button>
+              <button class="folia-expand" aria-label="展开进播放页舞台" @click.stop="tapCentral">舞台 ›</button>
             </div>
-          </template>
+            <!-- 细进度只此一处（rhythm 主页底部胶囊让位，见 CSS） -->
+            <span class="folia-progress" aria-hidden="true">
+              <i :style="{ transform: `scaleX(${current?.id === selected.id ? progressPct / 100 : 0})` }" />
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 一套骨架四套母题：控件与卡位全风格锁死，风格只换卡面处理/
+           标题排版/签名装饰；横屏另铺整面封面墙垫底（见 .wall-grid） -->
+      <section v-else-if="selected" class="carousel" :class="{ expanding }">
+        <div v-if="isLandscape" class="wall-grid" aria-hidden="true">
+          <div v-for="cell in wallCells" :key="cell.key" class="wall-cell"
+            :class="{ on: cell.song?.id === selected.id }">
+            <img v-if="cell.song && coverOk(cell.song)" class="cover-fill" :src="cell.song.coverUrl"
+              alt="" draggable="false" @error="markCoverBroken(cell.song)" />
+            <span v-else class="cell-fallback">
+              <i v-for="n in 5" :key="n" class="cell-star"
+                :style="{ left: `${(cell.seed * 31 + n * 19) % 88 + 4}%`, top: `${(cell.seed * 43 + n * 27) % 82 + 6}%`, opacity: 0.3 + (n % 4) * 0.16 }" />
+              <b v-if="cell.song">{{ initial(cell.song) }}</b>
+            </span>
+          </div>
         </div>
 
-        <div class="central-wrap">
-          <span class="frame-corners" aria-hidden="true"><i /><i /><i /><i /></span>
-          <p class="hero-index">{{ pad(selectedIdx + 1) }} <span>/ {{ pad(wallTracks.length) }}</span></p>
-          <div class="central-card" :key="selected.id" :class="[`central-${stylePack}`, { nocover: !coverOk(selected) }]"
-            role="button" aria-label="双击播放并进入播放页" @dblclick="tapCentral"
+        <div class="card-stage">
+          <button v-if="peekPrev" class="side-card side-l" :aria-label="`聚焦 ${peekPrev.title}`"
+            @click="focusSong(peekPrev)">
+            <img v-if="coverOk(peekPrev)" class="cover-fill" :src="peekPrev.coverUrl" alt=""
+              draggable="false" @error="markCoverBroken(peekPrev)" />
+            <span v-else class="cell-fallback big"><b>{{ initial(peekPrev) }}</b></span>
+          </button>
+          <button v-if="peekNext" class="side-card side-r" :aria-label="`聚焦 ${peekNext.title}`"
+            @click="focusSong(peekNext)">
+            <img v-if="coverOk(peekNext)" class="cover-fill" :src="peekNext.coverUrl" alt=""
+              draggable="false" @error="markCoverBroken(peekNext)" />
+            <span v-else class="cell-fallback big"><b>{{ initial(peekNext) }}</b></span>
+          </button>
+
+          <div class="central-card" :key="selected.id" :class="`central-${stylePack}`"
+            @dblclick="tapCentral"
             @touchstart.passive="pressStart($event, selected)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
             @mousedown="pressStart($event, selected)" @mouseup="pressEnd" @mouseleave="pressEnd">
-            <img v-if="coverOk(selected)" class="cover-fill" :src="selected.coverUrl" alt="" draggable="false"
-              @error="markCoverBroken(selected)" />
+            <img v-if="coverOk(selected)" class="cover-fill" :src="selected.coverUrl" alt=""
+              draggable="false" @error="markCoverBroken(selected)" />
             <span v-else class="cell-fallback big">
               <i v-for="n in 12" :key="n" class="cell-star"
                 :style="{ left: `${(n * 37) % 90 + 3}%`, top: `${(n * 53) % 86 + 4}%` }" />
               <b>{{ initial(selected) }}</b>
             </span>
+            <!-- 封面保持完整方形，不压序号/播放钮；律动柱只在 rhythm 套贴封面下缘 -->
+            <span v-if="stylePack === 'rhythm'" class="poster-bars card-bars"
+              :class="{ on: playing && current?.id === selected.id }" aria-hidden="true">
+              <i v-for="n in 9" :key="n" :style="{ animationDelay: `${n * 90}ms` }" />
+            </span>
           </div>
-          <h1 class="hero-title central-title" :key="'t-' + selected.id">{{ selected.title }}</h1>
-          <p class="hero-artist">{{ selected.artist }}</p>
-          <p v-if="current?.id === selected.id && currentLine" class="free-lyric">{{ currentLine.text }}</p>
-          <!-- 2.7.0 三态中间态：中央卡即小播放器，当前歌词句+进度与播放同步，控制排与桌面一致 -->
-          <p v-if="current?.id === selected.id && currentLine" class="mid-lyric" :key="current.id + currentLineIndex">{{ currentLine.text }}</p>
-          <div v-if="current?.id === selected.id" class="mid-progress" aria-hidden="true"><i :style="{ width: `${progressPct}%` }" /></div>
-          <div class="mid-controls" @click.stop>
-            <button type="button" class="mid-btn" aria-label="上一首" @click="prev">‹‹</button>
-            <button type="button" class="mid-btn is-play" :aria-label="playing ? '暂停' : '播放'"
-              @click="current?.id === selected.id ? togglePlay() : playSong(selected, wallTracks)">{{ playing && current?.id === selected.id ? '❚❚' : '▶' }}</button>
-            <button type="button" class="mid-btn" aria-label="下一首" @click="next()">››</button>
-            <button type="button" class="mid-enter" @click="tapCentral">展开舞台</button>
+          <p v-if="stylePack === 'misthand'" class="mist-vertical home-vertical">{{ selected.artist }}</p>
+          <span v-if="stylePack === 'free'" class="frame-corners" aria-hidden="true"><i /><i /><i /><i /></span>
+        </div>
+
+        <!-- 封面下半区：歌名区 → 控制行 → 接下来横条（进度只留底部胶囊一处） -->
+        <div class="home-under">
+          <div class="card-meta" :key="'meta-' + selected.id">
+            <div class="meta-title-row">
+              <h1 class="central-title">{{ selected.title }}</h1>
+              <span class="meta-index" aria-hidden="true">{{ pad(selectedIdx + 1) }}/{{ pad(wallTracks.length) }}</span>
+            </div>
+            <p class="hero-artist">{{ selected.artist }}<template v-if="selected.album"> · {{ selected.album }}</template><template v-if="selected.durationSec"> · {{ fmt(selected.durationSec) }}</template></p>
+            <p class="mid-lyric" :key="current?.id === selected.id && currentLine ? current.id + currentLineIndex : 'idle'">{{
+              current?.id === selected.id && currentLine ? currentLine.text : '' }}</p>
+          </div>
+
+          <!-- 控制行：舞台小钮 | 上一首 播放/暂停 下一首 | 播放方式 -->
+          <div class="home-controls">
+            <button class="ctl-side ctl-stage" aria-label="展开进播放页舞台" @click="tapCentral">舞台 ›</button>
+            <button class="ctl-step" aria-label="上一首" @click="homePrev">⏮</button>
+            <button class="ctl-play" :aria-label="playing && current?.id === selected.id ? '暂停' : '播放这首'"
+              @click="playSelected">
+              {{ loadingTrack && current?.id === selected.id ? '…' : playing && current?.id === selected.id ? '❚❚' : '▶' }}
+            </button>
+            <button class="ctl-step" aria-label="下一首" @click="homeNext">⏭</button>
+            <button class="ctl-side" :aria-label="`播放方式 ${PLAY_MODE_LABELS[playMode]}`"
+              @click="cyclePlayMode">{{ PLAY_MODE_ICONS[playMode] }}</button>
+          </div>
+
+          <!-- 接下来：横向小封面条填下半屏，点按聚焦（不打断播放） -->
+          <div v-if="queueStrip.length" class="queue-strip">
+            <p class="queue-label">接下来</p>
+            <div class="queue-row">
+              <button v-for="s in queueStrip" :key="s.id" class="queue-item"
+                :class="{ playing: current?.id === s.id }" :aria-label="`聚焦 ${s.title}`"
+                @click="focusSong(s)">
+                <span class="queue-cover">
+                  <img v-if="coverOk(s)" class="cover-fill" :src="s.coverUrl" alt=""
+                    draggable="false" @error="markCoverBroken(s)" />
+                  <span v-else class="cell-fallback"><b>{{ initial(s) }}</b></span>
+                </span>
+                <span class="queue-title">{{ s.title }}</span>
+                <span class="queue-artist">{{ s.artist }}</span>
+              </button>
+            </div>
           </div>
         </div>
-              </template>
       </section>
-
-      <p v-if="wallTracks.length" class="hint-line">点封面选歌 · 点播放播放 · 点展开进舞台 · 双击直达舞台 · 左右滑切歌</p>
     </main>
 
-    <!-- ===== 播放页重排（3.1）：顶栏 / 曲目条 / 巨字歌词运镜舞台 / 底部控制舱 ===== -->
+    <!-- ===== 空间二 · 播放页：全屏歌词舞台，控件仍是那三处 ===== -->
     <main v-show="view === 'now'" class="now" :class="{ contracting }">
-      <header class="now-top">
-        <button class="now-back" aria-label="返回主页" @click="exitStage">⌄ 返回</button>
-      </header>
-      <div v-if="current" class="now-meta">
-        <span class="now-meta-cover" :class="{ spin: playing }" :style="coverStyle(current)" />
-        <span class="now-meta-text">
-          <b>{{ current.title }}</b>
-          <small>{{ current.artist }}<template v-if="current.album"> · {{ current.album }}</template></small>
-        </span>
-      </div>
-      <div v-if="current" class="stage" :key="stylePack" :style="lyricStageStyle" @click="onStageBlankClick"
+      <div v-if="current" class="stage" :key="stylePack"
+        :class="stylePack === 'rhythm' ? [`genre-${currentMood.id}`, `genre-align-${currentMood.align}`] : []"
+        :style="stylePack === 'rhythm' ? currentMoodStyle : lyricStageStyle" @click="onStageBlankClick"
         @touchstart.passive="pressStart($event, current)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
         @mousedown="pressStart($event, current)" @mouseup="pressEnd" @mouseleave="pressEnd">
         <div v-if="coverOk(current)" class="now-glow" :style="coverStyle(current)" aria-hidden="true" />
@@ -1867,22 +2090,25 @@ onMounted(() => {
           <i v-for="(pt, i) in particles" :key="i"
             :style="{ left: pt.left, top: pt.top, width: pt.size, height: pt.size, animationDelay: pt.delay, animationDuration: pt.dur, opacity: pt.op }" />
         </span>
-        <!-- HUD：取景框四角 + 行号/时码/分离状态，静止时退到极淡 -->
-        <span class="hud" aria-hidden="true">
-          <i class="hud-corner tl" /><i class="hud-corner tr" /><i class="hud-corner bl" /><i class="hud-corner br" />
-          <span class="hud-tl">XMUSIC · {{ packName }}</span>
-          <span class="hud-tr">{{ currentLineIndex >= 0 ? pad(currentLineIndex + 1) : '--' }} / {{ pad(lyrics.length) }}</span>
-          <span class="hud-bl">{{ fmt(progress) }} / {{ fmt(duration) }}</span>
-          <span class="hud-br">{{ stemLabel }}</span>
-        </span>
         <!-- 景深回声层：当前句放大模糊的色差残影，反向视差 -->
         <p v-if="currentLine" ref="echoEl" class="lyric-echo" :key="'echo-' + currentLineIndex" aria-hidden="true">{{ currentLine.text }}</p>
-        <template v-if="stylePack === 'rhythm'">
-          <div class="rhythm-bar" aria-hidden="true" />
-          <span class="poster-bars now-bars" :class="{ on: playing }" aria-hidden="true"><i v-for="n in 12" :key="n" :style="{ animationDelay: `${n * 80}ms` }" /></span>
-        </template>
+        <!-- rhythm 播放页走 Folia 沉浸：封面溶解压暗 + 巨字歌词占大半屏，
+             不再挂光柱/律动柱装饰；形态与辉光由曲风（genre-*）决定 -->
         <div v-if="stylePack === 'slant'" class="slant-rule" aria-hidden="true" />
+        <div v-if="stylePack === 'slant'" class="arch-slant-banner" aria-hidden="true">
+          <img v-if="coverOk(current)" :src="current.coverUrl" alt="" />
+          <p>{{ current.title }}<small>{{ current.artist }}</small></p>
+        </div>
+        <div v-if="stylePack === 'free'" class="arch-free-head" aria-hidden="true">
+          <img v-if="coverOk(current)" :src="current.coverUrl" alt="" />
+          <p>{{ current.title }} · {{ current.artist }}</p>
+        </div>
+        <div v-if="stylePack === 'rhythm'" class="arch-rhythm-cell" aria-hidden="true" />
         <p v-if="stylePack === 'misthand'" class="mist-vertical now-vertical">{{ current.artist }}</p>
+        <ol v-if="stylePack === 'slant'" class="arch-slant-list" aria-hidden="true">
+          <li class="is-past">{{ prevLine?.text ?? '' }}</li>
+          <li class="is-next">{{ nextLine?.text ?? '' }}</li>
+        </ol>
         <p class="stage-dim" :class="{ 'mist-dim': stylePack === 'misthand' }">{{ prevLine?.text ?? '' }}</p>
 
         <!-- 运镜层：整句随行进度推/摇/斜移（--cam-* 由 rAF 逐帧写），四套方向不同 -->
@@ -1908,9 +2134,16 @@ onMounted(() => {
                 :style="charStyles[i]">{{ ch === ' ' ? '\u00a0' : ch }}</span>
             </div>
           </template>
+          <template v-else-if="stylePack === 'free'">
+            <div class="card-lyric" :key="currentLineIndex">
+              <span v-for="(ch, i) in lyricChars" :key="i" class="card-ch cam-ch"
+                :class="{ sung: !currentLine || i < activeCharIndex, active: i === activeCharIndex && playing }"
+                :style="charStyles[i]">{{ ch === ' ' ? '\u00a0' : ch }}</span>
+            </div>
+          </template>
           <template v-else>
-            <div class="frame-current" :key="currentLineIndex">
-              <span v-for="(ch, i) in lyricChars" :key="i" class="frame-ch cam-ch"
+            <div class="tile-lyric" :key="currentLineIndex">
+              <span v-for="(ch, i) in lyricChars" :key="i" class="tile-ch cam-ch"
                 :class="{ sung: !currentLine || i < activeCharIndex, active: i === activeCharIndex && playing }"
                 :style="charStyles[i]">{{ ch === ' ' ? '\u00a0' : ch }}</span>
             </div>
@@ -1931,37 +2164,35 @@ onMounted(() => {
       </div>
     </main>
 
-    <!-- 进度细线常驻锚点：胶囊淡出后只剩这一条 -->
-    <div v-if="view === 'now' && current" class="progress-anchor" aria-hidden="true"><i :style="{ width: `${progressPct}%` }" /></div>
-    <!-- ===== 底部唯一控件：一条玻璃胶囊（主页/播放页形态互变） ===== -->
+    <!-- ===== 控件②底部进度胶囊：默认只露进度，触摸展开控制层 ===== -->
     <Transition name="capsule">
-      <div v-if="capsuleSong" class="capsule" :class="{ tall: view === 'now', 'is-idle': chromeIdle && view === 'now' }"
-        @touchstart.passive="pressStart($event, capsuleSong)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
-        @mousedown="pressStart($event, capsuleSong)" @mouseup="pressEnd" @mouseleave="pressEnd">
-        <template v-if="view === 'home'">
-          <button class="capsule-main" @click="current ? enterStage() : tapHero()">
-            <span class="capsule-cover" :class="{ spin: playing }" :style="coverStyle(capsuleSong)" />
+      <div v-if="current" class="capsule" :class="{ expanded: capsuleExpanded }"
+        @touchstart.passive="pressStart($event, current)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
+        @mousedown="pressStart($event, current)" @mouseup="pressEnd" @mouseleave="pressEnd">
+        <div v-if="capsuleExpanded" class="capsule-expand" @click.stop="pokeCapsule">
+          <button class="capsule-song" @click="view === 'now' ? exitStage() : enterStage()">
+            <span class="capsule-cover" :class="{ spin: playing }" :style="coverStyle(current)" />
             <span class="capsule-meta">
-              <span class="capsule-label">{{ capsuleLabel }}</span>
-              <span class="capsule-title">{{ capsuleSong.title }} · {{ capsuleSong.artist }}</span>
+              <span class="capsule-label">{{ capsuleLabel }} · {{ view === 'now' ? '点回主页' : '点进舞台' }}</span>
+              <span class="capsule-title">{{ current.title }} · {{ current.artist }}</span>
             </span>
+            <span class="capsule-go" aria-hidden="true">{{ view === 'now' ? '⌄' : '›' }}</span>
           </button>
-          <button class="capsule-play" aria-label="播放/暂停" @click.stop="togglePlay">
-            {{ loadingTrack ? '…' : playing ? '❚❚' : '▶' }}
-          </button>
-        </template>
-        <template v-else-if="current">
           <div class="seek-row" @touchstart.stop @mousedown.stop>
             <span>{{ fmt(progress) }}</span>
-            <input class="seek" type="range" min="0" :max="duration || 0" step="0.1" :value="progress" @input="seek" />
+            <input class="seek" type="range" min="0" :max="duration || 0" step="0.1" :value="progress"
+              aria-label="播放进度" @input="seek" />
             <span>{{ fmt(duration) }}</span>
           </div>
           <div class="capsule-btns">
+            <button class="mode-btn" :aria-label="`播放方式 ${PLAY_MODE_LABELS[playMode]}`"
+              @click="cyclePlayMode">{{ PLAY_MODE_ICONS[playMode] }}</button>
             <button aria-label="上一首" @click="prev">⏮</button>
             <button class="capsule-play big" aria-label="播放/暂停" @click="togglePlay">
               {{ loadingTrack ? '…' : playing ? '❚❚' : '▶' }}
             </button>
             <button aria-label="下一首" @click="next()">⏭</button>
+            <button class="mode-btn" aria-label="人声伴奏" @click="openPanel('stems')">◍</button>
           </div>
           <div class="deck-stem" @touchstart.stop @mousedown.stop>
             <button class="deck-stem-label" @click="setStemBalance(-100, true)">伴奏</button>
@@ -1970,9 +2201,27 @@ onMounted(() => {
             <button class="deck-stem-label" @click="setStemBalance(100, true)">人声</button>
             <span class="deck-stem-val">{{ stemLoading ? '载入…' : stemLabel }}</span>
           </div>
-        </template>
+        </div>
+        <button class="capsule-pill" :aria-expanded="capsuleExpanded"
+          :aria-label="capsuleExpanded ? '收起播放控制' : '展开播放控制'"
+          @click="setCapsuleExpanded(!capsuleExpanded)">
+          <span class="pill-time">{{ fmt(progress) }}</span>
+          <span class="pill-track" aria-hidden="true"><i :style="{ transform: `scaleX(${progressPct / 100})` }" /></span>
+          <span class="pill-time">{{ fmt(duration) }}</span>
+        </button>
+        <button class="capsule-play pill-play" aria-label="播放/暂停" @click.stop="togglePlay">
+          {{ loadingTrack ? '…' : playing ? '❚❚' : '▶' }}
+        </button>
       </div>
     </Transition>
+
+    <!-- ===== 控件③右下圆钮：开面板 ⇄ 同位变 × ===== -->
+    <button class="fab" :class="{ open: !!panel }"
+      :aria-label="panel ? '关闭面板' : '打开面板'" :aria-expanded="!!panel"
+      @click="togglePanelFab">
+      <svg v-if="!panel" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1" /><circle cx="15" cy="7" r="2.2" /><circle cx="9" cy="12" r="2.2" /><circle cx="17" cy="17" r="2.2" /></svg>
+      <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+    </button>
 
     <!-- ===== 抽屉 / 面板：所有次级功能收在这里 ===== -->
     <Transition name="sheet">
@@ -1981,8 +2230,8 @@ onMounted(() => {
           <div class="sheet-headbar" @touchstart.passive="sheetDragStart" @touchend.passive="sheetDragEnd">
             <div class="sheet-grab" aria-hidden="true" />
             <div class="sheet-head">
+              <button v-if="panel !== 'drawer'" class="icon-btn sheet-back" aria-label="返回上一层" @click="panelBack">‹</button>
               <span>{{ { drawer: '我的音乐', styles: '风格包', playlists: '歌单', search: '搜索原唱', sync: '同步歌单', settings: '设置', songmenu: '歌曲', stems: '人声 / 伴奏' }[panel] }}</span>
-              <button class="icon-btn sheet-close" aria-label="关闭面板" @click="closePanel">✕</button>
             </div>
           </div>
 
@@ -2006,7 +2255,7 @@ onMounted(() => {
               <button @click="openPanel('stems')"><b>◍</b><span>人声/伴奏 · {{ stemLabel }}</span></button>
               <button @click="openPanel('settings')"><b>⚙</b><span>设置 / 登录</span></button>
             </div>
-            <p class="hint">手势：左右滑切歌 · 上滑进播放页 · 下滑返回 · 长按封面/胶囊出歌曲菜单。</p>
+            <p class="hint">手势：主页左右滑换卡（不打断播放）· 播放页左右滑切歌 · 上滑进舞台 · 下滑逐层返回 · 长按封面/胶囊出歌曲菜单。</p>
           </template>
 
           <!-- 风格包：整套切换 -->
@@ -2031,18 +2280,23 @@ onMounted(() => {
               <button class="mini-cta ghost" @click="deletePlaylist(p.id, p.name)">删除</button>
             </div>
             <button class="cta wide ghost-cta" @click="createPlaylist">＋ 新建歌单</button>
-            <p class="sheet-sub" v-if="activePlaylist">「{{ activePlaylist.name }}」曲目 · 点按播放，长按更多</p>
+            <p class="sheet-sub" v-if="activePlaylist">「{{ activePlaylist.name }}」曲目 · 点行聚焦，圆钮播放，长按更多</p>
             <div class="track-list">
-              <button v-for="(song, i) in wallTracks" :key="song.id + i" class="track-row"
-                :class="{ on: current?.id === song.id }"
-                @click="playSong(song, wallTracks); closePanel()"
+              <div v-for="(song, i) in wallTracks" :key="song.id + i" class="track-row"
+                :class="{ on: current?.id === song.id, focused: selected?.id === song.id }"
                 @touchstart.passive="pressStart($event, song)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
                 @mousedown="pressStart($event, song)" @mouseup="pressEnd" @mouseleave="pressEnd">
-                <span class="track-idx">{{ pad(i + 1) }}</span>
-                <span class="track-cover" :style="coverStyle(song)" />
-                <span class="track-meta"><b>{{ song.title }}</b><small>{{ song.artist }}</small></span>
-                <span v-if="current?.id === song.id && playing" class="track-bars"><i /><i /><i /></span>
-              </button>
+                <button class="track-main" @click="focusSong(song); closePanel()">
+                  <span class="track-idx">{{ pad(i + 1) }}</span>
+                  <span class="track-cover" :style="coverStyle(song)" />
+                  <span class="track-meta"><b>{{ song.title }}</b><small>{{ song.artist }}</small></span>
+                  <span v-if="current?.id === song.id && playing" class="track-bars"><i /><i /><i /></span>
+                </button>
+                <button class="track-play" :aria-label="`播放 ${song.title}`"
+                  @click="current?.id === song.id ? togglePlay() : playSong(song, wallTracks)">
+                  {{ playing && current?.id === song.id ? '❚❚' : '▶' }}
+                </button>
+              </div>
             </div>
           </template>
 
@@ -2865,7 +3119,7 @@ onMounted(() => {
 .qr-img{width:220px;height:220px;border-radius:18px;background:#fff;padding:10px;box-sizing:border-box}
 .qr-placeholder{width:220px;height:220px;display:grid;place-items:center;border-radius:18px;
   background:rgba(255,255,255,.06);border:1px dashed rgba(255,255,255,.25);color:rgba(238,241,246,.6);margin:0}
-.qr-msg{margin:0;color:rgba(238,241,246,.75);font-size:14px;letter-spacing:.06em;text-align:center}
+.qr-msg{margin:0;color:rgba(238,241,246,.75);font-size:14px;letter-spacing:.06em;text-align:center;white-space:pre-line;word-break:break-all}
 .sync-head{align-items:center;justify-content:space-between}
 .sync-sub{margin:0}
 .remote-row{width:100%;text-align:left;cursor:pointer}
@@ -2963,7 +3217,7 @@ onMounted(() => {
 /* ---- p4 雾中展柜：取景框四角+倒影+辉光字，墙呈环形让位 ---- */
 .pack-free .wall-grid{-webkit-mask-image:radial-gradient(72% 62% at 50% 46%,transparent 42%,#000 78%);
   mask-image:radial-gradient(72% 62% at 50% 46%,transparent 42%,#000 78%);opacity:.55}
-.pack-free .central-card{-webkit-box-reflect:below 10px linear-gradient(transparent 72%,rgba(255,255,255,.16))}
+/* 展柜倒影已删（3.1.3c）：倒影压进歌名区显怪，且 Chromium 不认 box-reflect:none 覆盖 */
 .frame-corners{position:absolute;inset:8% -4%;pointer-events:none;z-index:3}
 .frame-corners i{position:absolute;width:22px;height:22px;border:2px solid rgba(240,166,216,.9)}
 .frame-corners i:nth-child(1){left:0;top:0;border-right:none;border-bottom:none}
@@ -3655,6 +3909,675 @@ onMounted(() => {
 .app.force-portrait.pack-misthand .mist-lyric{max-height:62cqh;max-width:88cqw}
 
 
+
+/* ================================================================
+   移动端新 UI（与桌面同设计语言）：两空间 + 三处锁死控件
+   动效词表（style.css 定义）：--m-fast .12 / --m-move .22 /
+   --m-unfold .30 / --m-show .48；缓动 out/standard/inout 三条。
+   本层动画只动 transform/opacity；模糊封顶：背景 24 / 玻璃 18
+   （安卓 style.css 再降到 12 / 无 backdrop）。
+   ================================================================ */
+.app{--cover-accent:var(--accent)}
+/* ---- 背景双层 crossfade + 取色辉光 ---- */
+.bg-stack{position:absolute;inset:-48px;will-change:transform}
+.bg-layer{position:absolute;inset:0;background-size:cover;background-position:center;
+  filter:blur(24px) saturate(1.3);opacity:0;transition:opacity var(--m-show) var(--ease-out)}
+.bg-layer.front{opacity:.55}
+.app.view-now .bg-layer.front{opacity:.42}
+.pack-slant .bg-layer.front{opacity:.36}
+.pack-misthand .bg-layer{filter:grayscale(.9) blur(24px) brightness(1.45)}
+.pack-misthand .bg-layer.front{opacity:.5}
+.pack-rhythm .bg-layer{filter:blur(24px) saturate(1.45)}
+.cover-glow{position:absolute;inset:0;pointer-events:none;opacity:.5;
+  background:radial-gradient(90% 55% at 50% 30%,color-mix(in srgb,var(--cover-accent) 26%,transparent),transparent 70%);
+  transition:opacity var(--m-show) var(--ease-out)}
+.pack-misthand .cover-glow{opacity:.18}
+
+/* ---- 控件①顶部胶囊（两空间同位） ---- */
+.top-capsule{position:absolute;z-index:30;top:calc(var(--sa-t) + 12px);left:50%;
+  transform:translateX(-50%);height:46px;max-width:calc(100cqw - 32px);
+  display:flex;align-items:center;gap:10px;padding:0 8px 0 16px;border-radius:999px;
+  background:rgba(14,17,24,.46);border:1px solid rgba(255,255,255,.14);
+  backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);
+  box-shadow:0 16px 40px rgba(0,0,0,.38);color:var(--ink);
+  transition:opacity var(--m-unfold) var(--ease-out),transform var(--m-unfold) var(--ease-out)}
+.pack-misthand .top-capsule{background:rgba(255,255,255,.55);border-color:rgba(25,26,30,.12);
+  box-shadow:0 16px 40px rgba(30,30,34,.18)}
+.top-mark{font-size:14px;font-weight:800;letter-spacing:.12em;flex:none}
+.top-div{width:1px;height:18px;background:currentColor;opacity:.22;flex:none}
+.top-pl{display:flex;align-items:center;gap:5px;min-width:0;max-width:44cqw;padding:8px 2px;
+  font-size:13.5px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.top-pl i{font-style:normal;opacity:.7}
+.top-ico{width:36px;height:36px;border-radius:50%;flex:none;display:grid;place-items:center;
+  font-size:18px;background:rgba(128,136,150,.18)}
+.top-back{width:36px;height:36px;border-radius:50%;flex:none;display:grid;place-items:center;
+  font-size:22px;line-height:1;background:rgba(128,136,150,.18);margin-left:-8px}
+.top-song{display:flex;flex-direction:column;min-width:0;max-width:56cqw;line-height:1.2}
+.top-song b{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.top-song small{font-size:11px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.top-stem{flex:none;font-size:11px;padding:4px 9px;border-radius:999px;
+  border:1px solid color-mix(in srgb,var(--cover-accent) 60%,transparent);color:var(--cover-accent)}
+.chrome-idle .top-capsule{opacity:0;pointer-events:none;transform:translateX(-50%) translateY(-10px)}
+
+/* ---- 空间一主页：中央大卡 + 侧卡半露 ---- */
+.home{padding-top:calc(var(--sa-t) + 70px)}
+.carousel{position:relative;flex:1;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;min-height:0;padding:0 0 8px}
+.card-stage{position:relative;width:100%;display:grid;place-items:center;flex:none}
+.central-card{position:relative;z-index:2;width:min(66cqw,300px,40cqh);aspect-ratio:1;
+  border-radius:22px;overflow:visible;cursor:pointer;
+  box-shadow:0 36px 90px rgba(0,0,0,.62),0 0 54px color-mix(in srgb,var(--cover-accent) 30%,transparent);
+  animation:cardIn var(--m-show) var(--ease-out) both;
+  transition:transform var(--m-show) var(--ease-out),opacity var(--m-show) var(--ease-out)}
+.central-card>.cover-fill,.central-card>.cell-fallback{border-radius:inherit}
+@keyframes cardIn{from{opacity:0;transform:translateY(16px) scale(.96)}}
+.carousel.expanding .central-card{transform:scale(1.22);opacity:0}
+.carousel.expanding .side-card,.carousel.expanding .card-meta{opacity:0}
+.side-card{position:absolute;top:50%;z-index:1;width:min(66cqw,300px,40cqh);aspect-ratio:1;
+  border-radius:20px;overflow:hidden;padding:0;opacity:.62;
+  filter:brightness(.68) saturate(.85);
+  transition:opacity var(--m-move) var(--ease-out),transform var(--m-move) var(--ease-out)}
+.side-card:active{opacity:.85}
+.side-l{left:0;transform:translate(-58%,-50%) scale(.8) rotate(-4deg)}
+.side-r{right:0;transform:translate(58%,-50%) scale(.8) rotate(4deg)}
+.play-orb{position:absolute;right:14px;bottom:14px;z-index:3;width:58px;height:58px;border-radius:50%;
+  background:#fff;color:#111;font-size:17px;display:grid;place-items:center;
+  box-shadow:0 14px 34px rgba(0,0,0,.45);transition:transform var(--m-fast) var(--ease-out)}
+.play-orb:active{transform:scale(.92)}
+.stage-chip{position:absolute;left:14px;top:14px;z-index:3;padding:7px 13px;border-radius:999px;
+  font-size:12.5px;letter-spacing:.14em;color:#fff;background:rgba(10,13,18,.52);
+  border:1px solid rgba(255,255,255,.28);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+.card-bars{position:absolute;left:16px;bottom:16px;z-index:2}
+.card-meta{text-align:center;padding:26px 28px 0;max-width:100%;
+  transition:opacity var(--m-unfold) var(--ease-out);animation:metaIn var(--m-unfold) var(--ease-out) both}
+@keyframes metaIn{from{opacity:0;transform:translateY(10px)}}
+.card-meta .hero-index{margin:0 0 16px;position:relative;z-index:2}
+.card-meta .hero-index em{font-style:normal;margin-left:10px;letter-spacing:.3em;opacity:.75}
+.central-title{margin:0;font-size:clamp(30px,8.6cqw,42px);font-weight:800;line-height:1.28;padding-top:.06em;
+  letter-spacing:.01em;max-width:88cqw;overflow-wrap:anywhere}
+.card-meta .hero-artist{margin-top:10px}
+.card-meta .mid-lyric{margin:14px auto 0;max-width:84cqw;color:var(--cover-accent)}
+.hint-line{padding:0 0 calc(var(--sa-b) + 92px)}
+/* 四套母题只换卡面/标题/装饰，骨架与控件不动 */
+.pack-slant .central-card{border-radius:4px;clip-path:polygon(0 0,100% 0,94% 100%,0 100%)}
+.pack-slant .central-title{font-style:italic;font-weight:900;transform:skewX(-6deg)}
+.pack-misthand .central-card{border-radius:3px;background:#fbfbfa;padding:12px 12px 34px;
+  transform:rotate(-2deg);box-shadow:0 40px 84px rgba(30,30,34,.34)}
+.pack-misthand .central-card>.cover-fill{filter:grayscale(.55)}
+.pack-misthand .central-title{font-family:var(--serif);font-weight:600;letter-spacing:.05em}
+.pack-misthand .play-orb{background:#191a1e;color:#fff;bottom:44px}
+.pack-rhythm .central-card{border-radius:10px;outline:1px solid color-mix(in srgb,var(--cover-accent) 65%,transparent);outline-offset:7px}
+.pack-rhythm .central-title{font-weight:300;letter-spacing:.16em;text-indent:.16em}
+.pack-free .central-card{border-radius:26px;outline:1.5px dashed color-mix(in srgb,var(--cover-accent) 75%,transparent);outline-offset:12px}
+.home-vertical{right:10px;top:0;z-index:3}
+.frame-corners{position:absolute;inset:50% auto auto 50%;width:min(74cqw,336px,45cqh);aspect-ratio:1;
+  transform:translate(-50%,-50%);pointer-events:none;z-index:2}
+
+/* ---- 空间二播放页 ---- */
+.now{padding-bottom:0}
+.now .stage{padding:calc(var(--sa-t) + 76px) 8cqw calc(var(--sa-b) + 104px)}
+.chrome-idle .stage-dim{opacity:.2}
+
+/* ---- 控件②底部进度胶囊（触摸展开） ---- */
+.capsule{left:16px;right:88px;bottom:calc(var(--sa-b) + 18px);min-height:56px;
+  padding:6px 6px 6px 16px;border-radius:999px;gap:10px;
+  backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);
+  transition:opacity var(--m-unfold) var(--ease-out),transform var(--m-unfold) var(--ease-out)}
+.capsule-pill{flex:1;display:flex;align-items:center;gap:12px;min-width:0;padding:10px 2px;color:var(--ink)}
+.pill-time{font-family:ui-monospace,Menlo,monospace;font-size:11.5px;color:var(--sub);flex:none}
+.pill-track{flex:1;height:3px;border-radius:2px;background:rgba(128,136,150,.35);overflow:hidden}
+.pill-track i{display:block;height:100%;width:100%;border-radius:2px;background:var(--cover-accent);
+  transform-origin:0 50%;transition:transform var(--m-move) linear}
+.pill-play{width:44px;height:44px;font-size:14px}
+.capsule-expand{position:absolute;left:0;right:0;bottom:calc(100% + 10px);
+  padding:16px 18px 14px;border-radius:26px;color:var(--ink);
+  background:rgba(14,17,24,.72);border:1px solid rgba(255,255,255,.14);
+  backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);
+  box-shadow:0 26px 64px rgba(0,0,0,.5);transform-origin:50% 100%;
+  animation:expandIn var(--m-unfold) var(--ease-out) both}
+.pack-misthand .capsule-expand{background:rgba(255,255,255,.82);border-color:rgba(25,26,30,.12)}
+@keyframes expandIn{from{opacity:0;transform:translateY(14px) scale(.96)}}
+.capsule-song{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:0 0 6px}
+.capsule-go{font-size:20px;color:var(--sub);flex:none}
+.capsule-expand .capsule-btns{gap:16px;margin-top:2px}
+.capsule-expand .capsule-play.big{width:56px;height:56px}
+.capsule-expand .mode-btn{width:38px;height:38px;border-radius:50%;font-size:15px}
+.capsule-expand .deck-stem{margin-top:4px}
+.capsule-enter-active,.capsule-leave-active{transition:opacity var(--m-unfold) var(--ease-out),transform var(--m-unfold) var(--ease-out)}
+.capsule-enter-from,.capsule-leave-to{opacity:0;transform:translateY(24px)}
+
+/* ---- 控件③右下圆钮 ---- */
+.fab{position:absolute;z-index:70;right:16px;bottom:calc(var(--sa-b) + 18px);
+  width:56px;height:56px;border-radius:50%;display:grid;place-items:center;color:var(--ink);
+  background:rgba(14,17,24,.52);border:1px solid rgba(255,255,255,.18);
+  backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);
+  box-shadow:0 18px 44px rgba(0,0,0,.45);
+  transition:opacity var(--m-unfold) var(--ease-out),transform var(--m-fast) var(--ease-out),
+    background-color var(--m-fast) var(--ease-standard),color var(--m-fast) var(--ease-standard)}
+.fab svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+.fab:active{transform:scale(.93)}
+.fab.open{background:#fff;color:#111}
+.pack-misthand .fab{background:rgba(255,255,255,.6);border-color:rgba(25,26,30,.14)}
+.pack-misthand .fab.open{background:#191a1e;color:#fff}
+.chrome-idle .fab:not(.open){opacity:0;pointer-events:none;transform:translateY(10px)}
+
+/* ---- 面板：从右下圆钮长出来 ---- */
+.sheet-mask{z-index:60;background:rgba(4,6,10,.48);transition:opacity var(--m-unfold) var(--ease-out)}
+.sheet{position:absolute;right:16px;bottom:calc(var(--sa-b) + 86px);
+  width:min(420px,calc(100cqw - 32px));max-height:calc(100cqh - var(--sa-t) - var(--sa-b) - 170px);
+  border-radius:26px;border:1px solid rgba(255,255,255,.12);
+  padding:10px 20px 22px;transform-origin:calc(100% - 28px) 100%;
+  backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
+.sheet.tall{height:auto;max-height:calc(100cqh - var(--sa-t) - var(--sa-b) - 170px)}
+.sheet-head{justify-content:flex-start;gap:10px}
+.sheet-back{flex:none;font-size:20px}
+.sheet-enter-active,.sheet-leave-active{transition:opacity var(--m-unfold) var(--ease-out)}
+.sheet-enter-active .sheet,.sheet-leave-active .sheet{transition:transform var(--m-unfold) var(--ease-out),opacity var(--m-unfold) var(--ease-out)}
+.sheet-enter-from,.sheet-leave-to{opacity:0}
+.sheet-enter-from .sheet,.sheet-leave-to .sheet{transform:translateY(18px) scale(.92);opacity:0}
+.track-row{display:flex;align-items:center;gap:8px}
+.track-main{flex:1;display:flex;align-items:center;gap:12px;text-align:left;min-width:0;color:inherit}
+.track-row.focused .track-meta b{color:#fff}
+.track-play{width:40px;height:40px;border-radius:50%;flex:none;display:grid;place-items:center;
+  background:#fff;color:#111;font-size:12px;transition:transform var(--m-fast) var(--ease-out)}
+.track-play:active{transform:scale(.92)}
+
+/* ---- 横屏：整面封面墙垫底 + 中央卡；播放全屏沉浸，控件同位 ---- */
+.app.is-landscape .home{padding-top:calc(var(--sa-t) + 58px)}
+.app.is-landscape .carousel{flex-direction:row;justify-content:center;gap:34px;padding:0 40px}
+.app.is-landscape .wall-grid{inset:0;grid-template-columns:repeat(8,1fr);gap:6px;opacity:.42;
+  transform:none;filter:saturate(.85) brightness(.66);
+  -webkit-mask-image:radial-gradient(58% 82% at 50% 50%,transparent 26%,#000 82%);
+  mask-image:radial-gradient(58% 82% at 50% 50%,transparent 26%,#000 82%)}
+.app.is-landscape .card-stage{width:auto}
+.app.is-landscape .central-card{width:min(58cqh,264px)}
+.app.is-landscape .side-card{display:none}
+.app.is-landscape .side-l{transform:translate(-72%,-50%) scale(.74) rotate(-4deg)}
+.app.is-landscape .side-r{transform:translate(72%,-50%) scale(.74) rotate(4deg)}
+.app.is-landscape .card-meta{text-align:left;padding:0;max-width:42cqw}
+.app.is-landscape .central-title{font-size:clamp(28px,8cqh,42px);max-width:42cqw}
+.app.is-landscape .card-meta .hero-artist{text-align:left}
+.app.is-landscape .card-meta .mid-lyric{margin-left:0;max-width:40cqw;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.app.is-landscape .hint-line{display:none}
+.app.is-landscape .top-capsule{top:calc(var(--sa-t) + 10px);height:42px}
+.app.is-landscape .capsule{left:50%;right:auto;transform:translateX(calc(-50% - 36px));
+  width:min(520px,calc(100cqw - 180px));bottom:calc(var(--sa-b) + 14px);min-height:52px}
+.app.is-landscape .fab{bottom:calc(var(--sa-b) + 12px)}
+.app.is-landscape .now .stage{padding:calc(var(--sa-t) + 62px) 7cqw calc(var(--sa-b) + 84px)}
+.app.is-landscape .sheet{width:min(560px,calc(100cqw - 32px));
+  max-height:calc(100cqh - var(--sa-t) - var(--sa-b) - 120px);bottom:calc(var(--sa-b) + 78px)}
+.app.is-landscape .empty{padding-bottom:70px}
+.toast{top:calc(var(--sa-t) + 72px)}
+@media (prefers-reduced-motion:reduce){
+  .central-card,.card-meta,.capsule-expand{animation:none}
+  .bg-layer,.top-capsule,.capsule,.fab,.side-card,.sheet{transition:opacity var(--m-fast) linear}
+}
+
+/* ================================================================
+   3.1.3c 手机主页排版重做（竖屏为主，横屏封面墙保留）
+   病根：卡只有 66~72vw 且整块在「顶胶囊~说明小字」之间居中，
+   上下各空一大截、下半屏全黑；旧 pack 规则残留（slant 标题
+   margin-top:-24 / mist 58vw / rhythm max-height:40vh）压过新层。
+   修法：大封面卡 ~86vw、4:5 竖卡（QQ 锁屏式），卡+歌名/歌手/
+   歌词/进度成一整块，块在顶胶囊与底部胶囊之间居中偏上，
+   上下留白等量；序号钉卡角；操作说明小字删除。
+   四套真不同形态：斜切左置斜面 / 雾字拍立得+竖排歌手 /
+   律动整幅海报左下标题 / 展柜取景框居中。控件位置与点击不变。
+   动画仍只 transform/opacity，模糊不新增（安卓降级在 style.css）。
+   ================================================================ */
+.app.view-home .home{padding-top:calc(var(--sa-t) + 66px)}
+.app.view-home .carousel{--card-w:min(86cqw,360px,41.6cqh);overflow:clip;
+  justify-content:center;padding:4px 0 calc(var(--sa-b) + 88px)}
+.app.view-home .carousel .central-card{width:var(--card-w);aspect-ratio:4/5;max-height:none}
+.app.view-home .carousel .side-card{width:var(--card-w);aspect-ratio:4/5;opacity:.55}
+.app.view-home .side-l{transform:translate(-76%,-50%) scale(.88) rotate(-3deg)}
+.app.view-home .side-r{transform:translate(76%,-50%) scale(.88) rotate(3deg)}
+.card-index{position:absolute;left:14px;top:14px;z-index:3;padding:5px 10px;border-radius:999px;
+  font-family:ui-monospace,Menlo,monospace;font-size:11px;letter-spacing:.18em;color:#fff;
+  background:rgba(10,13,18,.48);border:1px solid rgba(255,255,255,.24);pointer-events:none}
+.app.view-home .stage-chip{left:auto;right:14px}
+.app.view-home .card-meta{width:var(--card-w);padding:20px 2px 0;text-align:center}
+.app.view-home .central-title{margin:0;font-size:clamp(30px,8.8cqw,40px);line-height:1.22}
+.app.view-home .card-meta .hero-artist{margin:8px 0 0;text-align:center}
+.app.view-home .card-meta .mid-lyric{margin:12px 0 0;max-width:100%;text-align:center;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.home-progress{display:flex;align-items:center;gap:10px;margin-top:16px}
+.home-progress>span:first-child,.home-progress>span:last-child{flex:none;
+  font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--sub)}
+.home-track{flex:1;height:3px;border-radius:2px;background:rgba(128,136,150,.34);overflow:hidden}
+.home-track i{display:block;height:100%;border-radius:2px;background:var(--cover-accent);
+  transform-origin:0 50%;transition:transform var(--m-move) linear}
+
+/* 斜切舞台：卡靠左、斜面裁切，标题左置斜体紧跟卡下 */
+.app.view-home.pack-slant .carousel{--card-w:min(84cqw,352px,40.6cqh)}
+.app.view-home.pack-slant .card-stage{justify-items:start;padding-left:7cqw}
+.app.view-home.pack-slant .central-card{clip-path:polygon(0 0,100% 0,92% 100%,0 100%);border-radius:4px}
+.app.view-home.pack-slant .side-card{clip-path:polygon(0 0,100% 0,92% 100%,0 100%);border-radius:4px}
+.app.view-home.pack-slant .card-meta{align-self:flex-start;margin-left:7cqw;text-align:left}
+.app.view-home.pack-slant .central-title{font-size:clamp(34px,9.6cqw,44px);font-style:italic;
+  font-weight:900;transform:skewX(-6deg);text-align:left}
+.app.view-home.pack-slant .card-meta .hero-artist,
+.app.view-home.pack-slant .card-meta .mid-lyric{text-align:left;letter-spacing:.24em}
+.app.view-home.pack-slant .play-orb{right:34px}
+
+/* 雾字跳动：拍立得白框微倾 + 右侧竖排歌手，序号落在相纸下巴上 */
+.app.view-home.pack-misthand .carousel{--card-w:min(78cqw,326px,37.7cqh)}
+.app.view-home.pack-misthand .central-card{border:12px solid #fbfbfa;border-bottom-width:42px;
+  padding:0;transform:rotate(-2deg)}
+.app.view-home.pack-misthand .side-card{opacity:.42}
+.app.view-home.pack-misthand .card-index{top:auto;bottom:-31px;left:4px;padding:0;
+  background:none;border:0;color:rgba(25,26,30,.62)}
+.app.view-home.pack-misthand .play-orb{bottom:16px;right:16px}
+.app.view-home.pack-misthand .home-vertical{right:12px;top:8px;font-size:14px;letter-spacing:.38em}
+.app.view-home.pack-misthand .central-title{font-size:clamp(29px,8.2cqw,38px);margin:0}
+
+/* 律动海报：整幅大卡贴边，标题左下海报式，进度条加粗 */
+.app.view-home.pack-rhythm .carousel{--card-w:min(90cqw,372px,43.5cqh)}
+.app.view-home.pack-rhythm .card-meta{text-align:left}
+.app.view-home.pack-rhythm .central-title{font-size:clamp(36px,10cqw,46px);font-weight:900;
+  letter-spacing:.02em;text-indent:0;text-align:left;margin:0;line-height:1.14}
+.app.view-home.pack-rhythm .card-meta .hero-artist,
+.app.view-home.pack-rhythm .card-meta .mid-lyric{text-align:left}
+.app.view-home.pack-rhythm .card-meta .hero-artist{letter-spacing:.28em}
+.app.view-home.pack-rhythm .home-track{height:5px}
+
+/* 雾中展柜：卡收进取景框居中，辉光标题；去掉倒影（撑高布局显怪） */
+.app.view-home.pack-free .carousel{--card-w:min(80cqw,334px,38.7cqh)}
+.app.view-home.pack-free .central-card{-webkit-box-reflect:none}
+.app.view-home.pack-free .frame-corners{width:calc(var(--card-w) + 40px);aspect-ratio:4/5}
+.app.view-home.pack-free .central-title{text-shadow:0 0 22px rgba(240,166,216,.55),
+  0 4px 26px rgba(0,0,0,.55)}
+
+/* 横屏：封面墙保留，卡回方形与右侧 meta 并排，进度行随 meta 宽 */
+.app.is-landscape.view-home .home{padding-top:calc(var(--sa-t) + 58px)}
+.app.is-landscape.view-home .carousel{padding:0 40px calc(var(--sa-b) + 66px)}
+.app.is-landscape.view-home .carousel .central-card{width:min(58cqh,264px);aspect-ratio:1}
+.app.is-landscape.view-home .card-stage{justify-items:center;padding-left:0}
+.app.is-landscape.view-home .card-meta{width:min(340px,40cqw);padding:0;text-align:left}
+.app.is-landscape.view-home .card-meta .hero-artist,
+.app.is-landscape.view-home .card-meta .mid-lyric{text-align:left}
+.app.is-landscape.view-home .central-title{font-size:clamp(28px,8cqh,42px);text-align:left}
+.app.is-landscape.view-home.pack-slant .card-meta{margin-left:0}
+.app.is-landscape.view-home.pack-free .frame-corners{width:calc(min(58cqh,264px) + 36px);aspect-ratio:1}
+.app.is-landscape.view-home.pack-misthand .play-orb{bottom:16px}
+@media (prefers-reduced-motion:reduce){.home-track i{transition:none}}
+
+/* ================================================================
+   3.1.3d 手机主页几何重改：正常播放器骨架，四套只换氛围细节
+   病根（3.1.3c）：86vw 4:5 竖卡悬上半屏、下半屏空黑、斜切裁歪
+   封面、序号胶囊压封面、巨型播放钮压卡角、进度两处重复、无
+   上下首、邻歌看不见——像海报不像播放器。
+   新骨架（四套统一）：安静顶栏 → ~80vw 方封面居中（邻歌左右
+   半露一小条暗示可滑）→ 歌名/歌手/当前歌词一行 → 上一首·播放·
+   下一首控制行 → 「接下来」横向小封面条填下半屏。进度只留
+   底部胶囊一处。区别克制：slant 左置标题+斜纹底 / misthand
+   竖排艺人+雾带 / rhythm 海报边框+律动柱 / free 取景框四角+
+   辉光。动画只 transform/opacity，不新增模糊（安卓降级保留）。
+   bravais（桌面拼贴墙同步中）在此安全回退为 rhythm 式呈现。
+   ================================================================ */
+/* ---- 顶栏：小而安静，不再大胶囊压画面（播放页顶栏不变） ---- */
+.app.view-home .top-capsule{left:0;right:0;transform:none;height:48px;max-width:none;
+  top:calc(var(--sa-t) + 6px);padding:0 20px;background:none;border:0;box-shadow:none;
+  backdrop-filter:none;-webkit-backdrop-filter:none}
+.app.view-home .top-mark{font-size:15px}
+.app.view-home .top-pl{max-width:40cqw;font-size:13px}
+.app.view-home .top-ico{margin-left:auto;width:38px;height:38px;background:rgba(128,136,150,.16)}
+.app.view-home.pack-misthand .top-capsule{background:none;border:0;box-shadow:none}
+
+/* ---- 骨架：整块在顶栏与底部胶囊/FAB 之间均匀分布 ---- */
+.app.view-home .home{padding-top:calc(var(--sa-t) + 56px)}
+.app.view-home .carousel{--card-w:min(78cqw,318px,37cqh);overflow:clip;
+  justify-content:space-evenly;gap:14px;padding:2px 0 calc(var(--sa-b) + 84px)}
+/* 旧 pack 层各写一份 --card-w（78~90cqw）会压过骨架，四套统一回 78cqw */
+.app.view-home.pack-slant .carousel,.app.view-home.pack-misthand .carousel,
+.app.view-home.pack-rhythm .carousel,.app.view-home.pack-free .carousel,
+.app.view-home.pack-bravais .carousel{--card-w:min(78cqw,318px,37cqh)}
+.app.view-home .card-stage{position:relative;z-index:1;width:100%}
+.app.view-home .home-under{position:relative;z-index:1;width:100%;display:flex;
+  flex-direction:column;align-items:center;gap:15px;
+  transition:opacity var(--m-unfold) var(--ease-out)}
+.app.view-home .carousel.expanding .home-under{opacity:0}
+
+/* ---- 封面：正方形完整呈现，四套都不许 clip/倾斜歪封面 ---- */
+.app.view-home .carousel .central-card{width:var(--card-w);aspect-ratio:1;max-height:none;
+  border:0;padding:0;border-radius:18px;clip-path:none;transform:none;outline:none;
+  background:none;overflow:hidden;
+  box-shadow:0 28px 70px rgba(0,0,0,.55),0 0 46px color-mix(in srgb,var(--cover-accent) 26%,transparent)}
+.app.view-home .carousel .side-card{width:var(--card-w);aspect-ratio:1;border-radius:18px;
+  clip-path:none;opacity:.68;filter:brightness(.72) saturate(.88)}
+.app.view-home .side-l{transform:translate(-74%,-50%) scale(.88)}
+.app.view-home .side-r{transform:translate(74%,-50%) scale(.88)}
+
+/* ---- 歌名区：紧跟封面，左对齐，宽度与封面齐 ---- */
+.app.view-home .card-meta{width:var(--card-w);padding:0 2px;text-align:left;align-self:center;margin:0}
+.app.view-home .meta-title-row{display:flex;align-items:baseline;gap:10px}
+.app.view-home .central-title{flex:1;min-width:0;margin:0;font-size:23px;font-weight:750;
+  line-height:1.25;letter-spacing:.01em;text-align:left;transform:none;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.app.view-home .meta-index{flex:none;font-family:ui-monospace,Menlo,monospace;
+  font-size:11px;letter-spacing:.12em;color:var(--sub)}
+.app.view-home .card-meta .hero-artist{margin:5px 0 0;font-size:13px;text-align:left;
+  letter-spacing:.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.app.view-home .card-meta .mid-lyric{margin:7px 0 0;min-height:20px;max-width:100%;
+  font-size:13.5px;line-height:1.45;text-align:left;letter-spacing:.04em;
+  color:color-mix(in srgb,var(--ink) 74%,transparent);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* ---- 控制行：上一首 / 播放暂停 / 下一首居中，舞台与方式在两侧 ---- */
+.app.view-home .home-controls{display:grid;align-items:center;justify-content:center;
+  grid-template-columns:66px 50px 62px 50px 66px;gap:8px}
+.app.view-home .ctl-play{width:62px;height:62px;border-radius:50%;display:grid;place-items:center;
+  background:#fff;color:#111;font-size:19px;box-shadow:0 14px 34px rgba(0,0,0,.42);
+  transition:transform var(--m-fast) var(--ease-out)}
+.app.view-home .ctl-play:active{transform:scale(.93)}
+.app.view-home .ctl-step{width:50px;height:50px;border-radius:50%;display:grid;place-items:center;
+  font-size:19px;color:var(--ink);background:rgba(128,136,150,.15);
+  transition:transform var(--m-fast) var(--ease-out)}
+.app.view-home .ctl-step:active{transform:scale(.92)}
+.app.view-home .ctl-side{height:36px;padding:0 12px;border-radius:999px;font-size:13px;
+  letter-spacing:.1em;color:var(--sub);border:1px solid rgba(128,136,150,.32);
+  display:grid;place-items:center;transition:transform var(--m-fast) var(--ease-out)}
+.app.view-home .ctl-side:active{transform:scale(.94)}
+.app.view-home .ctl-stage{justify-self:start}
+.app.view-home .home-controls .ctl-side:last-child{justify-self:end;font-size:15px;letter-spacing:0}
+
+/* ---- 接下来横条：下半屏有内容有浏览感 ---- */
+.app.view-home .queue-strip{width:100%}
+.app.view-home .queue-label{margin:0;padding:0 22px 8px;font-size:11px;
+  letter-spacing:.3em;color:var(--sub)}
+.app.view-home .queue-row{display:flex;gap:13px;overflow-x:auto;padding:2px 22px 4px;
+  scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.app.view-home .queue-item{flex:none;width:64px;display:flex;flex-direction:column;gap:2px;
+  text-align:left;transition:transform var(--m-fast) var(--ease-out),opacity var(--m-fast) var(--ease-out)}
+.app.view-home .queue-item:active{transform:scale(.95);opacity:.8}
+.app.view-home .queue-cover{position:relative;display:block;width:64px;height:64px;
+  border-radius:12px;overflow:hidden;background:rgba(128,136,150,.18)}
+.app.view-home .queue-cover .cover-fill,.app.view-home .queue-cover .cell-fallback{
+  position:absolute;inset:0;width:100%;height:100%}
+.app.view-home .queue-cover .cell-fallback b{font-size:22px}
+.app.view-home .queue-item.playing .queue-cover{outline:2px solid var(--cover-accent);outline-offset:2px}
+.app.view-home .queue-title{margin-top:5px;font-size:11.5px;line-height:1.3;color:var(--ink);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.app.view-home .queue-artist{font-size:10.5px;line-height:1.3;color:var(--sub);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* ---- slant 斜切舞台：左置标题 + 斜纹背景（封面本身不斜切） ---- */
+.app.view-home.pack-slant .carousel::before{content:'';position:absolute;inset:0;pointer-events:none;
+  background:repeating-linear-gradient(115deg,transparent 0 46px,rgba(255,255,255,.045) 46px 47px)}
+.app.view-home.pack-slant .card-meta{text-align:left;align-self:center;margin-left:0}
+.app.view-home.pack-slant .card-stage{justify-items:center;padding-left:0}
+.app.view-home.pack-slant .central-title{font-size:24px;font-style:italic;font-weight:900}
+.app.view-home.pack-slant .card-meta .hero-artist{letter-spacing:.18em}
+.app.view-home.pack-slant .central-card{border-radius:14px}
+
+/* ---- misthand 雾字跳动：竖排艺人 + 雾带，浅底墨字 ---- */
+.app.view-home.pack-misthand .carousel::before{content:'';position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(180deg,transparent 30%,rgba(255,255,255,.5) 52%,transparent 74%)}
+.app.view-home.pack-misthand .central-card{border-radius:16px;
+  box-shadow:0 26px 60px rgba(30,30,34,.32),0 0 0 1px rgba(25,26,30,.08)}
+.app.view-home.pack-misthand .central-title{font-family:var(--serif);font-weight:600;letter-spacing:.04em}
+.app.view-home.pack-misthand .ctl-play{background:#191a1e;color:#fff}
+.app.view-home.pack-misthand .ctl-step{background:rgba(25,26,30,.08)}
+.app.view-home.pack-misthand .ctl-side{border-color:rgba(25,26,30,.24)}
+.app.view-home.pack-misthand .home-vertical{right:10px;top:50%;transform:translateY(-50%);
+  width:20px;white-space:nowrap;font-size:13px;letter-spacing:.4em;opacity:.55;z-index:3;
+  max-height:70%;overflow:hidden}
+
+/* ---- rhythm 律动海报：海报边框 + 封面下缘律动柱 ---- */
+.app.view-home.pack-rhythm .central-card{border-radius:12px;
+  outline:1px solid color-mix(in srgb,var(--cover-accent) 62%,transparent);outline-offset:8px}
+.app.view-home.pack-rhythm .central-title{font-size:24px;font-weight:900;letter-spacing:.02em}
+.app.view-home.pack-rhythm .card-meta .hero-artist{letter-spacing:.22em}
+.app.view-home.pack-rhythm .card-bars{left:16px;bottom:14px;margin:0;height:24px;z-index:2}
+.app.view-home.pack-bravais .central-card{border-radius:12px;
+  outline:1px solid color-mix(in srgb,var(--cover-accent) 62%,transparent);outline-offset:8px}
+.app.view-home.pack-bravais .central-title{font-size:24px;font-weight:900}
+
+/* ---- free 雾中展柜：取景框四角贴封面 + 弱辉光（无倒影撑布局） ---- */
+.app.view-home.pack-free .central-card{border-radius:20px}
+.app.view-home.pack-free .frame-corners{width:calc(var(--card-w) + 30px);aspect-ratio:1;z-index:3}
+.app.view-home.pack-free .central-title{text-shadow:0 0 18px rgba(240,166,216,.45),
+  0 3px 20px rgba(0,0,0,.5)}
+.app.view-home.pack-free .ctl-play{background:var(--pink,#e879c6);color:#fff}
+
+/* ---- 横屏：封面墙垫底保留，卡左 + 右列（歌名/控制），横条让位给墙 ---- */
+.app.is-landscape.view-home .home{padding-top:calc(var(--sa-t) + 54px)}
+.app.is-landscape.view-home .carousel{flex-direction:row;justify-content:center;align-items:center;
+  gap:38px;padding:0 44px calc(var(--sa-b) + 70px)}
+.app.is-landscape.view-home .card-stage{width:auto}
+.app.is-landscape.view-home .carousel .central-card{width:min(60cqh,252px)}
+.app.is-landscape.view-home .side-card{display:none}
+.app.is-landscape.view-home .home-under{width:min(370px,44cqw);align-items:stretch;gap:14px}
+.app.is-landscape.view-home .card-meta{width:100%}
+.app.is-landscape.view-home .central-title{font-size:26px}
+.app.is-landscape.view-home .queue-strip{display:none}
+.app.is-landscape.view-home .home-controls{justify-content:start}
+.app.is-landscape.view-home.pack-free .frame-corners{width:calc(min(60cqh,252px) + 30px)}
+.app.is-landscape.view-home.pack-misthand .home-vertical{display:none}
+@media (prefers-reduced-motion:reduce){
+  .app.view-home .ctl-play,.app.view-home .ctl-step,.app.view-home .queue-item{transition:none}
+}
+
+/* ================================================================
+   rhythm 改 Folia 形态（clean-room 只借形态）+ 按曲风变样子
+   主页：整面拼贴墙（直角黑缝/邻格压暗/格内小歌名）+ 中央焦点格
+   膨胀成大方格小播放器；播放页：封面溶解模糊压暗 + 巨字歌词占
+   大半屏逐字点亮弹跳、白字辉光轻色散，控件退小胶囊静止淡出。
+   曲风变量 --genre-* 由 genreMood.ts 推断注入（见 genre-* 类）。
+   动画只 transform/opacity；压暗用黑罩不用 filter；模糊封顶
+   24px（背景层既有规则，安卓 style.css 降 12px）。
+   治怪：中央格真居中、上下留白均衡（墙铺满无黑洞）、序号在格顶
+   与歌名分离、细进度只在中央格一处（主页底部胶囊让位隐藏）。
+   ================================================================ */
+/* ---- 主页拼贴墙 ---- */
+.folia-home{position:absolute;inset:0;z-index:1;overflow:clip;background:#000;color:#fff}
+.folia-wall{position:absolute;inset:0;display:grid;gap:2px;padding:2px;background:#000;
+  grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:repeat(7,minmax(0,1fr));
+  transition:opacity var(--m-show) var(--ease-out),transform var(--m-show) var(--ease-out)}
+.folia-cell{position:relative;min-width:0;min-height:0;overflow:hidden;border-radius:0;padding:0;text-align:left;
+  background:#14161c;transition:transform var(--m-fast) var(--ease-out)}
+.folia-cell:active{transform:scale(.965)}
+.folia-cell .cover-fill,.folia-cell .cell-fallback{position:absolute;inset:0;width:100%;height:100%}
+/* 邻格压暗：距中心越远黑罩越厚（静态 opacity，不逐帧重栅格） */
+.folia-cell::after{content:'';position:absolute;inset:0;background:#000;pointer-events:none}
+.folia-cell.dim-0::after{opacity:.18}
+.folia-cell.dim-1::after{opacity:.38}
+.folia-cell.dim-2::after{opacity:.56}
+.folia-cell.dim-3::after{opacity:.7}
+.folia-cell.on{box-shadow:inset 0 0 0 2px var(--genre-accent,#ffb37a)}
+.folia-cell-title{position:absolute;left:6px;right:6px;bottom:5px;z-index:1;
+  font-size:10.5px;line-height:1.25;color:rgba(255,255,255,.92);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  text-shadow:0 1px 6px rgba(0,0,0,.9),0 0 2px rgba(0,0,0,.8)}
+/* 曲风明暗：整墙再压一层（中央格在罩之上保持全彩） */
+.folia-home::after{content:'';position:absolute;inset:0;z-index:1;pointer-events:none;
+  background:#000;opacity:calc(var(--genre-veil,.6)*.32)}
+/* ---- 中央膨胀格 = 小播放器 ---- */
+.folia-central{position:absolute;left:50%;top:48%;z-index:2;
+  width:min(72cqw,52cqh,340px);aspect-ratio:1;overflow:hidden;border-radius:6px;
+  transform:translate(-50%,-50%);cursor:pointer;background:#14161c;
+  outline:1.5px solid color-mix(in srgb,var(--cover-accent) 78%,var(--genre-accent,#ffb37a));
+  outline-offset:0;
+  box-shadow:0 34px 90px rgba(0,0,0,.72),
+    0 0 44px color-mix(in srgb,var(--cover-accent) 42%,transparent),
+    0 0 90px color-mix(in srgb,var(--genre-accent,#ffb37a) 26%,transparent);
+  animation:foliaIn var(--m-show) var(--ease-out) backwards;
+  transition:transform var(--m-show) var(--ease-out),opacity var(--m-show) var(--ease-out)}
+@keyframes foliaIn{from{opacity:0;transform:translate(-50%,-50%) scale(.86)}}
+.folia-central .cover-fill,.folia-central .cell-fallback{
+  position:absolute;inset:0;width:100%;height:100%;
+  filter:brightness(1.06) saturate(1.12)}
+.folia-scrim{position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(180deg,rgba(0,0,0,.34),transparent 26%,transparent 44%,rgba(0,0,0,.82) 88%)}
+.folia-top{position:absolute;top:10px;left:12px;right:12px;z-index:1;
+  display:flex;justify-content:space-between;align-items:center;gap:8px}
+.folia-index,.folia-genre{padding:4px 10px;border-radius:999px;font-size:11px;
+  letter-spacing:.14em;color:#fff;background:rgba(8,10,14,.44);
+  border:1px solid rgba(255,255,255,.26)}
+.folia-index{font-family:ui-monospace,Menlo,monospace}
+.folia-genre{color:var(--genre-accent,#ffb37a);border-color:color-mix(in srgb,var(--genre-accent,#ffb37a) 55%,transparent)}
+.folia-meta{position:absolute;left:16px;right:16px;bottom:14px;z-index:1}
+.folia-title{margin:0;font-size:24px;font-weight:800;line-height:1.2;letter-spacing:.01em;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  text-shadow:0 2px 14px rgba(0,0,0,.65)}
+.folia-artist{margin:4px 0 0;font-size:13px;color:rgba(255,255,255,.78);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.folia-lyric{margin:6px 0 0;min-height:19px;font-size:13px;line-height:1.45;
+  color:color-mix(in srgb,var(--genre-accent,#ffb37a) 72%,#fff);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.folia-controls{display:flex;align-items:center;gap:10px;margin-top:10px}
+.folia-play{width:52px;height:52px;flex:none;border-radius:50%;display:grid;place-items:center;
+  background:#fff;color:#111;font-size:17px;box-shadow:0 12px 30px rgba(0,0,0,.45);
+  transition:transform var(--m-fast) var(--ease-out)}
+.folia-play:active{transform:scale(.92)}
+.folia-step{width:40px;height:40px;flex:none;border-radius:50%;display:grid;place-items:center;
+  font-size:15px;color:#fff;background:rgba(10,13,18,.5);
+  border:1px solid rgba(255,255,255,.3);
+  transition:transform var(--m-fast) var(--ease-out)}
+.folia-step:active{transform:scale(.92)}
+.folia-expand{margin-left:auto;height:38px;padding:0 16px;border-radius:999px;
+  font-size:13px;letter-spacing:.12em;color:#fff;background:rgba(10,13,18,.5);
+  border:1px solid rgba(255,255,255,.34);
+  transition:transform var(--m-fast) var(--ease-out)}
+.folia-expand:active{transform:scale(.94)}
+.folia-progress{display:block;height:3px;margin-top:12px;border-radius:2px;
+  background:rgba(255,255,255,.26);overflow:hidden}
+.folia-progress i{display:block;height:100%;width:100%;border-radius:2px;
+  background:var(--genre-accent,#ffb37a);transform-origin:0 50%;
+  transition:transform var(--m-move) linear}
+/* 展开进舞台：中央格放大溶解、墙退后（同一空间连续，只 transform/opacity） */
+.folia-home.expanding .folia-central{transform:translate(-50%,-50%) scale(1.38);opacity:0}
+.folia-home.expanding .folia-wall{opacity:.22;transform:scale(1.045)}
+/* 主页顶栏压在墙上：白字+暗影保可读；底部胶囊让位给中央格细进度 */
+.app.view-home.pack-rhythm .top-capsule{color:#fff;text-shadow:0 1px 10px rgba(0,0,0,.85)}
+.app.view-home.pack-rhythm .top-pl{color:rgba(255,255,255,.82)}
+.app.view-home.pack-rhythm .top-ico{background:rgba(8,10,14,.44);color:#fff}
+.app.view-home.pack-rhythm .capsule{display:none!important}
+/* 主页标题随曲风微变（形态主差异在播放页） */
+.folia-home.genre-gufeng .folia-title,.folia-home.genre-jazz .folia-title,
+.folia-home.genre-folk .folia-title{font-family:var(--serif);letter-spacing:.08em}
+.folia-home.genre-jazz .folia-title{font-style:italic}
+.folia-home.genre-rap .folia-title,.folia-home.genre-rock .folia-title{
+  font-weight:900;font-style:italic;letter-spacing:-.01em}
+.folia-home.genre-melancholy .folia-title{font-weight:500;letter-spacing:.16em}
+.folia-home.genre-electronic .folia-title{letter-spacing:.06em}
+
+/* ---- 播放页 Folia 沉浸 + 曲风形态 ---- */
+.app.pack-rhythm.view-now .bg-layer.front{opacity:.46}
+.app.pack-rhythm .stage::before{content:'';position:absolute;inset:0;z-index:0;
+  pointer-events:none;
+  background:radial-gradient(96% 72% at 50% 42%,transparent 30%,rgba(0,0,0,.58) 100%),
+    linear-gradient(180deg,rgba(0,0,0,.34),transparent 30%,transparent 66%,rgba(0,0,0,.6));
+  opacity:calc(.45 + var(--genre-veil,.6)*.55)}
+.app.pack-rhythm.view-now .stage{padding-left:7cqw;padding-right:7cqw}
+.app.pack-rhythm .lyric-camera{justify-content:center;width:100%}
+.app.pack-rhythm .rhythm-lyric{max-width:92cqw;font-weight:var(--genre-weight,800);
+  color:#fff;justify-content:center;text-align:center;
+  text-shadow:2px 0 rgba(255,64,96,.32),-2px 0 rgba(64,196,255,.32),
+    0 3px 18px rgba(0,0,0,.8),
+    0 0 26px color-mix(in srgb,var(--genre-accent,#ffb37a) 62%,transparent)}
+.app.pack-rhythm .rhythm-lyric .lyr-ch.active{color:var(--genre-accent,#ffb37a)}
+.app.pack-rhythm .stage-dim{color:rgba(255,255,255,.52);text-align:center}
+/* 对齐随曲风：说唱/摇滚/民谣靠左，古风靠右（竖排贴右），其余居中 */
+.app.pack-rhythm .stage.genre-align-left .lyric-camera{justify-content:flex-start}
+.app.pack-rhythm .stage.genre-align-right .lyric-camera{justify-content:flex-end}
+.app.pack-rhythm .stage.genre-align-left{align-items:flex-start;text-align:left}
+.app.pack-rhythm .stage.genre-align-left .rhythm-lyric{justify-content:flex-start;text-align:left}
+.app.pack-rhythm .stage.genre-align-left .stage-dim{text-align:left}
+.app.pack-rhythm .stage.genre-align-right{align-items:flex-end;text-align:right}
+.app.pack-rhythm .stage.genre-align-right .stage-dim{text-align:right}
+.app.pack-rhythm .stage.genre-align-center{align-items:center;text-align:center}
+/* 各曲风字形：竖排类衬线拉字距，散布类重字斜压，弧线类轻盈 */
+.app.pack-rhythm .genre-gufeng .rhythm-lyric{font-family:var(--serif);letter-spacing:.12em}
+.app.pack-rhythm .genre-melancholy .rhythm-lyric{letter-spacing:.14em}
+.app.pack-rhythm .genre-rap .rhythm-lyric,.app.pack-rhythm .genre-rock .rhythm-lyric{
+  font-style:italic;letter-spacing:-.02em;font-size:calc(var(--lyr-size,17vw)*.98)}
+.app.pack-rhythm .genre-electronic .rhythm-lyric{letter-spacing:.07em}
+.app.pack-rhythm .genre-jazz .rhythm-lyric{font-family:var(--serif);font-style:italic}
+.app.pack-rhythm .genre-folk .rhythm-lyric{font-family:var(--serif);letter-spacing:.05em}
+.app.pack-rhythm .genre-ballad .rhythm-lyric{letter-spacing:.03em}
+/* 竖排形态占高：给足舞台高，字号收一档防溢出 */
+.app.pack-rhythm .variant-vertical .rhythm-lyric{max-height:62cqh;margin:0;font-size:calc(var(--lyr-size,17vw)*.78);line-height:1.34}
+/* 未唱字也保持白字可读（点亮靠透明度+辉光色差分层） */
+.app.pack-rhythm.view-now .cam-ch{opacity:calc(.62 + .38*var(--cp,0))!important}
+/* 控件退小胶囊 + 静止淡出（顶栏/FAB 既有 chrome-idle 规则同步淡） */
+.app.pack-rhythm.view-now .capsule{min-height:48px;border-radius:999px;
+  background:rgba(10,12,18,.55)}
+.app.pack-rhythm.view-now.chrome-idle .capsule{opacity:0;pointer-events:none;
+  transform:translateY(14px)}
+.app.is-landscape.pack-rhythm.view-now.chrome-idle .capsule{
+  transform:translateX(calc(-50% - 36px)) translateY(14px)}
+
+/* ---- 横屏：墙更宽（8×4），中央格居中 ---- */
+.app.is-landscape .folia-wall{grid-template-columns:repeat(8,minmax(0,1fr));grid-template-rows:repeat(4,minmax(0,1fr))}
+.app.is-landscape .folia-central{top:50%;width:min(62cqh,36cqw,300px)}
+.app.is-landscape .folia-meta{left:12px;right:12px;bottom:10px}
+.app.is-landscape .folia-title{font-size:19px}
+.app.is-landscape .folia-artist{font-size:12px;margin-top:2px}
+.app.is-landscape .folia-lyric{min-height:16px;font-size:12px;margin-top:3px}
+.app.is-landscape .folia-controls{gap:6px;margin-top:7px}
+.app.is-landscape .folia-play{width:40px;height:40px;font-size:14px}
+.app.is-landscape .folia-step{width:30px;height:30px;font-size:12px}
+.app.is-landscape .folia-expand{height:32px;padding:0 10px;font-size:12px}
+.app.is-landscape .folia-progress{margin-top:8px}
+.app.is-landscape .folia-top{top:8px;left:9px;right:9px}
+.app.is-landscape .folia-index,.app.is-landscape .folia-genre{font-size:10px;padding:3px 8px}
+.app.is-landscape.pack-rhythm.view-now .stage{padding-left:9cqw;padding-right:9cqw}
+
+@media (prefers-reduced-motion:reduce){
+  .folia-central,.folia-wall,.folia-cell,.folia-play,.folia-step,.folia-expand{
+    animation:none!important;transition:none!important}
+  .folia-progress i{transition:none}
+}
 </style>
 
-<style>.splash{position:fixed;inset:0;z-index:99;background:#161616;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;color:#f3ead9}.splash img{width:112px;height:112px;border-radius:26px;animation:sp 1.2s cubic-bezier(.34,1.56,.64,1) both}.splash p{letter-spacing:.55em;text-indent:.55em;font-size:12px}@keyframes sp{0%{transform:translateY(24px) scale(.82);opacity:0}55%{transform:translateY(-8px) scale(1.04);opacity:1}100%{transform:none;opacity:1}}</style>
+<style>.splash{position:fixed;inset:0;z-index:99;background:#161616;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;color:#f3ead9}.splash img{width:112px;height:112px;border-radius:26px;animation:sp 1.2s cubic-bezier(.34,1.56,.64,1) both}.splash p{letter-spacing:.55em;text-indent:.55em;font-size:12px}@keyframes sp{0%{transform:translateY(24px) scale(.82);opacity:0}55%{transform:translateY(-8px) scale(1.04);opacity:1}100%{transform:none;opacity:1}}
+/* ===== 五套播放架构·手机（与桌面同骨架）===== */
+/* 斜切：顶部斜切封面横幅 + 下方左对齐歌词列 */
+.app.pack-slant.view-now .stage{justify-content:flex-start;padding-top:15vh}
+.arch-slant-banner{position:absolute;left:0;right:0;top:0;height:24vh;overflow:hidden;clip-path:polygon(0 0,100% 0,100% 78%,0 100%);z-index:1}
+.arch-slant-banner img{width:100%;height:100%;object-fit:cover;filter:brightness(.72) saturate(.85)}
+.arch-slant-banner p{position:absolute;left:20px;bottom:16%;margin:0;font-size:22px;font-weight:800;color:#fff;transform:skewX(-6deg)}
+.arch-slant-banner small{display:block;font-size:12px;letter-spacing:.24em;color:rgba(255,255,255,.72);margin-top:4px}
+.app.pack-slant.view-now .split{justify-content:flex-start;text-align:left}
+.app.pack-slant.view-now .stage-dim,.app.pack-slant.view-now .stage-trans{text-align:left}
+/* 雾字：亮雾墨字竖排（唯一亮色） */
+.app.pack-misthand.view-now .stage{color:#1c1e22}
+.app.pack-misthand.view-now .mist-ch{color:rgba(28,30,34,.4)}
+.app.pack-misthand.view-now .mist-ch.sung{color:rgba(28,30,34,.8)}
+.app.pack-misthand.view-now .mist-ch.active{color:#101215}
+.app.pack-misthand.view-now .stage-dim,.app.pack-misthand.view-now .stage-trans{color:rgba(28,30,34,.52)}
+.app.pack-misthand.view-now .lyric-echo,.app.pack-misthand.view-now .particles{display:none}
+/* 律动：中央格有界海报，格外拼贴格线 */
+.arch-rhythm-cell{position:absolute;left:7vw;right:7vw;top:12%;bottom:16%;border:2px solid var(--accent,#aebfff);box-shadow:0 0 0 3px rgba(0,0,0,.85),0 0 44px rgba(174,191,255,.3);pointer-events:none;z-index:1}
+.app.pack-rhythm.view-now .stage{background:repeating-linear-gradient(90deg,transparent 0 calc(25vw - 3px),rgba(0,0,0,.65) calc(25vw - 3px) 25vw),repeating-linear-gradient(0deg,transparent 0 calc(14.28vh - 3px),rgba(0,0,0,.65) calc(14.28vh - 3px) 14.28vh)}
+.app.pack-rhythm.view-now .lyric-camera{max-width:78vw;margin:0 auto}
+/* 展柜：玻璃卡陈列，封面卡头+卡内歌词 */
+.app.pack-free.view-now .stage{margin:11vh 7vw 15vh;border:1px solid rgba(255,255,255,.24);border-radius:24px;background:linear-gradient(165deg,rgba(255,255,255,.09),rgba(255,255,255,.02) 55%);box-shadow:0 36px 90px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.28);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);overflow:hidden}
+.arch-free-head{display:flex;flex-direction:column;align-items:center;gap:10px;padding-top:22px;z-index:2}
+.arch-free-head img{width:92px;height:92px;border-radius:12px;object-fit:cover;box-shadow:0 16px 38px rgba(0,0,0,.55)}
+.arch-free-head p{margin:0;font-size:12.5px;letter-spacing:.16em;color:rgba(240,244,242,.66)}
+.card-lyric{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 2px;text-align:center;padding:0 18px}
+.card-ch{font-size:clamp(26px,7.6vw,38px);font-weight:700;color:rgba(240,244,242,.42)}
+.card-ch.sung{color:rgba(240,244,242,.85)}
+.card-ch.active{color:#fff}
+/* 无界：字砖墙，每字一块砖+全屏格线 */
+.app.pack-bravais.view-now .stage{background:repeating-linear-gradient(90deg,transparent 0 calc(25vw - 3px),rgba(0,0,0,.88) calc(25vw - 3px) 25vw),repeating-linear-gradient(0deg,transparent 0 calc(14.28vh - 3px),rgba(0,0,0,.88) calc(14.28vh - 3px) 14.28vh)}
+.tile-lyric{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;padding:0 10px}
+.tile-ch{display:inline-flex;align-items:center;justify-content:center;min-width:1.5em;min-height:1.5em;font-size:clamp(30px,9vw,46px);font-weight:800;background:rgba(4,6,9,.74);border:1px solid rgba(255,255,255,.18);color:rgba(240,244,242,.45)}
+.tile-ch.sung{color:rgba(240,244,242,.9)}
+.tile-ch.active{background:var(--accent,#e879c6);color:#0a0c10}
+.app.pack-bravais.view-now .lyric-echo,.app.pack-free.view-now .lyric-echo{display:none}
+
+/* 三种播放页·手机：斜置墙+列表 / 字母漂浮拼合 / 巨字发光色散小译文 */
+.arch-slant-list{list-style:none;margin:0;padding:0 22px;display:flex;flex-direction:column;gap:10px;z-index:2}
+.arch-slant-list li{font-size:15px;color:rgba(240,244,242,.4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.arch-slant-list li::before{content:'— ';color:var(--accent,#fff)}
+.app.pack-slant.view-now .split-token{font-style:normal}
+.app.pack-misthand.view-now .mist-ch{transition:transform .9s cubic-bezier(.22,1.4,.36,1),opacity .6s}
+.app.pack-misthand.view-now .mist-ch:not(.sung):not(.active){transform:translate(calc(var(--vx,0px) * 3),calc(var(--vy,0px) * 3)) rotate(calc(var(--vr,0deg) * 1.6)) scale(.84);opacity:.36}
+.app.pack-misthand.view-now .mist-ch.sung,.app.pack-misthand.view-now .mist-ch.active{transform:none}
+.app.pack-rhythm.view-now .rhythm-lyric .lyr-ch{text-shadow:2px 0 rgba(255,60,80,.55),-2px 0 rgba(60,200,255,.55),0 0 34px rgba(255,255,255,.4)}
+.app.pack-rhythm.view-now .stage-trans{font-size:13px;letter-spacing:.14em;opacity:.75}
+</style>

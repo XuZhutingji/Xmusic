@@ -7,6 +7,15 @@
   --pink-strong: #f0a6d8;
   --accent: #e879c6;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  /* 统一动效词表（与桌面同数）：时长四档 + 缓动三条，全应用共用，
+     新代码禁止私自写 duration/easing。 */
+  --m-fast: 0.12s;   /* 变色/按压 */
+  --m-move: 0.22s;   /* 短距离移动 */
+  --m-unfold: 0.30s; /* 展开/收起 */
+  --m-show: 0.48s;   /* 揭开/长距离 */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-inout: cubic-bezier(0.65, 0, 0.35, 1);
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 /* 3.1 全屏无黑边：根层钉死视口（含刘海/Home 条区域），背景铺满物理屏，
@@ -85,6 +94,10 @@ input { min-width: 0; }
    通配符，不波及后续新增的弹窗等区域。 */
 /* ① 全屏模糊减半 + 缩小过扫描（blur12 只需约 24px 边距，视差仅 ±8px） */
 html.is-android .app .bg { inset: -28px; filter: blur(12px) saturate(1.2) !important; }
+html.is-android .app .bg-stack { inset: -28px; }
+html.is-android .app .bg-layer { filter: blur(12px) saturate(1.2) !important; }
+html.is-android .app.pack-misthand .bg-layer { filter: grayscale(.55) blur(12px) brightness(1.16) !important; }
+html.is-android .app .cover-glow { display: none; }
 html.is-android .app.view-now .bg { filter: blur(12px) saturate(1.05) brightness(.52) contrast(1.05) !important; }
 html.is-android .app.pack-slant.view-now .bg { filter: blur(12px) saturate(.9) brightness(.46) contrast(1.05) !important; }
 html.is-android .app.pack-rhythm.view-now .bg { filter: blur(12px) saturate(1.05) brightness(.5) contrast(1.04) !important; }
@@ -111,6 +124,10 @@ html.is-android .app.pack-free .central-card { -webkit-box-reflect: none !import
 
 /* ② backdrop-filter 全撤（枚举现有玻璃件），底色加实保可读性 */
 html.is-android .app .capsule,
+html.is-android .app .capsule-expand,
+html.is-android .app .top-capsule,
+html.is-android .app .fab,
+html.is-android .app .stage-chip,
 html.is-android .app .sheet,
 html.is-android .app .toast,
 html.is-android .app .mid-btn,
@@ -120,6 +137,14 @@ html.is-android .app .slant-index button {
   backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
 }
 html.is-android .app .capsule { background: rgba(16,20,28,.9) !important; }
+html.is-android .app .capsule-expand { background: rgba(16,20,28,.96) !important; }
+/* 主页顶栏已改安静无底（3.1.3d），安卓只给播放页顶胶囊加实底 */
+html.is-android .app.view-now .top-capsule { background: rgba(16,20,28,.9) !important; }
+html.is-android .app .fab { background: rgba(16,20,28,.9) !important; }
+html.is-android .app .fab.open { background: #fff !important; }
+html.is-android .app.pack-misthand.view-now .top-capsule,
+html.is-android .app.pack-misthand .fab { background: rgba(255,255,255,.92) !important; }
+html.is-android .app.pack-misthand .capsule-expand { background: rgba(255,255,255,.96) !important; }
 html.is-android .app.pack-misthand .capsule { background: rgba(255,255,255,.92) !important; }
 html.is-android .app .mid-btn { background: rgba(10,13,18,.62) !important; }
 html.is-android .app .mid-btn.is-play { background: #fff !important; }
@@ -155,3 +180,18 @@ html.is-android .app.view-now .cam-ch {
 html.is-android .app .edge-glow { box-shadow: inset 0 0 18px 3px var(--accent) !important; }
 /* 粒子 12 → 6（仅 free 套可见，transform 漂移本身保留） */
 html.is-android .app .particles i:nth-child(n+7) { display: none !important; }
+
+/* rhythm Folia 拼贴墙安卓降级：格面不做 filter（压暗靠黑罩 opacity），
+   中央格辉光阴影收小，玻璃钮去 backdrop（与既有降级同纪律） */
+html.is-android .app .folia-cell .cover-fill,
+html.is-android .app .folia-central .cover-fill { filter: none !important; }
+html.is-android .app .folia-central {
+  box-shadow: 0 18px 44px rgba(0,0,0,.66), 0 0 18px rgba(255,255,255,.14) !important;
+}
+html.is-android .app .folia-step,
+html.is-android .app .folia-expand,
+html.is-android .app .folia-index,
+html.is-android .app .folia-genre {
+  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+  background: rgba(10,13,18,.72) !important;
+}

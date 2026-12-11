@@ -10,17 +10,16 @@ import type { SourceId } from './types'
  * 手机上二维码供另一台设备扫，或截图后在 QQ/网易云 App 内扫一扫识别。
  * 已粘贴 Cookie 登录的也可直接同步列表，不强制扫码。
  *
- * 3.1.0 实测修「扫码授权了不登录」：旧手机版是桌面早期实现的移植，
- * 缺了桌面后来逐环补齐的整条 QQ 链——无 xlogin 预取（pt_login_sig 为空）、
- * ptqrlogin 的 action 传绝对时间戳、Referer 不是 xlogin 页、
- * authorize 只发 GET（官方码表 100012=非 POST，拿不到 code）、
- * authorize 前不派生 uin（graph 判定未登录 100035）、换 musickey 失败
- * 还被吞掉并拿只有 uin 的空壳登录态报成功。用户在手机 QQ 里点了确认，
- * 这边却永远登不上/登上也是空壳。本版按桌面 qrLogin.ts 已验证的顺序
- * 完整移植（clean-room 同为自写代码）：xlogin 预取 → ptqrshow(s=8 高清)
- * → ptqrlogin 轮询（action=已耗时）→ check_sig 逐跳收集 Cookie
- * → 派生 uin → authorize POST 表单（g_tk=hash5381(p_skey)，GET 兜底）
- * → QQLogin 换 musickey；换不到 musickey 按阶段报错，绝不假报成功。
+ * QQ 链与桌面 qrLogin.ts 同口径（2026-12-11 对照成熟开源实现的
+ * 协议事实重写）：旧版自加的 xlogin 预取、check_sig 逐跳跟随、
+ * 整 jar 送 authorize、surl 编码回调、四轮 authorize 兜底都不是
+ * 官方链路的一环，反而让 graph 判会话不一致/回调不合法——真机即
+ * 「授权了但登录态未建立」。极简顺序：ptqrshow 不带 Cookie 出码
+ * → ptqrlogin 只带 qrsig 轮询 → 成功跳转取 uin+ptsigx，check_sig
+ * 单跳不跟重定向换 p_skey → authorize 单次 POST 不跟重定向、
+ * Cookie 只带 check_sig 那跳下发的、回调原文 surl 不编码，
+ * code 在 302 Location → QQLogin 换 musickey；换不到按阶段报错，
+ * 绝不假报成功。
  * Cookie 只落本机，诊断信息不含任何凭据值。
  */
 
@@ -31,7 +30,7 @@ export interface QrSession {
   jar: Map<string, string>
   createdAt: number
 }
-export interface QrStart { session: QrSession; qrImage: string }
+export interface QrStart { session: QrSession; qrImage: string; diag?: string }
 export interface QrPoll { state: QrState; message: string; cookie?: string; diag?: string }
 
 export interface RemotePlaylist {
@@ -46,13 +45,11 @@ const NE_BASE = 'https://interface.music.163.com/api/login/qrcode'
 const NE_SEED = 'os=pc; appver=3.0.0; osver=Microsoft-Windows-10-Professional-build-19041-64bit; channel=netease'
 const QQ_APPID = '716027609'
 const QQ_3RD_AID = '100497308'
-const QQ_REDIRECT_URI = 'https://y.qq.com/portal/wx_redirect.html?login_type=2&s_url=https://y.qq.com/'
-const QQ_XLOGIN_URL =
-  'https://xui.ptlogin2.qq.com/cgi-bin/xlogin?appid=' + QQ_APPID +
-  '&daid=383&style=33&login_text=' + encodeURIComponent('登录') +
-  '&hide_title_bar=1&hide_border=1&target=self&s_url=' +
-  encodeURIComponent('https://graph.qq.com/oauth2.0/login_jump') +
-  `&pt_3rd_aid=${QQ_3RD_AID}`
+// 回调与注册值逐字一致：login_type=1 + surl 原文不编码
+// （旧版编码 surl 会被 authorize 判回调不合法/不下发 code）
+const QQ_REDIRECT_URI =
+  'https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/'
+const QQ_XUI_REFERER = 'https://xui.ptlogin2.qq.com/'
 
 const jarHeader = (jar: Map<string, string>) => [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; ')
 const jarNames = (jar: Map<string, string>) => [...jar.keys()].sort().join(',')
@@ -60,12 +57,29 @@ const jarNames = (jar: Map<string, string>) => [...jar.keys()].sort().join(',')
  * check_sig 自动跟跳时中间 302 的 Set-Cookie(p_skey) 不回 JS，jar 里
  * 永远没 p_skey →「已确认但登录态未建立」。票据其实进了原生
  * HTTPCookieStorage，从原生仓按域回收并入 jar（取码前已清仓，不串旧票）。 */
+/**
+ * 登录票据类 Cookie（与桌面 PROTECTED_AUTH_COOKIES 同口径）：jar 只按
+ * 名字存、没有域名作用域，后续跳对另一域名下发的同名空值/异值会把
+ * 刚收集到的 p_skey 删掉或覆盖成另一作用域的票据，authorize 拿错票
+ * 判未登录（100035）。票据一旦拿到非空值，本会话内不被空值删除、
+ * 不被异值覆盖（每轮扫码都是新 jar 且取码前清原生仓，无跨会话残留）。
+ */
+const PROTECTED_AUTH_COOKIES = new Set([
+  'p_skey', 'skey', 'uin', 'p_uin', 'pt2gguin', 'qm_keyst', 'qqmusic_key', 'pt_oauth_token', 'MUSIC_U',
+])
+
 async function harvestNativeCookies(jar: Map<string, string>): Promise<void> {
   if (!Capacitor.isNativePlatform()) return
-  for (const url of ['https://ssl.ptlogin2.qq.com/','https://xui.ptlogin2.qq.com/','https://graph.qq.com/','https://y.qq.com/','https://u.y.qq.com/','https://qq.com/']) {
+  for (const url of ['https://ssl.ptlogin2.qq.com/','https://xui.ptlogin2.qq.com/','https://graph.qq.com/','https://y.qq.com/','https://u.y.qq.com/','https://qq.com/','https://music.163.com/','https://interface.music.163.com/']) {
     try {
       const got = await CapacitorCookies.getCookies({ url })
-      for (const [k, v] of Object.entries(got ?? {})) if (v) jar.set(k, String(v))
+      for (const [k, v] of Object.entries(got ?? {})) {
+        if (!v) continue
+        // 票据首值优先：原生仓按域回收时后扫到的域（qq.com）同名异值
+        // 不许覆盖先到的（graph/y.qq 作用域），与桌面 jar 保护一致
+        if (PROTECTED_AUTH_COOKIES.has(k) && jar.has(k)) continue
+        jar.set(k, String(v))
+      }
     } catch { /* 单域失败不阻断 */ }
   }
 }
@@ -96,6 +110,7 @@ function mergeSetCookieHeader(jar: Map<string, string>, header: string | undefin
     const value = pair.slice(eq + 1).trim().replace(/^"|"$/g, '')
     const expired =
       !value || /expires=Thu, 01 Jan 1970/i.test(line) || /max-age=0(?:;|$)/i.test(line)
+    if (PROTECTED_AUTH_COOKIES.has(name) && jar.has(name)) continue // 票据不被空值删/异值覆盖
     if (expired) jar.delete(name)
     else jar.set(name, value)
   }
@@ -175,7 +190,7 @@ function buildQqAuthorizeForm(jar: Map<string, string>): Record<string, string> 
     openapi: '1010_1030',
     g_tk: String(qqGtk(jar.get('p_skey') ?? jar.get('skey') ?? '')),
     auth_time: String(now),
-    ui: `${now}-${Math.floor(Math.random() * 1e9)}`,
+    ui: (globalThis.crypto?.randomUUID?.() ?? `${now}-${Math.floor(Math.random() * 1e9)}`),
   }
 }
 
@@ -285,241 +300,221 @@ async function pollNeteaseQr(session: QrSession): Promise<QrPoll> {
   mergeSetCookieHeader(session.jar, res.headers['set-cookie'])
   const body = asRecord(res.data)
   const code = Number(body.code ?? 0)
+  const diag = `stage=netease-poll code=${code} cookies=${jarNames(session.jar)}`
   if (code === 803) {
     if (typeof body.cookie === 'string') mergeCookieString(session.jar, body.cookie)
     if (!session.jar.has('MUSIC_U')) {
-      return { state: 'error', message: '网易云已确认登录但没拿到登录凭据，正在刷新二维码请重扫，或改用粘贴 Cookie' }
+      // 原生层跟重定向/Set-Cookie 不回 JS 时 MUSIC_U 只进原生仓，回收一次
+      await harvestNativeCookies(session.jar)
     }
-    return { state: 'success', message: '登录成功', cookie: jarHeader(session.jar) }
+    if (!session.jar.has('MUSIC_U')) {
+      return { state: 'error', diag, message: '网易云已确认登录但没拿到登录凭据，正在刷新二维码请重扫，或改用粘贴 Cookie' }
+    }
+    return { state: 'success', message: '登录成功', cookie: jarHeader(session.jar), diag }
   }
-  if (code === 802) return { state: 'scanned', message: '已扫码，请在网易云 App 里确认登录' }
-  if (code === 801) return { state: 'waiting', message: '等待扫码' }
-  if (code === 800) return { state: 'expired', message: '二维码已过期，正在刷新…' }
-  return { state: 'error', message: '网易云要求完成安全验证，换个网络重试，或改用粘贴 Cookie 登录' }
+  if (code === 802) return { state: 'scanned', message: '已扫码，请在网易云 App 里确认登录', diag }
+  if (code === 801) return { state: 'waiting', message: '等待扫码', diag }
+  if (code === 800) return { state: 'expired', message: '二维码已过期，正在刷新…', diag }
+  return { state: 'error', diag, message: '网易云要求完成安全验证，换个网络重试，或改用粘贴 Cookie 登录' }
 }
 
 // ---------------- QQ 扫码 ----------------
 
 async function startQqQr(): Promise<QrStart> {
   const jar = new Map<string, string>()
-  // 1) 预取 xlogin 会话 Cookie（pt_login_sig/uikey/pt_local_token）：
-  //    ptqrlogin 的 login_sig 与整串 Cookie 都来自这一步，跳过它
-  //    ptlogin2 判定会话不完整——扫了确认了也登不上。但 xlogin 慢
-  //    网络下可达 20s+，旧版 15s 超时后静默跳过、拿不完整会话出码。
-  //    改法与桌面一致：最多等 6s（正常网络保浏览器顺序）；超时先
-  //    出码，xlogin 后台继续（30s 上限）并入同一 jar（不覆盖已有
-  //    键），轮询每轮现读 jar，login_sig 自然补上。
-  const xloginDone = (async () => {
-    try {
-      const pre = await httpRequest(QQ_XLOGIN_URL, {
-        headers: { Referer: 'https://graph.qq.com/' },
-        timeoutMs: 30000,
-      })
-      const fresh = new Map<string, string>()
-      mergeSetCookieHeader(fresh, pre.headers['set-cookie'])
-      for (const [k, v] of fresh) if (!jar.has(k)) jar.set(k, v)
-    } catch { /* 继续取码 */ }
-  })()
-  await Promise.race([xloginDone, new Promise((r) => setTimeout(r, 6000))])
-  // 2) ptqrshow 取码：s=8 出 296px 高清图（s=3 仅 111px，放大模糊难扫），
-  //    携带 xlogin 会话 Cookie，Referer 用 xlogin 页（浏览器真实顺序）
+  // ptqrshow 不带任何 Cookie（旧版 xlogin 预取整串会话 Cookie 再
+  // 出码、轮询整 jar 携带，ptlogin2 判会话不一致时确认后换票失败）
   const url =
     `https://ssl.ptlogin2.qq.com/ptqrshow?appid=${QQ_APPID}&e=2&l=M&s=8&d=72&v=4` +
     `&t=${Math.random()}&daid=383&pt_3rd_aid=${QQ_3RD_AID}`
   const res = await httpRequest(url, {
-    headers: {
-      Referer: QQ_XLOGIN_URL,
-      ...(jar.size ? { Cookie: jarHeader(jar) } : {}),
-    },
+    headers: { Referer: QQ_XUI_REFERER },
     responseType: 'blob',
     timeoutMs: 30000,
   })
   mergeSetCookieHeader(jar, res.headers['set-cookie'])
+  if (!jar.has('qrsig')) await harvestNativeCookies(jar)
   const qrsig = jar.get('qrsig') ?? ''
   const b64 = await toBase64(res.data)
+  const diag = `stage=ptqrshow status=${res.status} hasQrsig=${Boolean(qrsig)} cookies=${jarNames(jar)}`
   if (res.status !== 200 || !qrsig || b64.length < 100) {
-    throw new Error('QQ 二维码获取失败，请重试或改用粘贴 Cookie 登录')
+    throw new Error(`QQ 二维码获取失败，请重试或改用粘贴 Cookie 登录（诊断 ${diag}）`)
   }
   return {
     session: { platform: 'qq', key: qrsig, jar, createdAt: Date.now() },
     qrImage: `data:image/png;base64,${b64}`,
+    diag,
   }
 }
 
-interface FollowResult { finalUrl: string; status: number; body: string; trace: string }
+/**
+ * check_sig 单跳换 p_skey：成功跳转 URL 里取 uin+ptsigx 按官方参数
+ * 重组，GET 不跟重定向、不带 Cookie，p_skey 在这跳 Set-Cookie 里。
+ * 旧版逐跳跟随 login_jump，中间跳同名空值/异值污染票据，
+ * authorize 判未登录（100035）。iOS 原生层若仍自动跟跳，
+ * p_skey 只进原生 Cookie 仓，回收一次兜底。
+ */
+async function fetchQqAuthJar(redirect: string): Promise<{ jar: Map<string, string>; status: number; trace: string }> {
+  const jar = new Map<string, string>()
+  let uin = ''
+  let ptsigx = ''
+  try {
+    const u = new URL(redirect)
+    uin = u.searchParams.get('uin') ?? ''
+    ptsigx = u.searchParams.get('ptsigx') ?? ''
+  } catch { /* 跳转 URL 非法 */ }
+  if (!uin || !ptsigx) return { jar, status: 0, trace: 'no-uin-sigx' }
+  const q = new URLSearchParams({
+    uin, pttype: '1', service: 'ptqrlogin', nodirect: '0', ptsigx,
+    s_url: 'https://graph.qq.com/oauth2.0/login_jump', ptlang: '2052',
+    ptredirect: '100', aid: QQ_APPID, daid: '383', j_later: '0',
+    low_login_hour: '0', regmaster: '0', pt_login_type: '3', pt_aid: '0',
+    pt_aaid: '16', pt_light: '0', pt_3rd_aid: QQ_3RD_AID,
+  })
+  const res = await httpRequest(`https://ssl.ptlogin2.graph.qq.com/check_sig?${q.toString()}`, {
+    headers: { Referer: QQ_XUI_REFERER },
+    disableRedirects: true,
+    timeoutMs: 30000,
+  })
+  mergeSetCookieHeader(jar, res.headers['set-cookie'])
+  if (!jar.has('p_skey')) {
+    await harvestNativeCookies(jar)
+    if (!jar.has('p_skey')) {
+      await new Promise((r) => setTimeout(r, 600))
+      await harvestNativeCookies(jar)
+    }
+  }
+  if (!jar.has('uin')) jar.set('uin', `o${uin.replace(/^o/, '')}`)
+  return { jar, status: res.status, trace: `check_sig:${res.status}` }
+}
 
 /**
- * 逐跳跟随重定向收集 Set-Cookie（自动重定向会丢中间票据）。
- * 整 jar 发送（含 pt_oauth_token，白名单挑拣会丢登录态）；每跳
- * Referer 更新为上一跳；终点 body 带回供 authorize 提取 code/错误码。
+ * authorize 单次 POST 换 code（不跟重定向，code 在 302 Location；
+ * Cookie 只带 check_sig 那跳下发的）→ QQLogin 换 musickey。
+ * iOS 若自动跟跳到 wx_redirect，code 在最终 res.url 里，同样提取。
  */
-async function followRedirects(
-  startUrl: string,
-  jar: Map<string, string>,
-  referer: string,
-  form?: Record<string, string>,
-): Promise<FollowResult> {
-  let url = startUrl
-  let ref = referer
-  let body = ''
-  let status = 0
-  const trace: string[] = []
-  for (let hop = 0; hop < 8; hop++) {
-    const isPost = hop === 0 && !!form
-    const res = await httpRequest(url, {
-      method: isPost ? 'POST' : 'GET',
-      data: isPost ? new URLSearchParams(form).toString() : undefined,
+async function exchangeQqMusicKey(
+  authJar: Map<string, string>,
+): Promise<{ musickey: string | null; errorCode: string; diag: string }> {
+  const diag: string[] = []
+  let code = ''
+  let lastErrorCode = ''
+  try {
+    const res = await httpRequest('https://graph.qq.com/oauth2.0/authorize', {
+      method: 'POST',
+      data: new URLSearchParams(buildQqAuthorizeForm(authJar)).toString(),
       headers: {
-        Referer: ref,
-        Cookie: jarHeader(jar),
-        ...(isPost ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Cookie: jarHeader(authJar),
       },
       disableRedirects: true,
       timeoutMs: 30000,
     })
-    mergeSetCookieHeader(jar, res.headers['set-cookie'])
-    await harvestNativeCookies(jar)
-    status = res.status
-    trace.push(`${new URL(url).hostname}:${status}`)
-    body = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '')
-    const location = res.headers.location
-    if (res.status >= 300 && res.status < 400 && location) {
-      ref = url
-      url = new URL(location, url).toString()
-      continue
-    }
-    return { finalUrl: res.url || url, status, body, trace: trace.join('>') }
-  }
-  return { finalUrl: url, status, body, trace: trace.join('>') }
-}
-
-/** authorize 换 code（POST 表单优先，GET 兜底）→ QQLogin 换 musickey */
-async function exchangeQqMusicKey(
-  jar: Map<string, string>,
-): Promise<{ musickey: string | null; errorCode: string; diag: string }> {
-  let lastErrorCode = ''
-  const diag: string[] = []
-  const attempts: Array<() => Promise<FollowResult>> = [
-    // GET 只回授权页 HTML 拿不到 code（100012=非 POST），必须 POST 表单
-    () => followRedirects(
-      'https://graph.qq.com/oauth2.0/authorize', jar, QQ_XLOGIN_URL, buildQqAuthorizeForm(jar)),
-    () => followRedirects(
-      'https://graph.qq.com/oauth2.0/authorize?response_type=code' +
-        `&client_id=${QQ_3RD_AID}&redirect_uri=${encodeURIComponent(QQ_REDIRECT_URI)}` +
-        '&scope=get_user_info,get_app_friends&state=state&display=pc',
-      jar, QQ_XLOGIN_URL),
-  ]
-  for (const attempt of attempts) {
-    let code = ''
-    try {
-      const landed = await attempt()
-      code = extractAuthorizeCode(landed.finalUrl, landed.body)
-      diag.push(`auth[${landed.trace}]code=${code ? 1 : 0}`)
-      if (!code) {
-        const errorCode = extractQqErrorCode(landed.finalUrl, landed.body)
-        if (errorCode) lastErrorCode = errorCode
-      }
-    } catch { diag.push('auth=neterr'); continue }
-    if (!code) continue
-    // code 一次性：拿到就立刻换 musickey
-    try {
-      const uin = deriveQqUin(jar)
-      const res = await httpRequest('https://u.y.qq.com/cgi-bin/musicu.fcg', {
-        method: 'POST',
-        data: {
-          comm: { ct: 24, cv: 0, format: 'json', uin: uin ? Number(uin) : 0, authst: '', tmeLoginType: 2 },
-          req: { module: 'QQConnectLogin.LoginServer', method: 'QQLogin', param: { code } },
+    mergeSetCookieHeader(authJar, res.headers['set-cookie'])
+    const location = res.headers.location ?? ''
+    const body = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '')
+    code = extractAuthorizeCode(location || res.url || '', body)
+    if (!code) lastErrorCode = extractQqErrorCode(location || res.url || '', body)
+    diag.push(`auth:${res.status}/code=${code ? 1 : 0}${lastErrorCode ? `/err=${lastErrorCode}` : ''}`)
+  } catch { diag.push('auth=neterr') }
+  if (!code) return { musickey: null, errorCode: lastErrorCode, diag: diag.join(' ') }
+  try {
+    const res = await httpRequest('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+      method: 'POST',
+      data: {
+        comm: {
+          ct: 24, cv: 4747474, platform: 'yqq.json', chid: '0', uin: 0,
+          g_tk: 5381, g_tk_new_20200303: 5381, format: 'json',
+          inCharset: 'utf-8', outCharset: 'utf-8', notice: 0, need_new_code: 1,
+          tmeLoginType: 2,
         },
-        headers: { 'Content-Type': 'application/json', Referer: 'https://y.qq.com/', Cookie: jarHeader(jar) },
-        timeoutMs: 30000,
-      })
-      mergeSetCookieHeader(jar, res.headers['set-cookie'])
-      await harvestNativeCookies(jar)
-      const parsedKey = parseMusickeyResponse(res.data)
-      const musickey = parsedKey.musickey || jar.get('qm_keyst') || jar.get('qqmusic_key') || ''
-      const musicid = parsedKey.musicid
-      diag.push(`qqlogin:${res.status}/req=${String((res.data as any)?.req?.code ?? (res.data as any)?.code ?? '?')}/key=${musickey ? 1 : 0}`)
-      if (musickey) {
-        if (musicid) jar.set('uin', `o${musicid.replace(/^o/, '')}`)
-        jar.set('qm_keyst', musickey)
-        jar.set('qqmusic_key', musickey)
-        return { musickey, errorCode: '', diag: diag.join(' ') }
-      }
-    } catch { diag.push('qqlogin=neterr') /* code 已消费，下一轮 authorize 拿新 code 再试 */ }
-  }
+        req_0: { module: 'QQConnectLogin.LoginServer', method: 'QQLogin', param: { code } },
+      },
+      headers: { 'Content-Type': 'application/json' },
+      timeoutMs: 30000,
+    })
+    mergeSetCookieHeader(authJar, res.headers['set-cookie'])
+    const parsedKey = parseMusickeyResponse(res.data)
+    const musickey = parsedKey.musickey || authJar.get('qm_keyst') || authJar.get('qqmusic_key') || ''
+    const reqCode = (res.data as any)?.req_0?.code ?? (res.data as any)?.req?.code ?? (res.data as any)?.code ?? '?'
+    diag.push(`qqlogin:${res.status}/req=${String(reqCode)}/key=${musickey ? 1 : 0}`)
+    if (musickey) {
+      if (parsedKey.musicid) authJar.set('uin', `o${parsedKey.musicid.replace(/^o/, '')}`)
+      authJar.set('qm_keyst', musickey)
+      authJar.set('qqmusic_key', musickey)
+      return { musickey, errorCode: '', diag: diag.join(' ') }
+    }
+  } catch { diag.push('qqlogin=neterr') }
   return { musickey: null, errorCode: lastErrorCode, diag: diag.join(' ') }
 }
 
 async function pollQqQr(session: QrSession): Promise<QrPoll> {
   const u1 = encodeURIComponent('https://graph.qq.com/oauth2.0/login_jump')
-  // action 是页面已耗时（毫秒），不是绝对时间戳；login_sig 取 xlogin 的 pt_login_sig
-  const elapsed = Math.max(0, Date.now() - session.createdAt)
+  // 只带 qrsig、无 login_sig；action 为当前毫秒时间戳
   const url =
     `https://ssl.ptlogin2.qq.com/ptqrlogin?u1=${u1}&ptqrtoken=${qqQrToken(session.key)}` +
-    `&ptredirect=0&h=1&t=1&g=1&from_ui=1&ptlang=2052&action=0-0-${elapsed}` +
-    `&js_ver=20032614&js_type=1&login_sig=${encodeURIComponent(session.jar.get('pt_login_sig') ?? '')}` +
-    `&pt_uistyle=40&aid=${QQ_APPID}&daid=383&pt_3rd_aid=${QQ_3RD_AID}&from_ptqr=1&`
-  // 状态轮询 8s 竞速：原生通道偶发挂起时旧版要等满 30s，期间
-  // qrPolling 一直占位、interval 全空转，用户扫了也迟迟不见「已扫码」。
-  // 只竞速状态查询本身；迟到响应直接丢弃（不并 jar、不与下一轮重叠
-  // 回写）；确认后的 check_sig/换票链不截断，授权不白扫。
+    `&ptredirect=0&h=1&t=1&g=1&from_ui=1&ptlang=2052&action=0-0-${Date.now()}` +
+    `&js_ver=20102616&js_type=1&pt_uistyle=40&aid=${QQ_APPID}&daid=383&pt_3rd_aid=${QQ_3RD_AID}&has_onekey=1`
+  // 单飞轮询、25s 上限（与桌面 QQ_POLL_TIMEOUT_MS 同口径）：旧手机版
+  // 8s 竞速掐断，QQ 接口在慢网络/被限速时单请求可达 20s+，每一轮
+  // 都在响应到达前被自己掐掉，状态永远推进不了——真机即「扫了/
+  // 确认了没反应」（桌面已修、手机漏改）。轮询本就单飞（qrPolling
+  // 占位），放宽只让状态晚点到、不会叠请求。迟到响应仍丢弃不并 jar。
+  const pollStartedAt = Date.now()
   let timer = 0
   const res = await Promise.race([
     httpRequest(url, {
-      headers: { Referer: QQ_XLOGIN_URL, Cookie: jarHeader(session.jar) },
-      timeoutMs: 8000,
+      headers: { Referer: QQ_XUI_REFERER, Cookie: `qrsig=${session.key}` },
+      timeoutMs: 25000,
     }),
     new Promise<null>((resolve) => {
-      timer = window.setTimeout(() => resolve(null), 8000)
+      timer = window.setTimeout(() => resolve(null), 25000)
     }),
   ]).finally(() => window.clearTimeout(timer))
-  if (!res) return { state: 'waiting', message: 'QQ 登录接口暂时无响应，正在重试…' }
+  const pollMs = Date.now() - pollStartedAt
+  if (!res) {
+    return { state: 'waiting', diag: `stage=ptqrlogin status=timeout ms=${pollMs} cookies=${jarNames(session.jar)}`, message: 'QQ 登录接口暂时无响应，正在重试…' }
+  }
   mergeSetCookieHeader(session.jar, res.headers['set-cookie'])
   const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '')
   const parsed = parsePtuiCb(text)
   if (!parsed || res.status !== 200) {
     // 接口偶发非 ptuiCB/非 200 不判死，但如实提示重试，
     // 不能伪装成正常「等待扫码」把真故障拖到二维码过期
-    return { state: 'waiting', message: 'QQ 登录接口暂时无响应，正在重试…' }
+    return { state: 'waiting', diag: `stage=ptqrlogin status=${res.status} parsed=${Boolean(parsed)} ms=${pollMs} cookies=${jarNames(session.jar)}`, message: 'QQ 登录接口暂时无响应，正在重试…' }
   }
+  const pollDiag = `stage=ptqrlogin code=${parsed.code} ms=${pollMs} cookies=${jarNames(session.jar)}`
   if (parsed.code === '66' || parsed.code === '68' || parsed.code === '69') {
-    return { state: 'waiting', message: '等待扫码' }
+    return { state: 'waiting', message: '等待扫码', diag: pollDiag }
   }
-  if (parsed.code === '67') return { state: 'scanned', message: '已扫码，请在手机 QQ 里确认登录' }
-  if (parsed.code === '65') return { state: 'expired', message: '二维码已过期，正在刷新…' }
+  if (parsed.code === '67') return { state: 'scanned', message: '已扫码，请在手机 QQ 里确认登录', diag: pollDiag }
+  if (parsed.code === '65') return { state: 'expired', message: '二维码已过期，正在刷新…', diag: pollDiag }
   if (parsed.code !== '0') {
     return {
       state: 'error',
+      diag: pollDiag,
       message: (parsed.message || 'QQ 扫码登录失败，正在刷新二维码请重扫，或改用粘贴 Cookie').slice(0, 120),
     }
   }
-  // 成功：check_sig 逐跳换 p_skey/pt_oauth_token 等，再 authorize 换 musickey
-  if (!parsed.redirect) {
-    return { state: 'error', message: 'QQ 已确认登录但没拿到跳转凭据，正在刷新二维码请重扫，或改用粘贴 Cookie' }
-  }
+  // 成功：check_sig 单跳换 p_skey，再 authorize 换 musickey
+  let authJar: Map<string, string>
   let checkTrace = ''
   try {
-    checkTrace = (await followRedirects(parsed.redirect, session.jar, QQ_XLOGIN_URL)).trace
-    await harvestNativeCookies(session.jar)
-    if (!session.jar.has('p_skey') && !session.jar.has('skey')) {
-      // 原生仓回收偶发延迟：等 600ms 再收一次，仍无才判失败
-      await new Promise((r) => setTimeout(r, 600))
-      await harvestNativeCookies(session.jar)
-    }
+    const got = await fetchQqAuthJar(parsed.redirect)
+    authJar = got.jar
+    checkTrace = got.trace
   } catch {
     return { state: 'error', message: 'QQ 已确认登录但换取登录凭据时网络失败，正在刷新二维码请重扫' }
   }
-  // authorize 前派生 uin（graph 靠 uin 认人，只有 p_uin 会回 100035）
-  deriveQqUin(session.jar, parsed.redirect)
-  if (!session.jar.has('p_skey') && !session.jar.has('skey')) {
-    return { state: 'error', diag: `check[${checkTrace}] cookies=${jarNames(session.jar)}`, message: `QQ 已确认登录但登录态未建立（诊断 check[${checkTrace}] cookies=${jarNames(session.jar)}），正在刷新二维码请重扫，或改用粘贴 Cookie` }
+  deriveQqUin(authJar, parsed.redirect)
+  if (!authJar.has('p_skey')) {
+    return { state: 'error', diag: `check[${checkTrace}] cookies=${jarNames(authJar)}`, message: `QQ 已确认登录但登录态未建立（诊断 check[${checkTrace}] cookies=${jarNames(authJar)}），正在刷新二维码请重扫，或改用粘贴 Cookie` }
   }
-  const exchange = await exchangeQqMusicKey(session.jar)
+  const exchange = await exchangeQqMusicKey(authJar)
   if (!exchange.musickey) {
-    // 不再拿只有 uin/p_skey 的空壳登录态假报成功：同步歌单/VIP 都会失败，
-    // 表现为「授权了不登录」。按阶段报错并刷新二维码重扫。
-    return { state: 'error', diag: exchange.diag, message: `${qqAuthorizeErrorMessage(exchange.errorCode)}（诊断 ${exchange.diag} cookies=${jarNames(session.jar)}）` }
+    return { state: 'error', diag: exchange.diag, message: `${qqAuthorizeErrorMessage(exchange.errorCode)}（诊断 ${exchange.diag} cookies=${jarNames(authJar)}）` }
   }
+  for (const [k, v] of authJar) session.jar.set(k, v)
   if (!deriveQqUin(session.jar)) {
     return { state: 'error', message: 'QQ 已确认登录但没拿到账号信息，正在刷新二维码请重扫，或改用粘贴 Cookie' }
   }
@@ -530,7 +525,7 @@ async function pollQqQr(session: QrSession): Promise<QrPoll> {
     const v = session.jar.get(k)
     if (v) out.set(k, v)
   }
-  return { state: 'success', message: '登录成功', cookie: jarHeader(out) }
+  return { state: 'success', message: '登录成功', cookie: jarHeader(out), diag: `stage=success cookies=${jarNames(out)}` }
 }
 
 export async function startQrLogin(platform: SourceId): Promise<QrStart> {
