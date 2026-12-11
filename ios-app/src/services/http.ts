@@ -1,4 +1,4 @@
-import { CapacitorHttp } from '@capacitor/core'
+import { Capacitor, CapacitorHttp } from '@capacitor/core'
 
 /**
  * 原生 HTTP 通道：CapacitorHttp 走 iOS 原生网络栈，不受 WebView CORS 限制，
@@ -20,6 +20,9 @@ interface ReqOptions {
   headers?: Record<string, string>
   data?: unknown
   timeoutMs?: number
+  /** 扫码登录用：QQ 二维码图取 blob，换票逐跳收集 Set-Cookie 需手动重定向 */
+  responseType?: 'arraybuffer' | 'blob' | 'json' | 'text' | 'document'
+  disableRedirects?: boolean
 }
 
 export async function httpRequest(url: string, opts: ReqOptions = {}): Promise<HttpResult> {
@@ -31,6 +34,8 @@ export async function httpRequest(url: string, opts: ReqOptions = {}): Promise<H
       method,
       headers,
       data: opts.data,
+      responseType: opts.responseType,
+      disableRedirects: opts.disableRedirects,
       connectTimeout: opts.timeoutMs ?? 15000,
       readTimeout: opts.timeoutMs ?? 15000,
     })
@@ -38,18 +43,29 @@ export async function httpRequest(url: string, opts: ReqOptions = {}): Promise<H
     for (const [k, v] of Object.entries(res.headers ?? {})) hdrs[k.toLowerCase()] = String(v)
     return { status: res.status, headers: hdrs, data: res.data, url: res.url ?? url }
   } catch (err) {
-    // 浏览器环境无原生桥时回退 fetch
-    if (typeof window !== 'undefined' && !('Capacitor' in window)) throw err
+    // 真机：CapacitorHttp 失败就是真失败（超时/SSL/断网），绝不回退 WebView fetch——
+    // 那只会再撞 CORS 把真因盖掉。只有浏览器预览（无原生桥）才走 fetch。
+    if (Capacitor.isNativePlatform()) throw err
     const r = await fetch(url, {
       method,
       headers,
-      body: opts.data != null ? JSON.stringify(opts.data) : undefined,
+      body: opts.data != null
+        ? (typeof opts.data === 'string' ? opts.data : JSON.stringify(opts.data))
+        : undefined,
+      redirect: opts.disableRedirects ? 'manual' : 'follow',
     })
     const hdrs: Record<string, string> = {}
     r.headers.forEach((v, k) => (hdrs[k.toLowerCase()] = v))
-    const text = await r.text()
-    let data: unknown = text
-    try { data = JSON.parse(text) } catch { /* keep text */ }
+    const setCookies = (r.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()
+    if (setCookies?.length) hdrs['set-cookie'] = setCookies.join('\n')
+    let data: unknown
+    if (opts.responseType === 'blob' || opts.responseType === 'arraybuffer') {
+      data = await r.arrayBuffer()
+    } else {
+      const text = await r.text()
+      data = text
+      try { data = JSON.parse(text) } catch { /* keep text */ }
+    }
     return { status: r.status, headers: hdrs, data, url: r.url }
   }
 }
@@ -79,11 +95,19 @@ export async function getText(url: string, headers: Record<string, string> = {})
   return typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '')
 }
 
+/** 音频直链一律升 https：QQ sip / 网易云 CDN 常给 http://，iOS ATS 与安卓
+ *  cleartext 策略在真机上会直接拦掉 <audio>（桌面 Electron 不拦，所以桌面能播、手机不能）。 */
+export function httpsAudioUrl(url: string): string {
+  return url.replace(/^http:\/\//i, 'https://')
+}
+
 /**
  * 直链完整性校验（桌面版 validate.ts 的移动端简化版）：
- * HEAD 取 Content-Length / Content-Type，按期望时长估最低字节数，
- * 试听片段与 HTML/JSON 错误页一律拒绝。HEAD 不给长度时放行给播放器裁决
- * （QQ vkey 无 purl、网易云 freeTrialInfo 已在上层拦截）。
+ * 只拒绝「确定不是完整音频」的证据——404/410、200 但 Content-Type 是
+ * HTML/JSON 错误页、200 且 Content-Length 小到只可能是试听片段。
+ * HEAD 被 CDN 拒（403/405/501）、重定向、超时、无长度等一律放行给
+ * <audio> 裁决：此前把这些全判死，导致有效 purl/outer url 被误杀，
+ * 导入歌单在真机上整批播不了。播放失败时上层会换新直链重试一次。
  */
 export async function probeAudioUrl(
   url: string,
@@ -91,22 +115,26 @@ export async function probeAudioUrl(
   referer = '',
 ): Promise<string | null> {
   if (!/^https?:\/\//i.test(url)) return null
+  const httpsUrl = httpsAudioUrl(url)
   try {
-    const res = await httpRequest(url, {
+    const res = await httpRequest(httpsUrl, {
       method: 'HEAD',
       headers: referer ? { Referer: referer } : {},
-      timeoutMs: 10000,
+      timeoutMs: 8000,
     })
-    if (res.status !== 200 && res.status !== 206) return null
-    const type = res.headers['content-type'] ?? ''
-    if (/text\/html|application\/json|text\/plain/i.test(type)) return null
-    const len = Number(res.headers['content-length'] ?? 0)
-    if (len > 0) {
-      const min = expectedDurationSec >= 50 ? expectedDurationSec * 5200 : 320_000
-      if (len < min) return null
+    if (res.status === 404 || res.status === 410) return null
+    if (res.status === 200 || res.status === 206) {
+      const type = res.headers['content-type'] ?? ''
+      if (/text\/html|application\/json|text\/plain/i.test(type)) return null
+      const len = Number(res.headers['content-length'] ?? 0)
+      if (len > 0) {
+        const min = expectedDurationSec >= 50 ? expectedDurationSec * 5200 : 320_000
+        if (len < min) return null
+      }
+      return httpsAudioUrl(res.url || httpsUrl)
     }
-    return res.url || url
+    return httpsUrl // 403/405/3xx 等：HEAD 不可信，放行给播放器
   } catch {
-    return null
+    return httpsUrl // HEAD 网络抖动不等于直链无效
   }
 }

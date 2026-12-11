@@ -1,23 +1,23 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import bunnyIcon from './assets/bunny-icon.png'
-import defaultWallpaperMobile from './assets/default-wallpaper-mobile.mp4'
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { aggregateSearch } from './services/aggregate'
-import { getLyrics, resolvePlayUrl } from './services/player'
+import { getLyrics, invalidatePlayUrl, resolvePlayUrlDetailed } from './services/player'
+import { fetchNeteaseDaily, fetchNeteasePlaylist, fetchQqPlaylist } from './services/sources'
 import {
-  fetchNeteaseDaily, fetchNeteasePlaylist, fetchQqPlaylist, parsePlaylistRef,
-} from './services/sources'
-import { httpRequest } from './services/http'
+  fetchRemotePlaylists, pollQrLogin, startQrLogin,
+  type QrSession, type RemotePlaylist,
+} from './services/sync'
 import type { Cookies, LyricsLine, Playlist, Song } from './services/types'
 import { STYLE_PACKS, migrateStylePackId, type StylePackId } from './stylePacks'
 
 /* ============================================================
-   Xmusic 2.5 手机端 · 主/播放融合双组合
+   Xmusic 3.0.0 手机端 · Folia 三态留白（与桌面同方向）
    每屏一个焦点：主页=一张封面，播放页=一句歌词。
-   组合一=封面墙中央卡放大进播放；组合二=全屏歌词律动舞台，可切换。
+   三态同一空间：封面墙选歌 → 中央卡原地成小播放器 → 展开溶解为全屏留白歌词舞台，收回逆向。
    常驻控件只有两个：顶部灵动岛 + 底部一条玻璃胶囊。
-   其余功能（搜索/导入/歌单/风格包/播放方式/Cookie/每日）
+   其余功能（搜索/扫码同步歌单/歌单/风格包/播放方式/Cookie/每日）
    全部收进底部抽屉与长按菜单。音源逻辑在 services/，未改动。
    ============================================================ */
 
@@ -46,10 +46,13 @@ const duration = ref(0)
 const progressPct = computed(() => (duration.value > 0 ? Math.min(100, (progress.value / duration.value) * 100) : 0))
 const lyrics = ref<LyricsLine[]>([])
 const view = ref<'home' | 'now'>('home')
-type Panel = '' | 'drawer' | 'styles' | 'playlists' | 'search' | 'import' | 'settings' | 'songmenu' | 'stems'
+type Panel = '' | 'drawer' | 'styles' | 'playlists' | 'search' | 'sync' | 'settings' | 'songmenu' | 'stems'
 const splashOn = ref(true); setTimeout(()=>{splashOn.value=false},1600)
 const panel = ref<Panel>('')
-/* 2.9.0 留白歌词舞台：播放页静止 2.5s 胶囊淡出只留进度细线，触摸即恢复；壁纸套静止 */
+/** 面板统一开关：打开/关闭都清掉长按计时，防止长按菜单在关面板后又自己弹出来（关不掉感） */
+function openPanel(next: Panel) { clearTimeout(pressTimer); panel.value = next }
+function closePanel() { clearTimeout(pressTimer); panel.value = ''; menuSong.value = null }
+/* 3.0.0 Folia 三态留白：墙 → 中央小播放器 → 全屏歌词舞台；舞台静止 2.5s 胶囊淡出只留进度细线，触摸即恢复 */
 const chromeIdle = ref(false)
 let chromeIdleTimer = 0
 function wakeChrome() {
@@ -84,12 +87,6 @@ function randomStylePack() {
   const pick = others[Math.floor(Math.random() * others.length)]
   if (pick) setStylePack(pick.id)
 }
-const clockText = ref('')
-function tickClock() {
-  clockText.value = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
-}
-tickClock()
-setInterval(tickClock, 10000)
 
 let toastTimer = 0
 function showToast(msg: string) {
@@ -110,6 +107,32 @@ function setFusionMode(m: FusionMode) {
   showToast(m === 'wall' ? '组合一 · 封面墙中央卡' : '组合二 · 全屏歌词舞台')
 }
 const expanding = ref(false)
+const contracting = ref(false)
+let stageTimer = 0
+/* 三态：wall 封面墙选歌 / mid 中央卡小播放器（正在播焦点歌）/ stage 全屏留白歌词舞台 */
+const homeState = computed<'wall' | 'mid' | 'stage'>(() =>
+  view.value === 'now' ? 'stage'
+    : current.value && selected.value && current.value.id === selected.value.id ? 'mid' : 'wall')
+const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+/** 中间态 → 舞台：中央封面放大溶解、墙退入雾中，舞台歌词随后浮起（同一空间连续） */
+function enterStage() {
+  if (view.value === 'now' || expanding.value) return
+  clearTimeout(stageTimer); contracting.value = false
+  if (reducedMotion() || fusionMode.value !== 'wall') { view.value = 'now'; return }
+  expanding.value = true
+  stageTimer = window.setTimeout(() => { view.value = 'now'; expanding.value = false }, 520)
+}
+/** 舞台 → 中间态：歌词先沉回雾里，再落回中央小播放器（逆向连续，不跳变） */
+function exitStage() {
+  // 展开动画中途也能取消：清计时器直接落回主页，界面永不卡在半路关不掉
+  if (expanding.value) { clearTimeout(stageTimer); expanding.value = false; view.value = 'home'; return }
+  if (view.value !== 'now' || contracting.value) return
+  closePanel()
+  if (reducedMotion()) { view.value = 'home'; return }
+  contracting.value = true
+  clearTimeout(stageTimer)
+  stageTimer = window.setTimeout(() => { view.value = 'home'; contracting.value = false }, 380)
+}
 
 /* 封面加载失败记录：失败/无封面时走雾面渐变占位，绝不露黑框 */
 const brokenCovers = ref<Set<string>>(new Set())
@@ -122,100 +145,6 @@ function markCoverBroken(song: Song) {
   brokenCovers.value = nextSet
 }
 
-/* ---------- 2.4 用户上传壁纸（视频/图片）与背景合二为一 ----------
-   上传后自动切到「壁纸画布」并作为全 App 背景；objectURL 即时生效，
-   Blob 存 IndexedDB 持久化，图片另存压缩 dataURL 到 localStorage 兜底，
-   小视频也尝试 dataURL；任一恢复成功即可跨重启保留。 */
-interface CustomWallpaper { kind: 'image' | 'video'; url: string; name: string }
-const customWallpaper = ref<CustomWallpaper | null>(null)
-const wallpaperInput = ref<HTMLInputElement | null>(null)
-let wallpaperObjectUrl = ''
-function idbWallpaper(mode: 'get' | 'put' | 'delete', value?: unknown): Promise<unknown> {
-  return new Promise((resolve) => {
-    try {
-      const open = indexedDB.open('xmusic-wallpaper', 1)
-      open.onupgradeneeded = () => { open.result.createObjectStore('kv') }
-      open.onerror = () => resolve(null)
-      open.onsuccess = () => {
-        const db = open.result
-        const tx = db.transaction('kv', mode === 'get' ? 'readonly' : 'readwrite')
-        const store = tx.objectStore('kv')
-        const req = mode === 'get' ? store.get('custom')
-          : mode === 'put' ? store.put(value, 'custom') : store.delete('custom')
-        req.onsuccess = () => { resolve(req.result ?? null); db.close() }
-        req.onerror = () => { resolve(null); db.close() }
-      }
-    } catch { resolve(null) }
-  })
-}
-function setWallpaperUrl(kind: 'image' | 'video', url: string, name: string, isObjectUrl: boolean) {
-  if (wallpaperObjectUrl) URL.revokeObjectURL(wallpaperObjectUrl)
-  wallpaperObjectUrl = isObjectUrl ? url : ''
-  customWallpaper.value = { kind, url, name }
-}
-async function restoreWallpaper() {
-  const saved = await idbWallpaper('get') as { kind: 'image' | 'video'; name: string; blob: Blob } | null
-  if (saved?.blob) {
-    setWallpaperUrl(saved.kind, URL.createObjectURL(saved.blob), saved.name || '我的壁纸', true)
-    return
-  }
-  try {
-    const raw = localStorage.getItem('xmusic.customWallpaperData')
-    if (raw) {
-      const d = JSON.parse(raw) as { kind: 'image' | 'video'; name: string; dataUrl: string }
-      if (d.dataUrl) setWallpaperUrl(d.kind, d.dataUrl, d.name || '我的壁纸', false)
-    }
-  } catch { /* 忽略 */ }
-}
-function persistWallpaperDataUrl(kind: 'image' | 'video', name: string, file: File) {
-  const saveData = (dataUrl: string) => {
-    try { localStorage.setItem('xmusic.customWallpaperData', JSON.stringify({ kind, name, dataUrl })) }
-    catch { /* 超配额则只靠 IndexedDB */ }
-  }
-  if (kind === 'video') {
-    if (file.size > 2_500_000) return
-    const r = new FileReader(); r.onload = () => saveData(String(r.result)); r.readAsDataURL(file)
-    return
-  }
-  // 图片压缩到最长边 1080 再存 dataURL，尽量塞进 localStorage
-  const url = URL.createObjectURL(file)
-  const img = new Image()
-  img.onload = () => {
-    URL.revokeObjectURL(url)
-    const scale = Math.min(1, 1080 / Math.max(img.width, img.height))
-    const canvas = document.createElement('canvas')
-    canvas.width = Math.max(1, Math.round(img.width * scale))
-    canvas.height = Math.max(1, Math.round(img.height * scale))
-    canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height)
-    try { saveData(canvas.toDataURL('image/jpeg', 0.82)) } catch { /* 忽略 */ }
-  }
-  img.onerror = () => URL.revokeObjectURL(url)
-  img.src = url
-}
-async function onWallpaperFile(e: Event) {
-  const input = e.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
-  if (!file) return
-  const kind = file.type.startsWith('video/') ? 'video'
-    : file.type.startsWith('image/') ? 'image' : null
-  if (!kind) { showToast('请选择图片或视频作为壁纸'); return }
-  setWallpaperUrl(kind, URL.createObjectURL(file), file.name, true)
-  setStylePack('wallpaper') // 自动设为壁纸背景，界面与壁纸合二为一
-  panel.value = ''
-  showToast('已设为壁纸背景')
-  void idbWallpaper('put', { kind, name: file.name, blob: file })
-  persistWallpaperDataUrl(kind, file.name, file)
-}
-async function clearWallpaper() {
-  if (wallpaperObjectUrl) URL.revokeObjectURL(wallpaperObjectUrl)
-  wallpaperObjectUrl = ''
-  customWallpaper.value = null
-  try { localStorage.removeItem('xmusic.customWallpaperData') } catch { /* 忽略 */ }
-  await idbWallpaper('delete')
-  showToast('已恢复默认壁纸')
-}
-function pickWallpaper() { wallpaperInput.value?.click() }
 
 const activePlaylist = computed(
   () => playlists.value.find((p) => p.id === activePlaylistId.value) ?? playlists.value[0] ?? null,
@@ -243,18 +172,41 @@ const capsuleLabel = computed(() => !current.value ? '轻点播放'
 
 watch(playlists, (v) => save('xmusic.playlists', v), { deep: true })
 watch(cookies, (v) => save('xmusic.cookies', v), { deep: true })
-watch(activePlaylistId, () => {
-  if (wallTracks.value.length && !wallTracks.value.some(s => s.id === selected.value?.id)) {
-    selected.value = current.value ?? wallTracks.value[0]
+watch([activePlaylistId, wallTracks], () => {
+  // 焦点必须落在当前歌单内：导入替换同 id 歌单、删歌、新建空歌单后
+  // selected 为空/不在墙内时主页会整屏空白（真机 p2 空状态 bug）
+  if (!wallTracks.value.length) { if (!current.value) selected.value = null; return }
+  if (!wallTracks.value.some(s => s.id === selected.value?.id)) {
+    selected.value = wallTracks.value.find(s => s.id === current.value?.id) ?? wallTracks.value[0]
   }
-})
+}, { immediate: true })
 
 /* ---------- 音频 ---------- */
 const audio = new Audio()
 audio.preload = 'auto'
+audio.setAttribute('playsinline', '')
+/* iOS WKWebView：异步解析直链（数秒）后再 audio.play() 会丢用户手势激活，
+   被 NotAllowedError 拒播——导入歌「点播没反应」的一大真因。
+   点播手势里同步用静音片段解锁音频元素，之后异步 play 才放行。 */
+let audioUnlocked = false
+const SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA='
+function unlockAudio() {
+  if (audioUnlocked) return
+  audioUnlocked = true
+  if (audio.src && !audio.paused) return
+  const prevSrc = audio.src
+  audio.muted = true
+  audio.src = SILENT_WAV
+  audio.play().then(() => {
+    audio.muted = false
+    if (!audio.src.startsWith('data:')) return // 真直链已接管，别动它
+    audio.pause()
+    if (prevSrc) audio.src = prevSrc; else audio.removeAttribute('src')
+  }).catch(() => { audio.muted = false; if (audio.src.startsWith('data:')) audioUnlocked = false })
+}
 audio.addEventListener('timeupdate', () => (progress.value = audio.currentTime))
 audio.addEventListener('loadedmetadata', () => (duration.value = audio.duration || 0))
-audio.addEventListener('play', () => (playing.value = true))
+audio.addEventListener('play', () => { playing.value = true; audioUnlocked = true })
 audio.addEventListener('pause', () => (playing.value = false))
 audio.addEventListener('ended', () => next(true))
 ;(window as unknown as { __xmusicAudio: HTMLAudioElement }).__xmusicAudio = audio
@@ -271,8 +223,9 @@ function cyclePlayMode() {
   showToast(`播放方式：${PLAY_MODE_LABELS[playMode.value]}`)
 }
 audio.addEventListener('error', () => {
-  if (loadingTrack.value) return
-  showToast('播放出错，试试下一首')
+  // loadAndPlay 内的重试/报错统一处理，这里不重复弹
+  if (loadingTrack.value || !audio.src || audio.src.startsWith('data:')) return
+  showToast('播放中断，点播放键重试')
 })
 
 /* ---------- 人声 / 伴奏分离（保留桌面版功能，手机版即时中置/侧边声道法） ----------
@@ -407,80 +360,121 @@ function fmt(sec: number): string {
 }
 
 async function playSong(song: Song, list: Song[]) {
+  unlockAudio()
   queue.value = list
   queueIndex.value = list.findIndex((s) => s.id === song.id)
   selected.value = song
   await loadAndPlay(song)
 }
 
-async function loadAndPlay(song: Song) {
+let loadToken = 0
+async function loadAndPlay(song: Song, opts: { force?: boolean; skipDirect?: boolean; retried?: boolean } = {}) {
+  const token = ++loadToken
   loadingTrack.value = true
   lyrics.value = []
   progress.value = 0
   duration.value = song.durationSec
   try {
-    const url = await resolvePlayUrl(song, cookies)
-    if (!url) {
-      showToast(song.isPaid
-        ? '这首是 VIP 曲，粘贴本人会员 Cookie 后可播'
-        : '没找到可播的原唱音源')
-      loadingTrack.value = false
+    const resolved = await resolvePlayUrlDetailed(song, cookies, opts)
+    if (token !== loadToken) return // 已切歌，旧解析结果作废
+    if (!resolved.url) {
+      showToast(resolved.detail)
       return
     }
     if (stemBalance.value !== 0) { ensureStemGraph(); audio.crossOrigin = 'anonymous' }
     else audio.removeAttribute('crossorigin')
-    audio.src = url
+    audio.src = resolved.url
     try {
       await audio.play()
     } catch (e) {
-      if (stemBalance.value === 0) throw e
-      stemBalance.value = 0
-      save('xmusic.stemBalance', 0)
-      applyStemGains()
-      audio.removeAttribute('crossorigin')
-      audio.src = url
-      await audio.play()
-      showToast('该音源不支持分离，已恢复原曲')
+      if (token !== loadToken) return
+      const name = e instanceof Error ? e.name : ''
+      if (name === 'NotAllowedError') {
+        // 直链已就绪只差手势：保留 src，用户点播放键即播，不再报笼统失败
+        showToast('已载入，点播放键开始')
+        return
+      }
+      if (stemBalance.value !== 0) {
+        stemBalance.value = 0
+        save('xmusic.stemBalance', 0)
+        applyStemGains()
+        audio.removeAttribute('crossorigin')
+        audio.src = resolved.url
+        await audio.play()
+        showToast('该音源不支持分离，已恢复原曲')
+      } else if (!opts.retried) {
+        // 直链过期/CDN 拒播：作废缓存换一条新链（优先聚合另一平台）再试一次
+        invalidatePlayUrl(song.id)
+        await loadAndPlay(song, { force: true, skipDirect: resolved.via === 'direct', retried: true })
+        return
+      } else {
+        throw e
+      }
+    }
+    if (token !== loadToken) return
+    // 试听片段兜底裁决：实际时长远小于歌曲时长 = 只拿到片段，换聚合源重播
+    if (song.durationSec >= 50 && audio.duration > 0 && audio.duration < song.durationSec * 0.5) {
+      audio.pause()
+      invalidatePlayUrl(song.id)
+      if (!opts.retried) {
+        showToast('原平台只给试听片段，正在换同版原唱…')
+        await loadAndPlay(song, { force: true, skipDirect: true, retried: true })
+      } else {
+        showToast('只拿到试听片段：VIP 曲请扫码登录本人会员')
+      }
+      return
     }
     updateMediaSession(song)
     getLyrics(song, cookies).then((lines) => {
       if (current.value?.id === song.id) lyrics.value = lines
     })
-  } catch {
-    showToast('播放失败，网络或音源异常')
+  } catch (e) {
+    if (token === loadToken) {
+      const code = audio.error?.code
+      showToast(code === 2 ? '播放失败：网络中断，检查网络后点播放键重试'
+        : code === 3 ? '播放失败：音频解码异常，换一首或稍后重试'
+        : code === 4 ? '播放失败：直链已失效或被平台拒绝，点播放键换源重试'
+        : '播放失败，点播放键重试')
+    }
   } finally {
-    loadingTrack.value = false
+    if (token === loadToken) loadingTrack.value = false
   }
 }
 
 function togglePlay() {
+  unlockAudio()
   if (!current.value) {
     if (selected.value) playSong(selected.value, wallTracks.value)
     return
   }
-  if (audio.paused) audio.play().catch(() => showToast('播放失败'))
-  else audio.pause()
+  if (!audio.paused) { audio.pause(); return }
+  // 上次解析失败/直链失效时 src 为空或已报错：重新走完整解析链，而不是对空元素 play
+  if (!audio.src || audio.src.startsWith('data:') || audio.error) {
+    void loadAndPlay(current.value, { force: !!audio.error })
+    return
+  }
+  audio.play().catch(() => { void loadAndPlay(current.value!, { force: true }) })
 }
 /** 点焦点封面：没在播这首→播放；正在播这首→进播放页 */
 function tapHero() {
   if (!selected.value) return
-  if (current.value?.id === selected.value.id) view.value = 'now'
+  if (current.value?.id === selected.value.id) enterStage()
   else playSong(selected.value, wallTracks.value)
 }
 /** 组合一：点中央卡——播放并放大飞入播放页（与主页同一张封面连续过渡） */
 function tapCentral() {
   if (!selected.value || expanding.value) return
   const song = selected.value
-  expanding.value = true
+  // 先落到中间态（中央卡即小播放器开始播），再展开到舞台，避免墙直跳全屏
   if (current.value?.id !== song.id) void playSong(song, wallTracks.value)
-  window.setTimeout(() => { view.value = 'now'; expanding.value = false }, 560)
+  enterStage()
 }
 /** 组合二：点全屏歌词舞台——没在播先播焦点歌，随后进入同一舞台的播放页 */
 function tapStage() {
-  if (current.value) { view.value = 'now'; return }
+  if (current.value) { enterStage(); return }
   if (!selected.value) return
   void playSong(selected.value, wallTracks.value)
-  view.value = 'now'
+  enterStage()
 }
 function next(auto = false) {
   if (!queue.value.length) {
@@ -578,8 +572,8 @@ function onTouchEnd(e: TouchEvent) {
   if (ax > ay * 1.4) {
     if (dx < 0) next(); else prev()
   } else if (ay > ax * 1.4) {
-    if (dy < 0 && view.value === 'home' && capsuleSong.value) view.value = 'now'
-    else if (dy > 0 && view.value === 'now') view.value = 'home'
+    if (dy < 0 && view.value === 'home' && capsuleSong.value) enterStage()
+    else if (dy > 0 && view.value === 'now') exitStage()
   }
 }
 function onClickCapture(e: MouseEvent) {
@@ -608,6 +602,14 @@ function pressMove(e: TouchEvent) {
   }
 }
 function pressEnd() { clearTimeout(pressTimer) }
+/* 面板下拉关闭：抓手/标题栏下滑 >64px 即关，长列表滚到底也能关 */
+let sheetDragY: number | null = null
+function sheetDragStart(e: TouchEvent) { sheetDragY = e.touches[0]?.clientY ?? null }
+function sheetDragEnd(e: TouchEvent) {
+  const y = e.changedTouches[0]?.clientY
+  if (sheetDragY != null && y != null && y - sheetDragY > 64) closePanel()
+  sheetDragY = null
+}
 
 /* ---------- 搜索（QQ + 网易云聚合，只保留原唱完整版） ---------- */
 const searchKw = ref('')
@@ -640,37 +642,139 @@ function addToLibrary(song: Song) {
   showToast('已加入我的收藏')
 }
 
-/* ---------- 导入歌单 ---------- */
-const importText = ref('')
-const importHint = ref<'qq' | 'netease'>('qq')
-const importing = ref(false)
-async function doImport() {
-  const refParsed = parsePlaylistRef(importText.value, importHint.value)
-  if (!refParsed) { showToast('没识别出歌单链接，检查一下'); return }
-  importing.value = true
+/* ---------- 扫码/登录同步歌单（替代链接导入） ----------
+   选平台 → 未登录显示二维码轮询（过期自动刷新），已登录直接拉本人歌单列表
+   → 勾选要导入的歌单 → 逐个拉曲目合并入库（同 id 覆盖更新）。 */
+const syncPlatform = ref<'qq' | 'netease'>('qq')
+const qrImage = ref('')
+const qrMsg = ref('')
+const qrBusy = ref(false)
+let qrSession: QrSession | null = null
+let qrTimer = 0
+let qrPolling = false
+const remoteList = ref<RemotePlaylist[]>([])
+const remoteLoading = ref(false)
+const remoteSelected = ref<Set<string>>(new Set())
+const importingSelected = ref(false)
+const importProgress = ref('')
+const syncLoggedIn = computed(() => !!cookies[syncPlatform.value])
+const remoteKey = (r: RemotePlaylist) => `${r.platform}:${r.remoteId}`
+const alreadyImported = (r: RemotePlaylist) => playlists.value.some((p) => p.id === remoteKey(r))
+
+function stopQrPoll() {
+  clearInterval(qrTimer)
+  qrTimer = 0
+  qrSession = null
+}
+async function startQr() {
+  stopQrPoll()
+  qrBusy.value = true
+  qrImage.value = ''
+  qrMsg.value = '正在获取二维码…'
   try {
-    let { platform, id } = refParsed
-    if (!id && refParsed.shortLink) {
-      const res = await httpRequest(refParsed.shortLink)
-      const again = parsePlaylistRef(res.url, platform)
-      if (!again?.id) throw new Error('短链解析失败，换完整歌单链接试试')
-      platform = again.platform
-      id = again.id
-    }
-    const playlist = platform === 'qq'
-      ? await fetchQqPlaylist(id, cookies.qq)
-      : await fetchNeteasePlaylist(id, cookies.netease)
-    const exist = playlists.value.findIndex((p) => p.id === playlist.id)
-    if (exist >= 0) playlists.value.splice(exist, 1, playlist)
-    else playlists.value.unshift(playlist)
-    activePlaylistId.value = playlist.id
-    panel.value = ''
-    importText.value = ''
-    showToast(`已导入「${playlist.name}」${playlist.tracks.length} 首`)
+    const platform = syncPlatform.value
+    const { session, qrImage: img } = await startQrLogin(platform)
+    if (panel.value !== 'sync' || syncPlatform.value !== platform) return
+    qrSession = session
+    qrImage.value = img
+    qrMsg.value = '等待扫码'
+    qrTimer = window.setInterval(() => { void pollQr() }, 2000)
   } catch (err) {
-    showToast(err instanceof Error ? err.message : '导入失败')
+    qrMsg.value = err instanceof Error ? err.message : '二维码获取失败'
   } finally {
-    importing.value = false
+    qrBusy.value = false
+  }
+}
+async function pollQr() {
+  if (!qrSession || qrPolling || panel.value !== 'sync') return
+  qrPolling = true
+  try {
+    const out = await pollQrLogin(qrSession)
+    qrMsg.value = out.message
+    if (out.state === 'success' && out.cookie) {
+      cookies[syncPlatform.value] = out.cookie
+      stopQrPoll()
+      qrImage.value = ''
+      showToast(`${syncPlatform.value === 'qq' ? 'QQ 音乐' : '网易云'}登录成功，正在同步歌单列表`)
+      await loadRemoteList()
+    } else if (out.state === 'expired') {
+      await startQr() // 过期自动刷新，不用手动点
+    } else if (out.state === 'error') {
+      stopQrPoll()
+    }
+  } finally {
+    qrPolling = false
+  }
+}
+async function loadRemoteList() {
+  const platform = syncPlatform.value
+  remoteLoading.value = true
+  remoteList.value = []
+  remoteSelected.value = new Set()
+  try {
+    const list = await fetchRemotePlaylists(platform, cookies[platform])
+    if (syncPlatform.value !== platform) return
+    remoteList.value = list
+    // 默认勾选尚未导入的，已导入的不重复勾（可手动勾选更新）
+    remoteSelected.value = new Set(
+      remoteList.value.filter((r) => !alreadyImported(r)).map(remoteKey))
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '歌单列表同步失败')
+  } finally {
+    remoteLoading.value = false
+  }
+}
+function openSync(platform?: 'qq' | 'netease') {
+  if (platform) syncPlatform.value = platform
+  panel.value = 'sync'
+  if (syncLoggedIn.value) { stopQrPoll(); qrImage.value = ''; void loadRemoteList() }
+  else void startQr()
+}
+function switchSyncPlatform(platform: 'qq' | 'netease') {
+  if (syncPlatform.value === platform) return
+  syncPlatform.value = platform
+  remoteList.value = []
+  openSync(platform)
+}
+watch(panel, (v) => { if (v !== 'sync') stopQrPoll() })
+function toggleRemote(r: RemotePlaylist) {
+  const next = new Set(remoteSelected.value)
+  const k = remoteKey(r)
+  if (next.has(k)) next.delete(k); else next.add(k)
+  remoteSelected.value = next
+}
+async function importSelected() {
+  const chosen = remoteList.value.filter((r) => remoteSelected.value.has(remoteKey(r)))
+  if (!chosen.length || importingSelected.value) return
+  importingSelected.value = true
+  let ok = 0
+  let firstId = ''
+  try {
+    for (const [i, r] of chosen.entries()) {
+      importProgress.value = `正在导入 ${i + 1}/${chosen.length}「${r.name}」…`
+      try {
+        const playlist = r.platform === 'qq'
+          ? await fetchQqPlaylist(r.remoteId, cookies.qq)
+          : await fetchNeteasePlaylist(r.remoteId, cookies.netease)
+        const exist = playlists.value.findIndex((p) => p.id === playlist.id)
+        if (exist >= 0) playlists.value.splice(exist, 1, playlist)
+        else playlists.value.unshift(playlist)
+        if (!firstId) firstId = playlist.id
+        ok++
+      } catch { /* 单个失败跳过，最后汇总 */ }
+    }
+    if (firstId) {
+      activePlaylistId.value = firstId
+      const first = playlists.value.find((pl) => pl.id === firstId)
+      if (first?.tracks.length) selected.value = first.tracks[0]
+    }
+    showToast(ok === chosen.length
+      ? `已导入 ${ok} 个歌单，点封面即可播放`
+      : `已导入 ${ok}/${chosen.length} 个歌单，其余拉取失败可重试`)
+    if (ok) closePanel()
+  } finally {
+    importingSelected.value = false
+    importProgress.value = ''
   }
 }
 
@@ -685,7 +789,7 @@ async function loadDaily() {
     if (exist >= 0) playlists.value.splice(exist, 1, playlist)
     else playlists.value.unshift(playlist)
     activePlaylistId.value = playlist.id
-    panel.value = ''
+    closePanel()
     showToast('每日推荐已更新')
   } catch (err) {
     showToast(err instanceof Error ? err.message : '每日推荐拉取失败')
@@ -745,24 +849,23 @@ function initial(song: Song) { return (song.title || '♪').slice(0, 1) }
 function pad(n: number) { return String(n).padStart(2, '0') }
 
 onMounted(() => {
-  if (wallTracks.value.length) selected.value = wallTracks.value[0]
-  void restoreWallpaper()
+  if (wallTracks.value.length && !selected.value) selected.value = wallTracks.value[0]
+  audio.style.display = 'none'
+  document.body.appendChild(audio)
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return
+    if (panel.value) closePanel()
+    else if (view.value === 'now' || expanding.value) exitStage()
+  })
 })
 </script>
 
 <template>
   <div v-if="splashOn" class="splash"><img :src="bunnyIcon" alt=""/><p>XMUSIC</p></div>
-  <div class="app" :class="[`pack-${stylePack}`, `view-${view}`, { 'chrome-idle': chromeIdle }]"
-    @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @click.capture="onClickCapture">
-    <!-- 背景层：随风格包与焦点封面走 -->
-    <!-- 用户上传壁纸优先：视频/图片与界面背景合二为一；否则壁纸包用默认视频，其余包用焦点封面雾化 -->
-    <video v-if="customWallpaper?.kind === 'video'" class="bg bg-video" :src="customWallpaper.url"
-      autoplay muted loop playsinline preload="auto" disablepictureinpicture />
-    <div v-else-if="customWallpaper?.kind === 'image'" class="bg bg-custom-image"
-      :style="{ backgroundImage: `url(&quot;${customWallpaper.url}&quot;)` }" />
-    <video v-else-if="stylePack === 'wallpaper'" class="bg bg-video" :src="defaultWallpaperMobile"
-      autoplay muted loop playsinline preload="auto" disablepictureinpicture />
-    <div v-else class="bg" :style="selected && coverOk(selected) ? coverStyle(selected) : {}" />
+  <div class="app" :class="[`pack-${stylePack}`, `view-${view}`, `state-${homeState}`, { 'chrome-idle': chromeIdle, contracting }]"
+    @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @touchcancel.passive="pressEnd" @click.capture="onClickCapture">
+    <!-- 背景层：焦点封面雾化溶解为氛围（舞台态更淡，只留歌词） -->
+    <div class="bg" :style="selected && coverOk(selected) ? coverStyle(selected) : {}" />
     <div class="bg-veil" />
 
     <!-- 拾音灯边缘光：播放时四边随强调色呼吸（今晚抖音学习融入，不占布局） -->
@@ -771,17 +874,31 @@ onMounted(() => {
     <!-- ===== 主页：一个焦点 ===== -->
     <main v-show="view === 'home'" class="home">
       <header class="toprow">
-        <button class="wordmark" @click="panel = 'drawer'">Xmusic</button>
-        <button class="pack-name" @click="panel = 'styles'">{{ packName }} ⌄</button>
+        <button class="wordmark" @click="openPanel('drawer')">Xmusic</button>
+        <button class="pack-name" @click="openPanel('styles')">{{ packName }} ⌄</button>
       </header>
 
-      <div v-if="!wallTracks.length" class="empty">
-        <p class="empty-kicker">XMUSIC</p>
-        <h1>雾里还没有歌</h1>
-        <p class="empty-sub">扫码/登录同步 QQ / 网易云歌单，<br />或搜索原唱加入收藏。</p>
+      <div v-if="!wallTracks.length" class="empty" :class="`empty-${stylePack}`">
+        <span class="empty-orn" aria-hidden="true"><i /><i /><i /><i /><i /></span>
+        <p class="empty-kicker">XMUSIC · {{ packName }}</p>
+        <h1>{{ activePlaylist ? `「${activePlaylist.name}」还是空的` : '雾里还没有歌' }}</h1>
+        <p class="empty-sub">{{ activePlaylist
+          ? '这个歌单里还没有歌曲。同步你的 QQ / 网易云歌单，或搜索原唱加入。'
+          : '扫码登录同步 QQ / 网易云歌单，或搜索原唱加入收藏，导入后点封面即可播放。' }}</p>
         <div class="empty-actions">
-          <button class="cta" @click="panel = 'import'">导入歌单</button>
-          <button class="cta ghost" @click="panel = 'search'">搜索歌曲</button>
+          <button class="cta" @click="openSync()">同步歌单</button>
+          <button class="cta ghost" @click="openPanel('search')">搜索歌曲</button>
+          <button v-if="playlists.length" class="cta ghost" @click="openPanel('playlists')">换个歌单</button>
+        </div>
+        <p class="empty-tip">顶部点「Xmusic」打开菜单 · 点风格名换一套界面</p>
+      </div>
+      <!-- 有歌但焦点未就绪的兜底：永不整屏空白 -->
+      <div v-else-if="!selected" class="empty">
+        <h1>{{ wallTracks[0].title }}</h1>
+        <p class="empty-sub">{{ wallTracks.length }} 首歌已就绪</p>
+        <div class="empty-actions">
+          <button class="cta" @click="selected = wallTracks[0]">进入封面墙</button>
+          <button class="cta ghost" @click="playSong(wallTracks[0], wallTracks)">直接播放</button>
         </div>
       </div>
 
@@ -813,8 +930,11 @@ onMounted(() => {
         </div>
 
         <div class="central-wrap">
+          <p v-if="stylePack === 'misthand'" class="mist-vertical home-vertical">{{ selected.artist }}</p>
+          <span v-if="stylePack === 'rhythm'" class="poster-bars" :class="{ on: playing }" aria-hidden="true"><i v-for="n in 9" :key="n" :style="{ animationDelay: `${n * 90}ms` }" /></span>
+          <span v-if="stylePack === 'free'" class="frame-corners" aria-hidden="true"><i /><i /><i /><i /></span>
           <p class="hero-index">{{ pad(selectedIdx + 1) }} <span>/ {{ pad(wallTracks.length) }}</span></p>
-          <div class="central-card" :class="[`central-${stylePack}`, { nocover: !coverOk(selected) }]"
+          <div class="central-card" :key="selected.id" :class="[`central-${stylePack}`, { nocover: !coverOk(selected) }]"
             role="button" aria-label="播放并进入播放页" @click="tapCentral"
             @touchstart.passive="pressStart($event, selected)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
             @mousedown="pressStart($event, selected)" @mouseup="pressEnd" @mouseleave="pressEnd">
@@ -826,11 +946,10 @@ onMounted(() => {
               <b>{{ initial(selected) }}</b>
             </span>
           </div>
-          <h1 class="hero-title central-title">{{ selected.title }}</h1>
-          <p class="hero-artist">{{ selected.artist }}</p>
+          <h1 class="hero-title central-title" :key="'t-' + selected.id">{{ selected.title }}</h1>
+          <p class="hero-artist">{{ selected.artist }}<span v-if="stylePack === 'rhythm' && selected.album"> — {{ selected.album }}</span></p>
           <p v-if="current?.id === selected.id && currentLine" class="free-lyric">{{ currentLine.text }}</p>
           <p v-else-if="stylePack === 'misthand'" class="mist-hand">雾里写字，歌在慢慢散开</p>
-          <p v-else-if="stylePack === 'wallpaper'" class="wp-sub">{{ clockText }} · 点中央封面进入播放</p>
           <!-- 2.7.0 三态中间态：中央卡即小播放器，当前歌词句+进度与播放同步，控制排与桌面一致 -->
           <p v-if="current?.id === selected.id && currentLine" class="mid-lyric" :key="current.id + currentLineIndex">{{ currentLine.text }}</p>
           <div v-if="current?.id === selected.id" class="mid-progress" aria-hidden="true"><i :style="{ width: `${progressPct}%` }" /></div>
@@ -870,12 +989,19 @@ onMounted(() => {
     </main>
 
     <!-- ===== 播放页：一句歌词 ===== -->
-    <main v-show="view === 'now'" class="now">
+    <main v-show="view === 'now'" class="now" :class="{ contracting }">
+      <header class="now-top">
+        <button class="now-back" aria-label="返回主页" @click="exitStage">⌄ 返回</button>
+        <button class="pack-name" @click="openPanel('styles')">{{ packName }} ⌄</button>
+      </header>
       <div v-if="current" class="stage" :class="{ 'stage-fusion': fusionMode === 'stage' }" :key="stylePack + fusionMode"
         @touchstart.passive="pressStart($event, current)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
         @mousedown="pressStart($event, current)" @mouseup="pressEnd" @mouseleave="pressEnd">
-        <div v-if="stylePack === 'rhythm'" class="rhythm-bar" aria-hidden="true" />
-        <p v-if="stylePack === 'wallpaper'" class="now-clock">{{ clockText }}</p>
+        <template v-if="stylePack === 'rhythm'">
+          <div class="rhythm-bar" aria-hidden="true" />
+          <span class="poster-bars now-bars" :class="{ on: playing }" aria-hidden="true"><i v-for="n in 12" :key="n" :style="{ animationDelay: `${n * 80}ms` }" /></span>
+        </template>
+        <div v-if="stylePack === 'slant'" class="slant-rule" aria-hidden="true" />
         <p v-if="stylePack === 'misthand'" class="mist-vertical now-vertical">{{ current.artist }}</p>
 
         <template v-if="stylePack === 'slant'">
@@ -886,6 +1012,16 @@ onMounted(() => {
               :style="{ '--rot': `${i % 2 ? 3 : -4}deg`, '--ty': `${(i % 3) * 8}px`, animationDelay: `${i * 60}ms` }">{{ t }}</span>
           </div>
           <p class="stage-dim">{{ nextLine?.text ?? '' }}</p>
+        </template>
+        <template v-else-if="stylePack === 'misthand'">
+          <p class="stage-dim mist-dim">{{ prevLine?.text ?? '' }}</p>
+          <div class="mist-lyric" :key="currentLineIndex">
+            <span v-for="(ch, i) in lyricChars" :key="i" class="mist-ch"
+              :class="{ sung: !currentLine || i < activeCharIndex, active: i === activeCharIndex && playing }"
+              :style="{ animationDelay: `${i * 70}ms` }">{{ ch }}</span>
+          </div>
+          <p v-if="currentLine?.translation" class="stage-trans mist-dim">{{ currentLine.translation }}</p>
+          <p class="stage-dim mist-dim">{{ nextLine?.text ?? '' }}</p>
         </template>
         <template v-else-if="stylePack === 'free' && lyricMode === 'framed'">
           <p class="stage-dim">{{ prevLine?.text ?? '' }}</p>
@@ -908,10 +1044,17 @@ onMounted(() => {
         </template>
         <p v-if="!lyrics.length" class="stage-nolyric">{{ current.title }} · {{ current.artist }}</p>
       </div>
-      <div v-else class="stage"><p class="stage-nolyric">先选一首歌</p></div>
+      <div v-else class="stage stage-empty">
+        <p class="stage-nolyric">还没有正在播放的歌</p>
+        <div class="empty-actions">
+          <button class="cta" @click="exitStage">回主页选歌</button>
+          <button class="cta ghost" @click="openSync()">同步歌单</button>
+          <button class="cta ghost" @click="openPanel('search')">搜索歌曲</button>
+        </div>
+      </div>
     </main>
 
-    <!-- 2.9.0 进度细线常驻锚点：胶囊淡出后只剩这一条 -->
+    <!-- 进度细线常驻锚点：胶囊淡出后只剩这一条 -->
     <div v-if="view === 'now' && current" class="progress-anchor" aria-hidden="true"><i :style="{ width: `${progressPct}%` }" /></div>
     <!-- ===== 底部唯一控件：一条玻璃胶囊（主页/播放页形态互变） ===== -->
     <Transition name="capsule">
@@ -919,7 +1062,7 @@ onMounted(() => {
         @touchstart.passive="pressStart($event, capsuleSong)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
         @mousedown="pressStart($event, capsuleSong)" @mouseup="pressEnd" @mouseleave="pressEnd">
         <template v-if="view === 'home'">
-          <button class="capsule-main" @click="current ? (view = 'now') : tapHero()">
+          <button class="capsule-main" @click="current ? enterStage() : tapHero()">
             <span class="capsule-cover" :class="{ spin: playing }" :style="coverStyle(capsuleSong)" />
             <span class="capsule-meta">
               <span class="capsule-label">{{ capsuleLabel }}</span>
@@ -934,7 +1077,7 @@ onMounted(() => {
           <div class="capsule-now-head">
             <span class="capsule-now-title">{{ current.title }}<small> · {{ current.artist }}</small></span>
             <span class="capsule-now-btns">
-              <button class="mode-btn" @click="panel = 'stems'">{{ stemLabel }}</button>
+              <button class="mode-btn" @click="openPanel('stems')">{{ stemLabel }}</button>
               <button class="mode-btn" :title="PLAY_MODE_LABELS[playMode]" @click="cyclePlayMode">
                 {{ PLAY_MODE_ICONS[playMode] }} {{ PLAY_MODE_LABELS[playMode].slice(0, 2) }}
               </button>
@@ -956,16 +1099,16 @@ onMounted(() => {
       </div>
     </Transition>
 
-    <input ref="wallpaperInput" type="file" accept="image/*,video/*" hidden @change="onWallpaperFile" />
-
     <!-- ===== 抽屉 / 面板：所有次级功能收在这里 ===== -->
     <Transition name="sheet">
-      <div v-if="panel" class="sheet-mask" @click.self="panel = ''">
-        <section class="sheet" :class="{ tall: panel === 'playlists' || panel === 'search' }">
-          <div class="sheet-grab" aria-hidden="true" />
-          <div class="sheet-head">
-            <span>{{ { drawer: '我的音乐', styles: '风格包', playlists: '歌单', search: '搜索原唱', import: '导入歌单', settings: '设置', songmenu: '歌曲', stems: '人声 / 伴奏' }[panel] }}</span>
-            <button class="icon-btn" @click="panel = ''">✕</button>
+      <div v-if="panel" class="sheet-mask" @click.self="closePanel">
+        <section class="sheet" :class="{ tall: panel === 'playlists' || panel === 'search' || panel === 'sync' }">
+          <div class="sheet-headbar" @touchstart.passive="sheetDragStart" @touchend.passive="sheetDragEnd">
+            <div class="sheet-grab" aria-hidden="true" />
+            <div class="sheet-head">
+              <span>{{ { drawer: '我的音乐', styles: '风格包', playlists: '歌单', search: '搜索原唱', sync: '同步歌单', settings: '设置', songmenu: '歌曲', stems: '人声 / 伴奏' }[panel] }}</span>
+              <button class="icon-btn sheet-close" aria-label="关闭面板" @click="closePanel">✕</button>
+            </div>
           </div>
 
           <!-- 抽屉 -->
@@ -978,16 +1121,15 @@ onMounted(() => {
             </div>
             <p v-if="activePlaylist" class="sheet-sub">{{ activePlaylist.name }} · {{ activePlaylist.tracks.length }} 首</p>
             <div class="drawer-grid">
-              <button @click="panel = 'search'"><b>⌕</b><span>搜索原唱</span></button>
-              <button @click="panel = 'import'"><b>＋</b><span>导入歌单</span></button>
+              <button @click="openPanel('search')"><b>⌕</b><span>搜索原唱</span></button>
+              <button @click="openSync()"><b>⇅</b><span>同步歌单</span></button>
               <button @click="loadDaily"><b>◐</b><span>{{ dailyLoading ? '拉取中…' : '每日推荐' }}</span></button>
-              <button @click="panel = 'playlists'"><b>☰</b><span>歌单列表</span></button>
-              <button @click="panel = 'styles'"><b>✦</b><span>风格包</span></button>
+              <button @click="openPanel('playlists')"><b>☰</b><span>歌单列表</span></button>
+              <button @click="openPanel('styles')"><b>✦</b><span>风格包</span></button>
               <button @click="cyclePlayMode"><b>{{ PLAY_MODE_ICONS[playMode] }}</b><span>{{ PLAY_MODE_LABELS[playMode] }}</span></button>
               <button v-if="capsuleSong" @click="addSongToPlaylist(capsuleSong)"><b>♡</b><span>当前入歌单</span></button>
-              <button @click="panel = 'stems'"><b>◍</b><span>人声/伴奏 · {{ stemLabel }}</span></button>
-              <button @click="pickWallpaper"><b>▣</b><span>上传壁纸</span></button>
-              <button @click="panel = 'settings'"><b>⚙</b><span>会员 Cookie</span></button>
+              <button @click="openPanel('stems')"><b>◍</b><span>人声/伴奏 · {{ stemLabel }}</span></button>
+              <button @click="openPanel('settings')"><b>⚙</b><span>登录 / Cookie</span></button>
             </div>
             <p class="hint">手势：左右滑切歌 · 上滑进播放页 · 下滑返回 · 长按封面/胶囊出歌曲菜单。</p>
           </template>
@@ -995,7 +1137,7 @@ onMounted(() => {
           <!-- 风格包：整套切换 -->
           <template v-else-if="panel === 'styles'">
             <button v-for="p in STYLE_PACKS" :key="p.id" class="style-card" :class="{ on: p.id === stylePack }"
-              @click="setStylePack(p.id); panel = ''">
+              @click="setStylePack(p.id); closePanel()">
               <span class="style-thumb" :class="`thumb-${p.id}`" :style="coverOk(selected) ? coverStyle(selected!) : {}" />
               <span class="style-meta"><b>{{ p.name }}</b><small>{{ p.hint }}</small></span>
               <span v-if="p.id === stylePack" class="style-check">✓</span>
@@ -1005,15 +1147,7 @@ onMounted(() => {
               <button :class="{ active: fusionMode === 'wall' }" @click="setFusionMode('wall')">组合一 · 封面墙中央卡</button>
               <button :class="{ active: fusionMode === 'stage' }" @click="setFusionMode('stage')">组合二 · 歌词舞台</button>
             </div>
-            <p class="sheet-sub">我的壁纸（图片 / 视频，与界面合二为一）</p>
-            <div class="row">
-              <button class="cta grow-cta" @click="pickWallpaper">上传壁纸并设为背景</button>
-              <button v-if="customWallpaper" class="cta ghost" @click="clearWallpaper">恢复默认</button>
-            </div>
-            <p class="hint">{{ customWallpaper
-              ? `当前壁纸：${customWallpaper.name}（${customWallpaper.kind === 'video' ? '视频' : '图片'}），已保存到本机，重启后自动恢复。`
-              : '上传后自动切到壁纸画布并作为全 App 背景，保存在本机（IndexedDB / dataURL），重启后自动恢复。' }}</p>
-            <button class="cta wide ghost-cta" @click="randomStylePack(); panel = ''">⚄ 随机换一套</button>
+            <button class="cta wide ghost-cta" @click="randomStylePack(); closePanel()">⚄ 随机换一套</button>
             <p class="hint">一套风格同时决定主界面与播放界面，一键整套切换；不满意就随机换一套。</p>
           </template>
 
@@ -1032,7 +1166,7 @@ onMounted(() => {
             <div class="track-list">
               <button v-for="(song, i) in wallTracks" :key="song.id + i" class="track-row"
                 :class="{ on: current?.id === song.id }"
-                @click="playSong(song, wallTracks); panel = ''"
+                @click="playSong(song, wallTracks); closePanel()"
                 @touchstart.passive="pressStart($event, song)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
                 @mousedown="pressStart($event, song)" @mouseup="pressEnd" @mouseleave="pressEnd">
                 <span class="track-idx">{{ pad(i + 1) }}</span>
@@ -1046,11 +1180,11 @@ onMounted(() => {
           <!-- 搜索 -->
           <template v-else-if="panel === 'search'">
             <div class="row">
-              <input v-model="searchKw" class="field grow" placeholder="歌名 / 歌名 歌手，如：晴天 周杰伦"
+              <input v-model="searchKw" class="field grow" placeholder="歌名 / 部分歌名 / 歌手，如：修炼爱、周杰"
                 @keyup.enter="doSearch" />
               <button class="cta" :disabled="searching" @click="doSearch">{{ searching ? '搜…' : '搜索' }}</button>
             </div>
-            <p class="hint">QQ + 网易云聚合，只保留原唱完整版；VIP 曲需本人会员 Cookie。</p>
+            <p class="hint">QQ + 网易云聚合，只保留原唱完整版；VIP 曲需扫码登录本人会员。</p>
             <div class="results">
               <div v-for="song in searchResults" :key="song.id" class="result">
                 <span class="result-cover" :style="coverStyle(song)" />
@@ -1058,25 +1192,65 @@ onMounted(() => {
                   <span class="result-title">{{ song.title }}</span>
                   <span class="result-sub">{{ song.artist }} · {{ song.src === 'qq' ? 'QQ' : '网易云' }}{{ song.isPaid ? ' · VIP' : '' }}</span>
                 </span>
-                <button class="mini-cta" @click="playSong(song, searchResults); panel = ''">播放</button>
-                <button class="mini-cta ghost" @click="addToLibrary(song)">收藏</button>
-                <button class="mini-cta ghost" @click="addSongToPlaylist(song)">＋歌单</button>
+                <span class="result-actions">
+                  <button class="mini-cta" @click="playSong(song, searchResults); closePanel()">播放</button>
+                  <button class="mini-cta ghost" @click="addToLibrary(song)">收藏</button>
+                  <button class="mini-cta ghost" @click="addSongToPlaylist(song)">＋歌单</button>
+                </span>
               </div>
             </div>
           </template>
 
-          <!-- 导入 -->
-          <template v-else-if="panel === 'import'">
+          <!-- 扫码/登录同步歌单：列表勾选导入 -->
+          <template v-else-if="panel === 'sync'">
             <div class="seg">
-              <button :class="{ active: importHint === 'qq' }" @click="importHint = 'qq'">QQ音乐</button>
-              <button :class="{ active: importHint === 'netease' }" @click="importHint = 'netease'">网易云</button>
+              <button :class="{ active: syncPlatform === 'qq' }" @click="switchSyncPlatform('qq')">QQ音乐</button>
+              <button :class="{ active: syncPlatform === 'netease' }" @click="switchSyncPlatform('netease')">网易云</button>
             </div>
-            <textarea v-model="importText" class="field area" rows="3"
-              placeholder="粘贴歌单链接或分享文案，如 https://y.qq.com/n/ryqq/playlist/8111112269" />
-            <button class="cta wide" :disabled="importing" @click="doImport">
-              {{ importing ? '导入中…' : '导入歌单' }}
-            </button>
-            <p class="hint">支持 QQ / 网易云歌单链接与纯数字 ID（选好平台）。私有歌单需先粘贴对应平台 Cookie。</p>
+            <template v-if="!syncLoggedIn">
+              <div class="qr-box">
+                <img v-if="qrImage" class="qr-img" :src="qrImage" alt="登录二维码" />
+                <p v-else class="qr-placeholder">{{ qrBusy ? '获取中…' : '二维码未就绪' }}</p>
+                <p class="qr-msg">{{ qrMsg }}</p>
+                <button class="cta ghost" :disabled="qrBusy" @click="startQr">刷新二维码</button>
+              </div>
+              <p class="hint">用{{ syncPlatform === 'qq' ? '手机 QQ' : '网易云 App' }}扫码登录本人账号：
+                可用另一台设备扫，或截图后在 App「扫一扫」里识别相册图片。
+                登录后自动同步你的歌单列表，勾选要导入的即可。也可以在设置里粘贴本人 Cookie 登录。</p>
+              <button class="cta wide ghost-cta" @click="openPanel('settings')">改用粘贴 Cookie 登录</button>
+            </template>
+            <template v-else>
+              <div class="row sync-head">
+                <span class="sheet-sub sync-sub">{{ remoteLoading ? '正在同步歌单列表…'
+                  : `共 ${remoteList.length} 个歌单，已选 ${remoteSelected.size} 个` }}</span>
+                <button class="mini-cta ghost" :disabled="remoteLoading" @click="loadRemoteList">重新同步</button>
+              </div>
+              <div class="results">
+                <button v-for="r in remoteList" :key="remoteKey(r)" class="result remote-row"
+                  :class="{ on: remoteSelected.has(remoteKey(r)) }" @click="toggleRemote(r)">
+                  <span class="result-cover" :style="r.coverUrl ? { backgroundImage: `url(&quot;${r.coverUrl}&quot;)` } : {}" />
+                  <span class="result-meta">
+                    <span class="result-title">{{ r.name }}</span>
+                    <span class="result-sub">{{ r.trackCount ? `${r.trackCount} 首` : '曲数未知' }}{{ alreadyImported(r) ? ' · 已导入（勾选可更新）' : '' }}</span>
+                  </span>
+                  <span class="remote-check">{{ remoteSelected.has(remoteKey(r)) ? '✓' : '' }}</span>
+                </button>
+                <p v-if="!remoteLoading && !remoteList.length" class="hint">
+                  还没有歌单列表，点「重新同步」；若登录态已过期，重新扫码登录。</p>
+              </div>
+              <div class="row sync-actions">
+                <button class="cta ghost" :disabled="!remoteList.length"
+                  @click="remoteSelected = new Set(remoteList.map(remoteKey))">全选</button>
+                <button class="cta ghost" :disabled="!remoteSelected.size"
+                  @click="remoteSelected = new Set()">清空</button>
+                <button class="cta sync-import" :disabled="!remoteSelected.size || importingSelected"
+                  @click="importSelected">
+                  {{ importingSelected ? '导入中…' : `导入所选 ${remoteSelected.size} 个` }}
+                </button>
+              </div>
+              <p v-if="importProgress" class="hint">{{ importProgress }}</p>
+              <button class="cta wide ghost-cta" @click="cookies[syncPlatform] = ''; startQr()">退出登录，重新扫码</button>
+            </template>
           </template>
 
           <!-- 设置 Cookie -->
@@ -1088,10 +1262,10 @@ onMounted(() => {
             <textarea v-model="cookies.netease" class="field area" rows="3"
               placeholder="MUSIC_U=…; __csrf=…" />
             <p class="hint">
-              手机上扫自己的登录码不方便，移动版用粘贴 Cookie：电脑浏览器登录
-              y.qq.com / music.163.com 后从开发者工具复制。Cookie 只存在本机，不上传。
+              扫码是首选登录方式；Cookie 为备选：电脑浏览器登录 y.qq.com / music.163.com
+              后从开发者工具复制本人 Cookie 粘贴。只存在本机，不上传。
             </p>
-            <button class="cta wide" @click="panel = ''; showToast('已保存')">保存</button>
+            <button class="cta wide" @click="openSync(cookies.qq ? 'qq' : 'netease')">保存并同步歌单</button>
           </template>
 
           <!-- 人声 / 伴奏分离 -->
@@ -1121,17 +1295,17 @@ onMounted(() => {
               </span>
             </div>
             <div class="menu-list">
-              <button @click="current?.id === menuSong.id ? togglePlay() : playSong(menuSong, wallTracks); panel = ''">
+              <button @click="current?.id === menuSong.id ? togglePlay() : playSong(menuSong, wallTracks); closePanel()">
                 {{ current?.id === menuSong.id && playing ? '暂停' : '播放这首' }}</button>
-              <button @click="view = 'now'; panel = ''">进入播放页</button>
+              <button @click="closePanel(); enterStage()">进入播放页</button>
               <button @click="addSongToPlaylist(menuSong)">加入歌单…</button>
               <button @click="addToLibrary(menuSong)">加入我的收藏</button>
               <button v-if="menuSongInActive && activePlaylist"
-                @click="removeSongFromPlaylist(activePlaylist.id, menuSong.id); panel = ''">从当前歌单移除</button>
+                @click="removeSongFromPlaylist(activePlaylist.id, menuSong.id); closePanel()">从当前歌单移除</button>
               <button @click="cyclePlayMode">播放方式 · {{ PLAY_MODE_LABELS[playMode] }}</button>
-              <button @click="panel = 'stems'">人声 / 伴奏 · {{ stemLabel }}</button>
-              <button @click="panel = 'styles'">换风格包 · {{ packName }}</button>
-              <button @click="panel = 'settings'">会员 Cookie 设置</button>
+              <button @click="openPanel('stems')">人声 / 伴奏 · {{ stemLabel }}</button>
+              <button @click="openPanel('styles')">换风格包 · {{ packName }}</button>
+              <button @click="openPanel('settings')">会员 Cookie 设置</button>
             </div>
           </template>
         </section>
@@ -1295,22 +1469,6 @@ onMounted(() => {
 .star-artist { letter-spacing: .4em; text-indent: .4em; }
 .pack-rhythm .peek { width: 52px; height: 52px; top: 42%; border: 1px solid rgba(190,205,255,.4); }
 
-/* ---- 壁纸画布 wallpaper（全屏封面=壁纸） ---- */
-.pack-wallpaper { --accent: #ffffff; }
-.bg-video { width:100%; height:100%; object-fit:cover; }
-.pack-wallpaper .bg { inset: 0; filter: brightness(.96) saturate(1.05); opacity: 1;
-  background-size: 124% auto; background-position: 50% 0; background-repeat: no-repeat; }
-.pack-wallpaper .toprow { text-shadow: 0 2px 16px rgba(0,0,0,.8); }
-.pack-wallpaper .bg-veil { background: linear-gradient(180deg, rgba(0,0,0,.42), transparent 24%, rgba(5,6,10,.6) 44%, rgba(5,6,10,.98) 60%, #05060a); }
-.pack-wallpaper .hero { justify-content: flex-start; padding-top: 4vh; }
-.wp-clock { text-align: center; text-shadow: 0 4px 34px rgba(0,0,0,.75); display: flex; flex-direction: column; }
-.wp-clock span { letter-spacing: .55em; text-indent: .55em; font-size: 11px; color: rgba(255,255,255,.85); }
-.wp-clock b { font-size: 84px; font-weight: 200; line-height: 1.08; }
-.wp-center { margin-top: auto; margin-bottom: 15vh; text-align: center; cursor: pointer; padding: 10px 16px; }
-.wp-lyric { font-family: var(--serif); font-size: clamp(27px, 7.6vw, 36px); line-height: 1.45; margin: 0;
-  text-shadow: 0 4px 36px rgba(0,0,0,.9); }
-.wp-sub { margin: 14px 0 0; font-size: 13px; letter-spacing: .26em; color: rgba(255,255,255,.78);
-  text-shadow: 0 2px 18px rgba(0,0,0,.9); }
 
 /* ---- 播放页：一句歌词 ---- */
 .now { padding-bottom: calc(env(safe-area-inset-bottom) + 168px); }
@@ -1339,13 +1497,6 @@ onMounted(() => {
 .pack-rhythm .stage-current { font-weight: 300; letter-spacing: .14em;
   text-shadow: 0 0 26px rgba(150,175,255,.85), 0 0 60px rgba(120,150,255,.45); }
 .now-diamond { top: 46%; }
-.pack-wallpaper .stage { text-align: center; align-items: center; }
-.pack-wallpaper .stage-current { font-family: var(--serif); font-weight: 500;
-  text-shadow: 0 4px 38px rgba(0,0,0,.92); }
-.pack-wallpaper .stage-dim { color: rgba(255,255,255,.72); text-shadow: 0 2px 20px rgba(0,0,0,.9); }
-.now-clock { position: absolute; top: calc(env(safe-area-inset-top) + 72px); left: 0; right: 0;
-  text-align: center; margin: 0; font-size: 44px; font-weight: 200;
-  text-shadow: 0 4px 32px rgba(0,0,0,.85); }
 .frame-current { display: flex; flex-wrap: wrap; gap: 6px; }
 .frame-ch { font-size: clamp(34px, 10vw, 50px); font-weight: 800; line-height: 1.16; padding: 2px 5px;
   border: 1px dashed rgba(240,166,216,.55);
@@ -1441,7 +1592,6 @@ onMounted(() => {
 .thumb-slant { clip-path: polygon(0 0, 100% 0, 84% 100%, 0 100%); border-radius: 0; }
 .thumb-misthand { filter: grayscale(1); border: 4px solid #fbfbfa; border-radius: 2px; transform: rotate(-2deg); }
 .thumb-rhythm { border: 1px solid #aebfff; box-shadow: 0 0 18px rgba(120,150,255,.55); border-radius: 2px; }
-.thumb-wallpaper { border-radius: 16px; }
 .thumb-free { border: 1.5px solid rgba(240,166,216,.9); border-radius: 4px; }
 .style-meta { flex: 1; display: flex; flex-direction: column; gap: 3px; }
 .style-meta b { font-size: 16px; }
@@ -1534,7 +1684,6 @@ onMounted(() => {
 .toast-enter-active, .toast-leave-active { transition: all .4s var(--ease); }
 .toast-enter-from, .toast-leave-to { opacity: 0; transform: translateX(-50%) translateY(-12px); }
 
-/* ================= 2.4：封面填满 / 空格美化 / 壁纸稳定 / 逐字弹簧 / 双组合 ================= */
 /* 封面一律 object-fit 填满，提亮，不露黑底 */
 .cover-fill { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .hero-cover, .central-card, .wall-cell, .stage-disc { overflow: hidden; }
@@ -1554,8 +1703,6 @@ onMounted(() => {
 .central-slant .cover-fill { filter: brightness(1.08) saturate(1.1); }
 .central-free { border: 1.5px solid rgba(240,166,216,.85);
   box-shadow: 0 34px 90px rgba(0,0,0,.7), 0 0 44px rgba(232,121,198,.28); }
-.central-wallpaper { border: 1px solid rgba(255,255,255,.35);
-  box-shadow: 0 34px 90px rgba(0,0,0,.65); }
 .central-slant { clip-path: polygon(0 0, 100% 0, 88% 100%, 0 100%); border-radius: 2px !important; }
 .central-misthand { transform: rotate(-2deg); border-radius: 3px !important; }
 .central-rhythm { overflow: visible; border-radius: 3px !important;
@@ -1579,14 +1726,6 @@ onMounted(() => {
   background: #e6eeff; box-shadow: 0 0 7px 1px rgba(190,205,255,.85); opacity: .8; }
 .pack-misthand .cell-star { background: #fff; box-shadow: 0 0 7px 1px rgba(255,255,255,.9); }
 
-/* 壁纸画布去抖：视频钉死全屏、无过渡/缩放动画、独立合成层 */
-.bg-video { inset: 0; width: 100%; height: 100%; object-fit: cover;
-  transform: translateZ(0); backface-visibility: hidden; will-change: transform;
-  transition: none; animation: none; pointer-events: none; }
-.bg-custom-image { inset: 0; filter: brightness(.94) saturate(1.05); opacity: 1;
-  background-size: cover; background-position: center; transition: opacity .6s var(--ease); }
-.pack-wallpaper .bg { transition: opacity .6s var(--ease); }
-.pack-wallpaper .hero, .pack-wallpaper .fusion-wall, .pack-wallpaper .fusion-stage { animation: none; }
 /* 通用入场去抖：只淡入+微位移，不再缩放/模糊整屏 */
 @keyframes heroIn { from { opacity: 0; transform: translateY(8px); } }
 @keyframes lineIn { from { opacity: 0; transform: translateY(10px); } }
@@ -1668,7 +1807,7 @@ onMounted(() => {
 
 /* 歌词逐字弹簧跳动 */
 .lyric-spring { display: flex; flex-wrap: wrap; }
-.pack-rhythm .lyric-spring, .pack-wallpaper .lyric-spring,
+.pack-rhythm .lyric-spring,
 .fusion-stage .lyric-spring { justify-content: center; }
 .lyr-ch { display: inline-block; opacity: .42;
   animation: lyrSpring .66s cubic-bezier(.34,1.8,.4,1) both;
@@ -1701,8 +1840,6 @@ onMounted(() => {
   background-image: linear-gradient(150deg, #54679b, #27355c 58%, #16224a); }
 .thumb-misthand { background-image: linear-gradient(150deg, #f2f3f1, #c9d1cd); }
 .thumb-rhythm { background-image: radial-gradient(110% 110% at 30% 20%, #3d5396, #101c42); }
-.thumb-wallpaper { background-image: linear-gradient(160deg, #7d8fb8, #2c3a5e 60%, #101a36); }
-.grow-cta { flex: 1; }
 
 @media (prefers-reduced-motion: reduce) {
   .lyr-ch, .lyr-ch.active, .split-token, .frame-ch, .stage-ring.on, .stage-disc.spin {
@@ -1710,7 +1847,6 @@ onMounted(() => {
   .lyr-ch { opacity: .85; }
 }
 
-/* ===== 2.5 手机端同五套搭配：律动海报替代星尘 / 雾字强跳 / 壁纸静融合 ===== */
 .pack-rhythm { --accent: #ffb37a; }
 .pack-rhythm .bg { opacity: .42; filter: blur(56px) saturate(1.35) brightness(.8); }
 .pack-rhythm .bg-veil { background: linear-gradient(180deg, rgba(24,14,8,.62), rgba(10,6,4,.96) 72%); }
@@ -1732,16 +1868,9 @@ onMounted(() => {
 @keyframes lyrSpringSoft { 0% { transform: translateY(5px) scale(.96); } 55% { transform: translateY(-6px) scale(1.07); } 100% { transform: translateY(0) scale(1.03); } }
 .pack-misthand .lyr-ch.active, .pack-rhythm .lyr-ch.active {
   animation: lyrSpring .66s cubic-bezier(.34,1.8,.4,1) both, lyrPulse .46s ease-in-out infinite alternate; }
-/* 壁纸静融合：背景钉死、歌词不跳、无整屏动画 */
-.pack-wallpaper .bg, .pack-wallpaper .bg-video, .pack-wallpaper .bg-custom-image {
-  transition: none !important; animation: none !important; transform: none; }
-.pack-wallpaper .lyr-ch, .pack-wallpaper .lyr-ch.active { animation: none !important; transform: none !important; }
-.pack-wallpaper .stage-ring { display: none; }
 @media (prefers-reduced-motion: reduce) { .pack-rhythm .lyr-ch.active { animation: none !important; } }
 
-/* ===== 2.6.0 手机：雾面不黑屏/封面必显 + 壁纸基本静止 + 忧郁雾感 =====
-   雾面此前 bg 全灰+过亮、veil 近不透明，封面雾几乎看不见；改为低饱和
-   雾面透出封面色，中央卡定尺寸裁切，无封面走首字渐变占位（已有 fallback）。 */
+/* 雾面：低饱和透出封面色，中央卡定尺寸裁切，无封面走首字渐变占位 */
 .pack-misthand .bg{filter:grayscale(.55) blur(54px) brightness(1.16) saturate(.8);opacity:.72;
   background-color:#c9cbc8}
 .pack-misthand .bg-veil{background:linear-gradient(180deg,rgba(238,238,236,.5),rgba(228,229,226,.78) 58%,rgba(222,223,220,.94))}
@@ -1751,13 +1880,6 @@ onMounted(() => {
 .pack-misthand .cell-fallback{background:linear-gradient(155deg,#9aa0a4,#5c646b 55%,#33383e);color:rgba(255,255,255,.9)}
 .central-card{max-height:44vh}
 .hero-title{max-width:88vw;overflow:hidden;text-overflow:ellipsis}
-/* 壁纸套基本静止：停 hero/歌词/旋转封面/边缘光/岛波形位移，只留淡入 */
-.pack-wallpaper *,.pack-wallpaper *::before,.pack-wallpaper *::after{animation:none!important}
-.pack-wallpaper .edge-glow{display:none!important}
-.pack-wallpaper .capsule-cover.spin{animation:none!important}
-.pack-wallpaper .bg,.pack-wallpaper .bg-video{animation:wp-fade-260 1400ms ease both!important}
-@keyframes wp-fade-260{from{opacity:0}to{opacity:1}}
-.pack-wallpaper .central-card{transform:none!important}
 @media (prefers-reduced-motion:reduce){.app *{animation:none!important}}
 
 /* 2.6.0 手机三态：墙格邻居变暗让位，中央小播放器控制排 */
@@ -1772,11 +1894,9 @@ onMounted(() => {
 .pack-misthand .mid-btn{background:rgba(255,255,255,.55);color:#191a1e;border-color:rgba(25,26,30,.2)}
 .pack-misthand .mid-btn.is-play{background:#191a1e;color:#fff}
 .pack-misthand .mid-enter{background:rgba(255,255,255,.5);color:#191a1e;border-color:rgba(25,26,30,.25)}
-.pack-wallpaper .mid-controls{animation:none!important}
 
 /* ===== 2.7.0 手机三态打磨：中央卡即小播放器，展开/收回几何连续 =====
    墙格邻居变暗模糊有过渡（非跳变）；中央卡展开时放大溶解、控制排错峰浮起；
-   当前歌词句与进度同步显示在控制排上方；壁纸套只淡入不位移。 */
 .wall-grid{transition:opacity .55s ease,filter .55s ease}
 .wall-cell{transition:opacity .45s ease,filter .45s ease,transform .45s cubic-bezier(.22,1.12,.36,1)}
 .central-card{transition:transform .56s cubic-bezier(.22,1.12,.36,1),opacity .45s ease,border-radius .56s ease}
@@ -1791,10 +1911,7 @@ onMounted(() => {
 .mid-progress{width:min(300px,72vw);height:2px;margin-top:12px;border-radius:99px;
   background:rgba(255,255,255,.2);overflow:hidden}
 .mid-progress i{display:block;height:100%;background:rgba(255,255,255,.9)}
-.pack-wallpaper .central-card,.pack-wallpaper .wall-grid,.pack-wallpaper .wall-cell{transition:opacity .9s ease!important;transform:none!important}
-.pack-wallpaper .mid-controls>*,.pack-wallpaper .mid-lyric{animation:none!important}
 @media (prefers-reduced-motion:reduce){.central-card,.wall-grid,.wall-cell{transition:none}.mid-controls>*,.mid-lyric{animation:none}}
-/* ===== 2.9.0 手机留白舞台 + 壁纸轻染（与桌面同步） ===== */
 .capsule{transition:opacity .62s var(--ease),transform .62s var(--ease),filter .62s var(--ease)}
 .capsule.is-idle{opacity:0!important;pointer-events:none!important;transform:translateY(14px);filter:blur(4px)}
 .progress-anchor{position:fixed;left:7vw;right:7vw;bottom:calc(18px + env(safe-area-inset-bottom));height:2px;z-index:6;
@@ -1805,11 +1922,173 @@ onMounted(() => {
 .chrome-idle .stage-dim{opacity:.18!important;filter:blur(2.5px);transform:scale(.985)}
 @keyframes focus-breathe-290{0%,100%{text-shadow:0 8px 44px rgba(0,0,0,.5)}50%{text-shadow:0 8px 64px rgba(255,255,255,.32)}}
 .chrome-idle .stage-current{animation:focus-breathe-290 5.2s ease-in-out infinite}
-.pack-wallpaper.chrome-idle .stage-current{animation:none!important}
-.pack-wallpaper .capsule{background:linear-gradient(120deg,rgba(140,150,175,.26),rgba(8,11,16,.44));
-  border-color:rgba(200,212,232,.4)}
-.pack-wallpaper .stage-current{text-shadow:0 6px 40px rgba(0,0,0,.8),0 0 30px rgba(160,175,205,.34)}
 @media (prefers-reduced-motion:reduce){.chrome-idle .stage-current{animation:none!important}}
+
+
+/* ===== 3.0.0 Folia 三态留白 + 搜索列表防重叠（与桌面同方向） =====
+   墙：邻格退雾、选中格原地亮起；中间态：中央卡即小播放器，控制排/歌词句/
+   进度错峰浮起；舞台：封面溶解为氛围、只留一句歌词，控件静止淡出。
+   展开/收回同一几何逆向，时长 520/380ms，缓动 cubic-bezier(.22,1,.36,1)。 */
+.state-wall .wall-grid{opacity:.46}
+.state-mid .wall-grid{opacity:.3;filter:saturate(.72) brightness(.68) blur(1.5px)}
+.wall-cell.on{transform:scale(1.045);z-index:1}
+.central-card{animation:central-in-300 .52s cubic-bezier(.22,1,.36,1) both}
+@keyframes central-in-300{from{opacity:.35;transform:scale(.965);filter:blur(6px)}to{opacity:1;transform:none;filter:none}}
+.central-title{animation:central-in-300 .52s cubic-bezier(.22,1,.36,1) both}
+.state-mid .central-card{box-shadow:0 40px 100px rgba(0,0,0,.78),0 0 0 1px rgba(255,255,255,.14)}
+/* 展开：封面放大溶解进氛围，墙与文字先退场，舞台歌词后浮起 */
+.fusion-wall.expanding .central-card{transform:scale(1.32);opacity:0;filter:blur(10px);border-radius:6px;
+  transition:transform .52s cubic-bezier(.22,1,.36,1),opacity .44s ease,filter .52s ease,border-radius .52s ease}
+.fusion-wall.expanding .wall-grid{opacity:0;filter:blur(12px) brightness(.55) saturate(.6)}
+.fusion-wall.expanding .central-title,.fusion-wall.expanding .hero-artist,
+.fusion-wall.expanding .hero-index,.fusion-wall.expanding .mid-controls,
+.fusion-wall.expanding .mid-lyric,.fusion-wall.expanding .mid-progress,
+.fusion-wall.expanding .free-lyric,.fusion-wall.expanding .mist-hand{
+  opacity:0;transform:translateY(8px);transition:opacity .3s ease,transform .3s ease}
+.view-now .bg{opacity:.34;filter:blur(72px) saturate(1.12)}
+.pack-misthand.view-now .bg{opacity:.6}
+.now .stage{animation:stage-in-300 .62s cubic-bezier(.22,1,.36,1) both;padding-left:10vw;padding-right:10vw;gap:30px}
+@keyframes stage-in-300{from{opacity:0;transform:scale(.97) translateY(14px);filter:blur(8px)}to{opacity:1;transform:none;filter:none}}
+.now.contracting .stage{opacity:0;transform:scale(.975) translateY(16px);filter:blur(8px);
+  transition:opacity .36s ease,transform .38s cubic-bezier(.22,1,.36,1),filter .38s ease}
+.now.contracting .capsule,.contracting .progress-anchor{opacity:0!important;transition:opacity .3s ease}
+/* 留白：舞台只留一件事——上下大留白、邻句更淡、当前句呼吸 */
+.stage-dim{opacity:.5}
+.chrome-idle .stage-dim{opacity:.14!important}
+.hint-line{transition:opacity .5s ease}
+.state-mid .hint-line{opacity:.45}
+/* 搜索列表：网格定列（封面|信息|操作），操作区独立成列不挤信息；
+   窄屏操作区落到第二行右对齐，按钮永不与标题/彼此重叠 */
+.result{display:grid;grid-template-columns:46px minmax(0,1fr) auto;align-items:center;column-gap:11px;row-gap:8px}
+.result-meta{overflow:hidden}
+.result-title,.result-sub{display:block}
+.result-actions{display:flex;gap:6px;align-items:center;flex:none}
+.result-actions .mini-cta{white-space:nowrap;min-height:36px;padding:8px 11px;line-height:1}
+@media (max-width:400px){
+  .result{grid-template-columns:46px minmax(0,1fr)}
+  .result-actions{grid-column:2;justify-content:flex-end}
+}
+@media (prefers-reduced-motion:reduce){
+  .central-card,.central-title,.now .stage{animation:none!important}
+  .fusion-wall.expanding .central-card,.now.contracting .stage{transition:none!important}
+}
+
+/* 同步歌单面板：二维码 + 勾选列表 */
+.qr-box{display:flex;flex-direction:column;align-items:center;gap:14px;padding:10px 0 4px}
+.qr-img{width:220px;height:220px;border-radius:18px;background:#fff;padding:10px;box-sizing:border-box}
+.qr-placeholder{width:220px;height:220px;display:grid;place-items:center;border-radius:18px;
+  background:rgba(255,255,255,.06);border:1px dashed rgba(255,255,255,.25);color:rgba(238,241,246,.6);margin:0}
+.qr-msg{margin:0;color:rgba(238,241,246,.75);font-size:14px;letter-spacing:.06em;text-align:center}
+.sync-head{align-items:center;justify-content:space-between}
+.sync-sub{margin:0}
+.remote-row{width:100%;text-align:left;cursor:pointer}
+.remote-check{width:26px;height:26px;flex:none;border-radius:50%;display:grid;place-items:center;
+  border:1.5px solid rgba(255,255,255,.35);color:#111;font-size:15px;font-weight:800}
+.remote-row.on .remote-check{background:#fff;border-color:#fff}
+.sync-actions{margin-top:16px}
+.sync-actions .cta{padding:13px 16px}
+.sync-import{flex:1}
+/* ===== 真机修复轮：空状态 / 关闭 / 四套真差异（布局·歌词形态·动效，不只换色） ===== */
+/* 关闭与返回：永不淡出、热区 ≥44px、长列表滚动时标题栏粘性常驻 */
+.now-top{position:relative;z-index:30;display:flex;justify-content:space-between;align-items:center;
+  padding:calc(env(safe-area-inset-top) + 54px) 20px 0}
+.now-back{min-height:44px;padding:10px 18px 10px 14px;border-radius:999px;font-size:14px;letter-spacing:.14em;
+  color:var(--ink);background:rgba(128,136,150,.18);border:1px solid rgba(128,136,150,.4);
+  backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px)}
+.now-back:active{transform:scale(.96)}
+.chrome-idle .now-top{opacity:.92}
+.sheet-headbar{position:sticky;top:-10px;z-index:5;margin:-10px -20px 4px;padding:10px 20px 0;
+  background:rgba(17,21,30,.96);border-radius:28px 28px 0 0}
+.sheet-close{width:44px;height:44px;font-size:17px;flex:none}
+.stage-empty{align-items:center;text-align:center;gap:22px}
+.stage-empty .empty-actions{flex-wrap:wrap;justify-content:center}
+
+/* 空状态：每套有自己的形态与引导，雾字浅底上按钮必须可读 */
+.empty{position:relative;z-index:2}
+.empty-actions{flex-wrap:wrap;justify-content:center}
+.empty-tip{margin:22px 0 0;font-size:11px;letter-spacing:.24em;color:var(--sub)}
+.empty-orn{display:flex;gap:7px;margin-bottom:26px}
+.empty-orn i{width:34px;height:34px;border-radius:8px;background:rgba(128,136,150,.22);
+  border:1px solid rgba(128,136,150,.35);animation:emptyFloat 3.2s ease-in-out infinite}
+.empty-orn i:nth-child(2){animation-delay:.25s}.empty-orn i:nth-child(3){animation-delay:.5s}
+.empty-orn i:nth-child(4){animation-delay:.75s}.empty-orn i:nth-child(5){animation-delay:1s}
+@keyframes emptyFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-7px)}}
+.empty-slant{align-items:flex-start;text-align:left;padding-left:30px}
+.empty-slant h1{font-style:italic;font-weight:900;transform:skewX(-6deg)}
+.empty-slant .empty-orn i{border-radius:2px;clip-path:polygon(0 0,100% 0,84% 100%,0 100%)}
+.empty-misthand h1{font-weight:500}
+.empty-misthand .empty-orn i{background:#fbfbfa;border:5px solid #fff;border-radius:2px;
+  transform:rotate(-3deg);box-shadow:0 14px 30px rgba(30,30,34,.22);animation-name:emptyFloat}
+.empty-misthand .cta.ghost{background:rgba(255,255,255,.65);color:#191a1e;border:1px solid rgba(25,26,30,.3)}
+.empty-rhythm{align-items:flex-start;text-align:left;padding-left:30px}
+.empty-rhythm h1{font-weight:900;letter-spacing:.02em}
+.empty-rhythm .empty-orn{align-items:flex-end;height:44px}
+.empty-rhythm .empty-orn i{width:7px;border-radius:3px;background:#ffb37a;border:none}
+.empty-rhythm .empty-orn i:nth-child(1){height:16px}.empty-rhythm .empty-orn i:nth-child(2){height:34px}
+.empty-rhythm .empty-orn i:nth-child(3){height:22px}.empty-rhythm .empty-orn i:nth-child(4){height:42px}
+.empty-rhythm .empty-orn i:nth-child(5){height:18px}
+.empty-free .empty-orn i{border:1.5px dashed rgba(240,166,216,.75);background:transparent;border-radius:4px}
+
+/* ---- p1 斜切舞台：左置斜面布局（墙斜切、卡靠左、标题压卡斜体巨字） ---- */
+.pack-slant .wall-grid{transform:skewY(-4deg) scale(1.06);opacity:.34}
+.pack-slant .fusion-wall{justify-content:flex-start;padding-left:26px}
+.pack-slant .central-wrap{align-items:flex-start;text-align:left}
+.pack-slant .central-card{width:min(72vw,300px)}
+.pack-slant .central-title{font-size:clamp(42px,12vw,58px);text-align:left;margin-top:-24px;
+  position:relative;z-index:3;line-height:1.02}
+.pack-slant .hero-artist{text-align:left;letter-spacing:.34em}
+.pack-slant .mid-controls,.pack-slant .mid-progress{align-self:flex-start}
+.slant-rule{position:absolute;left:-10vw;right:-10vw;top:30%;height:1px;transform:rotate(-7deg);
+  background:linear-gradient(90deg,transparent,rgba(255,255,255,.55),transparent);pointer-events:none}
+
+/* ---- p2 雾字跳动：墙退成雾、拍立得相框居中、竖排歌手、衬线手写 ---- */
+.pack-misthand .wall-grid{opacity:.15;filter:grayscale(.7) blur(2.5px) brightness(1.15);transform:scale(.97)}
+.pack-misthand .central-card{width:min(58vw,240px);border:9px solid #fbfbfa;border-bottom-width:30px;
+  box-shadow:0 44px 90px rgba(30,30,34,.34)}
+.pack-misthand .central-title{font-size:clamp(30px,8.4vw,40px);margin-top:26px}
+.home-vertical{top:6%;right:-6vw}
+.mist-lyric{writing-mode:vertical-rl;text-orientation:upright;max-height:52vh;margin:0 auto;
+  font-family:var(--serif);font-style:italic;font-size:clamp(30px,8.6vw,42px);line-height:1.5;letter-spacing:.12em}
+.mist-ch{display:inline-block;opacity:.4;animation:mistIn .9s var(--ease) both;transition:opacity .35s var(--ease)}
+.mist-ch.sung{opacity:1}
+.mist-ch.active{opacity:1;animation:mistIn .9s var(--ease) both,lyrPulse .5s ease-in-out infinite alternate}
+@keyframes mistIn{from{opacity:0;filter:blur(7px);transform:translateY(-10px)}}
+.pack-misthand .stage{align-items:center;text-align:center}
+.mist-dim{text-align:center}
+
+/* ---- p3 律动海报：大海报卡+底部胶片墙+律动柱，海报式左下标题 ---- */
+.pack-rhythm .wall-grid{inset:auto 0 0 0;height:17%;grid-template-columns:repeat(8,1fr);
+  opacity:.5;-webkit-mask-image:linear-gradient(180deg,transparent,#000 55%);
+  mask-image:linear-gradient(180deg,transparent,#000 55%)}
+.pack-rhythm .fusion-wall{align-items:flex-start;padding-top:2vh}
+.pack-rhythm .central-wrap{align-items:flex-start;width:100%}
+.pack-rhythm .central-card{width:min(80vw,330px);max-height:40vh;align-self:center}
+.pack-rhythm .central-title{font-size:clamp(40px,11.5vw,56px);line-height:1.04;margin-top:20px}
+.poster-bars{display:flex;align-items:flex-end;gap:4px;height:30px;margin-bottom:14px}
+.poster-bars i{width:5px;height:8px;border-radius:3px;background:#ffb37a;opacity:.85}
+.poster-bars.on i{animation:posterBar .72s ease-in-out infinite alternate}
+@keyframes posterBar{from{height:6px}to{height:28px}}
+.pack-rhythm .poster-bars{align-self:flex-start}
+.now-bars{position:absolute;left:8vw;bottom:20vh;margin:0}
+.pack-rhythm .lyr-ch{animation:stampIn .5s cubic-bezier(.2,1.4,.3,1) both}
+@keyframes stampIn{from{opacity:0;transform:scale(1.45) translateY(8px)}}
+
+/* ---- p4 雾中展柜：取景框四角+倒影+辉光字，墙呈环形让位 ---- */
+.pack-free .wall-grid{-webkit-mask-image:radial-gradient(72% 62% at 50% 46%,transparent 42%,#000 78%);
+  mask-image:radial-gradient(72% 62% at 50% 46%,transparent 42%,#000 78%);opacity:.55}
+.pack-free .central-card{-webkit-box-reflect:below 10px linear-gradient(transparent 72%,rgba(255,255,255,.16))}
+.frame-corners{position:absolute;inset:8% -4%;pointer-events:none;z-index:3}
+.frame-corners i{position:absolute;width:22px;height:22px;border:2px solid rgba(240,166,216,.9)}
+.frame-corners i:nth-child(1){left:0;top:0;border-right:none;border-bottom:none}
+.frame-corners i:nth-child(2){right:0;top:0;border-left:none;border-bottom:none}
+.frame-corners i:nth-child(3){left:0;bottom:0;border-right:none;border-top:none}
+.frame-corners i:nth-child(4){right:0;bottom:0;border-left:none;border-top:none}
+.pack-free .frame-ch{animation:frameGlow 2.8s ease-in-out infinite}
+@keyframes frameGlow{0%,100%{text-shadow:2px 0 rgba(255,70,90,.5),-2px 0 rgba(70,160,255,.5),0 0 18px rgba(255,255,255,.25)}
+  50%{text-shadow:2px 0 rgba(255,70,90,.75),-2px 0 rgba(70,160,255,.75),0 0 34px rgba(240,166,216,.8)}}
+@media (prefers-reduced-motion:reduce){
+  .empty-orn i,.poster-bars.on i,.mist-ch,.pack-free .frame-ch,.pack-rhythm .lyr-ch{animation:none!important}
+}
 
 </style>
 

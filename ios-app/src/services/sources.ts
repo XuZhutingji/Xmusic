@@ -4,7 +4,7 @@ import type { Playlist, Song } from './types'
 /**
  * QQ 音乐 + 网易云官方接口（桌面版 electron/api 的移动端移植）。
  * 只走官方源：搜索、歌单、直链、歌词。VIP 曲直链依赖用户自己的会员
- * Cookie（设置里粘贴），不绕付费墙、不接灰色源。
+ * Cookie（扫码登录或设置里粘贴），不绕付费墙、不接灰色源。
  */
 
 export function httpsCover(url: string | undefined): string {
@@ -110,10 +110,11 @@ export async function neteaseLyrics(id: string, cookie = ''): Promise<{ lyric: s
 }
 
 interface DirectSong {
-  id?: number; name?: string
+  id?: number; name?: string; fee?: number
   artists?: Array<{ name?: string }>
   album?: { name?: string; picUrl?: string }
   duration?: number
+  privilege?: { st?: number; pl?: number }
 }
 
 export async function fetchNeteasePlaylist(playlistId: string, cookie = ''): Promise<Playlist> {
@@ -123,7 +124,7 @@ export async function fetchNeteasePlaylist(playlistId: string, cookie = ''): Pro
   }>(`https://music.163.com/api/v6/playlist/detail?id=${encodeURIComponent(playlistId)}`, neHeaders(cookie))
   if (detail.code !== 200 || !detail.playlist?.trackIds?.length) {
     throw new Error(detail.code === 401 || detail.code === 20001
-      ? '该歌单需要登录，请先在设置里粘贴网易云 Cookie'
+      ? '该歌单需要登录，请先扫码登录网易云'
       : '歌单为空或不可见（不存在/私有歌单）')
   }
   const ids = detail.playlist.trackIds.map((t) => t.id)
@@ -143,6 +144,10 @@ export async function fetchNeteasePlaylist(playlistId: string, cookie = ''): Pro
         album: s.album?.name ?? '',
         durationSec: s.duration ? Math.round(s.duration / 1000) : 0,
         coverUrl: httpsCover(s.album?.picUrl),
+        // 导入曲必须带权益标记，否则 VIP/下架曲播放失败时只能报笼统错误
+        isPaid: s.fee === 1,
+        unavailable: typeof s.privilege?.st === 'number' && s.privilege.st < 0
+          && !(s.privilege.pl && s.privilege.pl > 0),
       })
     }
   }
@@ -155,7 +160,7 @@ export async function fetchNeteasePlaylist(playlistId: string, cookie = ''): Pro
 
 /** 网易云每日推荐（需本人 Cookie 登录态） */
 export async function fetchNeteaseDaily(cookie: string): Promise<Playlist> {
-  if (!cookie) throw new Error('每日推荐需要先在设置里粘贴网易云 Cookie')
+  if (!cookie) throw new Error('每日推荐需要先扫码登录网易云')
   const data = await getJson<{ code?: number; data?: { dailySongs?: CloudSong[] } }>(
     'https://music.163.com/api/v3/discovery/recommend/songs', neHeaders(cookie))
   const tracks = (data.data?.dailySongs ?? []).map(mapCloudSong).filter((s): s is Song => !!s)
@@ -272,7 +277,7 @@ async function vkeyOnce(
     req_0: { module: 'vkey.GetVkeyServer', method: 'CgiGetVkey', param },
   }, qqHeaders(cookie))
   const data = resp.req_0?.data
-  const sip = data?.sip?.find((s) => /^https?:\/\//.test(s)) ?? 'https://aqqmusic.tc.qq.com/'
+  const sip = data?.sip?.find((s) => /^https:\/\//.test(s)) ?? data?.sip?.find((s) => /^https?:\/\//.test(s)) ?? 'https://aqqmusic.tc.qq.com/'
   let mediaMid = ''
   for (const info of data?.midurlinfo ?? []) {
     const m = /^(?:M800|M500|C400|RS01)(.+)\.(?:mp3|m4a)$/.exec(info.filename ?? '')
@@ -330,6 +335,7 @@ export async function fetchQqPlaylist(disstid: string, cookie = ''): Promise<Pla
         songlist?: Array<{
           songmid?: string; songname?: string; albumname?: string
           albummid?: string; interval?: number; singer?: Array<{ name?: string }>
+          pay?: { pay_play?: number }
         }>
       }>
     }>(`https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?${q}`,
@@ -353,33 +359,11 @@ export async function fetchQqPlaylist(disstid: string, cookie = ''): Promise<Pla
       id: `qq:${s.songmid}`, src: 'qq' as const, key: s.songmid!, title: s.songname!,
       artist: (s.singer ?? []).map((x) => x.name).filter(Boolean).join(' / '),
       album: s.albumname ?? '', durationSec: s.interval ?? 0,
-      coverUrl: qqCoverUrl(s.albummid),
+      coverUrl: qqCoverUrl(s.albummid), isPaid: (s.pay?.pay_play ?? 0) > 0,
     }))
   return {
     id: `qq:${disstid}`, platform: 'qq',
     name: cd.dissname ?? `QQ 歌单 ${disstid}`,
     coverUrl: httpsCover(cd.logo), tracks,
   }
-}
-
-/** 歌单链接解析（桌面版 link.ts 移植，短链需跟随重定向单独处理） */
-export function parsePlaylistRef(
-  text: string, hint?: 'qq' | 'netease' | null,
-): { platform: 'qq' | 'netease'; id: string; shortLink?: string } | null {
-  const t = text.trim()
-  if (!t) return null
-  const neShort = t.match(/(?:https?:\/\/)?(?:163cn\.tv|163\.cn)\/([A-Za-z0-9_-]+)/i)
-  if (neShort) return { platform: 'netease', id: '', shortLink: `https://163cn.tv/${neShort[1]}` }
-  if (/music\.163\.com/i.test(t)) {
-    const m = t.match(/playlist(?:\/|\?id=)(\d{3,})/i)
-    return m ? { platform: 'netease', id: m[1] } : null
-  }
-  const qqShort = t.match(/(?:[a-z0-9]+\.)?y\.qq\.com\/base\/fcgi-bin\/u\?__=([A-Za-z0-9_-]+)/i)
-  if (qqShort) return { platform: 'qq', id: '', shortLink: `https://c6.y.qq.com/base/fcgi-bin/u?__=${qqShort[1]}` }
-  if (/(?:^|\.|\/\/)y\.qq\.com/i.test(t)) {
-    const m = t.match(/playlist(?:\/|\?id=)(\d{3,})/i) ?? t.match(/(?:disstid|dissid)=(\d{3,})/i)
-    return m ? { platform: 'qq', id: m[1] } : null
-  }
-  if (/^\d{3,20}$/.test(t) && hint) return { platform: hint, id: t }
-  return null
 }

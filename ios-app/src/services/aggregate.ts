@@ -11,6 +11,8 @@ export interface MusicSourceOptions {
   neteaseCookie?: string
   qqCookie?: string
   excludeId?: string
+  /** 诊断收集：区分「网络/接口失败」与「确实没匹配到同版原唱」，供 UI 报明确原因 */
+  diag?: { errors: string[] }
 }
 
 /** 基础标题归一化：去括号补充说明、去 feat. 尾巴、去重制版后缀、去标点空格 */
@@ -207,6 +209,8 @@ async function searchAll(
   for (const r of results) {
     if (r.status === 'fulfilled') {
       r.value.forEach((song, i) => out.push({ ...song, rank: i }))
+    } else {
+      options.diag?.errors.push(r.reason instanceof Error ? r.reason.message : String(r.reason))
     }
   }
   return out
@@ -218,21 +222,44 @@ async function playUrlOf(song: UnionSong, options: MusicSourceOptions): Promise<
       return await qqPlayUrl(song.key, options.qqCookie ?? '', song.durationSec)
     }
     return await neteasePlayUrl(song.key, options.neteaseCookie ?? '', song.durationSec)
-  } catch {
+  } catch (err) {
+    options.diag?.errors.push(err instanceof Error ? err.message : String(err))
     return null
   }
 }
 
-/** 搜索相关性打分：标题/歌手与关键词的贴合程度，免费源优先 */
+/** 字符 bigram 集合（部分关键词召回/相关性用）：「修炼爱」与「修炼爱情」共享 修炼/炼爱 */
+function bigrams(text: string): string[] {
+  const t = normTitle(text)
+  const out: string[] = []
+  for (let i = 0; i + 2 <= t.length; i++) out.push(t.slice(i, i + 2))
+  return [...new Set(out)]
+}
+/** a 的 bigram 有多少出现在 b 里（0–1）；a 太短时退化为子串判断 */
+function partialOverlap(a: string, b: string): number {
+  const grams = bigrams(a)
+  if (!grams.length) return normTitle(b).includes(normTitle(a)) && normTitle(a) ? 1 : 0
+  const target = normTitle(b)
+  return grams.filter((g) => target.includes(g)).length / grams.length
+}
+
+/** 搜索相关性打分：标题/歌手与关键词的贴合程度（含部分关键词），免费源优先 */
 function relevance(song: UnionSong, keyword: string): number {
   const kw = normTitle(keyword)
   const title = normTitle(song.title)
   const artist = normArtist(song.artist)
+  const kwArtist = normArtist(keyword)
   let score = 0
   if (title && title === kw) score += 50
   else if (title && kw.includes(title)) score += 40
-  if (title && title.includes(kw)) score += 30
-  if (artist && normArtist(keyword).includes(artist)) score += 25
+  if (title && kw && title.includes(kw)) score += 30
+  if (title && kw && title.startsWith(kw)) score += 12
+  // 部分歌名：「修炼爱」→「修炼爱情」靠 bigram 重叠排到前面
+  score += Math.round(partialOverlap(keyword, song.title) * 22)
+  if (artist && kwArtist.includes(artist)) score += 25
+  // 部分歌手名：「周杰」→「周杰伦」
+  else if (artist && kwArtist.length >= 2 && artist.includes(kwArtist)) score += 18
+  else if (artist) score += Math.round(partialOverlap(keyword, song.artist) * 10)
   if (song.album) score += 6
   if (song.coverUrl) score += 2
   if (song.isPaid) score -= 6
@@ -341,29 +368,14 @@ export function detectArtistTokens(
 }
 
 /**
- * 聚合搜索：QQ + 网易云并发 → 过滤非原版/试听 → 同名只留原唱 →
- * 相关性排序 → 逐条校验直链完整性 → 跨源去重。
- * 原唱暂时拿不到直链（VIP/地区）时仍返回原唱候选，播放时再
- * 聚合匹配或提示 Cookie，绝不拿翻唱凑数。
- * 关键词含明确歌名时结果限定在该歌名内，绝不拿同歌手的其他歌凑数。
+ * 从候选池筛原唱并按相关性排序。
+ * strict：完整歌名只留同名、歌名/歌手 token 必须同时对上（原有口径）。
+ * relaxed（部分关键词召回）：不因同名曲存在而丢掉标题包含关键词的歌，
+ * 歌名/歌手任一侧部分对上（包含或 bigram 重叠过半）即保留。
+ * 两种口径下非原版过滤与「同名只留原唱」完全一致，绝不拿翻唱凑数。
  */
-export async function aggregateSearch(
-  keyword: string,
-  limit = 12,
-  options: MusicSourceOptions = {},
-): Promise<Song[]> {
-  const kw = keyword.trim()
-  if (!kw) return []
-
-  const pool = await searchAll(kw, 30, options)
-  // 诊断日志（仅主进程控制台，不进 UI）：真机排查某平台 0 结果/原唱被过滤
-  console.log(
-    `[search] "${kw}" pool qq=${pool.filter((s) => s.src === 'qq').length}` +
-      ` netease=${pool.filter((s) => s.src === 'netease').length}` +
-      ` top=${pool.slice(0, 6).map((s) => `${s.src}#${s.rank}:${s.title}/${s.artist}`).join(' | ')}`,
-  )
+function collectOriginals(pool: UnionSong[], kw: string, limit: number, relaxed: boolean): UnionSong[] {
   const tokens = kw.split(/\s+/).filter(Boolean)
-  // 关键词本身就是完整歌名时只留同名曲，不拿 Back To Me 这类近名凑数
   const exactTitle = normTitle(kw)
   const hasExactTitle = pool.some(
     (s) =>
@@ -372,25 +384,36 @@ export async function aggregateSearch(
       versionTags(s.title, s.album).size === 0,
   )
   const artistTokens = detectArtistTokens(pool, tokens, exactTitle, hasExactTitle)
+  if (relaxed) {
+    // 部分歌手名 token（「周杰」对「周杰伦」）：整词对不上时按包含关系补认
+    for (const t of tokens.map((x) => normArtist(x))) {
+      if (t.length < 2 || artistTokens.includes(t)) continue
+      if (hasExactTitle && normTitle(t) === exactTitle) continue
+      if (pool.some((s) => splitArtists(s.artist).some((a) => a.includes(t) || t.includes(a)))) {
+        artistTokens.push(t)
+      }
+    }
+  }
   const titleTokens = tokens
     .map((t) => normTitle(t))
     .filter(
       (t) =>
-        t.length >= 2 &&
+        // 单字中文歌名片段（搜「晴」）也要能过滤/召回，不能因长度被丢掉
+        (t.length >= 2 || /[\u4e00-\u9fff]/.test(t)) &&
         !artistTokens.includes(normArtist(t)) &&
         pool.some((s) => normTitle(s.title).includes(t) || t.includes(normTitle(s.title))),
     )
 
   const seenIds = new Set<string>()
-  const candidates = pool
-    .filter((s) => {
-      const id = `${s.src}:${s.key}`
-      if (seenIds.has(id)) return false
-      seenIds.add(id)
-      if (s.previewOnly) return false
-      if (!s.durationSec || s.durationSec < 50) return false
-      if (versionTags(s.title, s.album).size > 0) return false
-      if (!s.artist) return false
+  const candidates = pool.filter((s) => {
+    const id = `${s.src}:${s.key}`
+    if (seenIds.has(id)) return false
+    seenIds.add(id)
+    if (s.previewOnly) return false
+    if (!s.durationSec || s.durationSec < 50) return false
+    if (versionTags(s.title, s.album).size > 0) return false
+    if (!s.artist) return false
+    if (!relaxed) {
       if (hasExactTitle && normTitle(s.title) !== exactTitle) return false
       if (
         titleTokens.length > 0 &&
@@ -407,7 +430,19 @@ export async function aggregateSearch(
         return false
       }
       return true
-    })
+    }
+    // relaxed：任一侧部分对上即保留（无 token 可判时全留，靠相关性排序）
+    if (!titleTokens.length && !artistTokens.length) return true
+    const titleHit =
+      titleTokens.some((t) => normTitle(s.title).includes(t) || t.includes(normTitle(s.title))) ||
+      partialOverlap(kw, s.title) >= 0.5
+    const artistHit = artistTokens.some(
+      (t) =>
+        splitArtists(s.artist).some((a) => a.includes(t) || t.includes(a)) ||
+        normArtist(s.artist).includes(t),
+    )
+    return titleHit || artistHit
+  })
   // 其他版本（钢琴版/翻唱）标题里常明写「原唱：X」，收集为原唱证据
   const originalHints: string[] = []
   for (const s of pool) {
@@ -415,12 +450,72 @@ export async function aggregateSearch(
     if (m) originalHints.push(m[1])
   }
   // 原唱判定用各平台自身名次，判定后再按相关性排序
-  const originals = filterOriginalArtists(candidates, originalHints)
+  return filterOriginalArtists(candidates, originalHints)
     .sort((a, b) => relevance(b, kw) - relevance(a, kw))
     .slice(0, Math.max(limit * 2, 24))
+}
+
+/**
+ * 部分关键词的补搜变体：平台对「修炼爱周杰」这类拼写/截断词常返回 0 条，
+ * 拆成 token、首尾双字、去首/去尾再搜，合并候选池后走同一原唱闸门。
+ * 例：「修炼爱」→ 修炼/炼爱；「周杰」本身已是变体外的主搜；「晴天周杰伦」→ 晴天/周杰伦。
+ */
+function recallVariants(kw: string): string[] {
+  const tokens = kw.split(/\s+/).filter((t) => t.length >= 2)
+  const joined = kw.replace(/\s+/g, '')
+  const out: string[] = [...tokens]
+  if (joined.length >= 3) {
+    out.push(joined.slice(0, 2), joined.slice(-2), joined.slice(0, -1), joined.slice(1))
+  }
+  return [...new Set(out)].filter((v) => v.length >= 2 && v !== kw && v !== joined).slice(0, 5)
+}
+
+/**
+ * 聚合搜索：QQ + 网易云并发 → 过滤非原版/试听 → 同名只留原唱 →
+ * 相关性排序 → 逐条校验直链完整性 → 跨源去重。
+ * 原唱暂时拿不到直链（VIP/地区）时仍返回原唱候选，播放时再
+ * 聚合匹配或提示 Cookie，绝不拿翻唱凑数。
+ * 关键词含明确歌名时结果限定在该歌名内，绝不拿同歌手的其他歌凑数；
+ * 只搜到很少结果时按部分关键词召回（变体补搜 + 放宽匹配），原唱闸门不变。
+ */
+export async function aggregateSearch(
+  keyword: string,
+  limit = 12,
+  options: MusicSourceOptions = {},
+): Promise<Song[]> {
+  const kw = keyword.trim()
+  if (!kw) return []
+
+  let pool = await searchAll(kw, 30, options)
+  // 诊断日志（仅主进程控制台，不进 UI）：真机排查某平台 0 结果/原唱被过滤
+  console.log(
+    `[search] "${kw}" pool qq=${pool.filter((s) => s.src === 'qq').length}` +
+      ` netease=${pool.filter((s) => s.src === 'netease').length}` +
+      ` top=${pool.slice(0, 6).map((s) => `${s.src}#${s.rank}:${s.title}/${s.artist}`).join(' | ')}`,
+  )
+  let originals = collectOriginals(pool, kw, limit, false)
+  if (originals.length < 3) {
+    // 部分关键词召回：主搜结果太少时补搜变体并放宽匹配，合并后重筛
+    const variants = recallVariants(kw)
+    if (variants.length) {
+      const extra = await Promise.all(variants.map((v) => searchAll(v, 20, options)))
+      const byId = new Map<string, UnionSong>()
+      for (const song of [...pool, ...extra.flat()]) {
+        const id = `${song.src}:${song.key}`
+        const prev = byId.get(id)
+        if (!prev || (song.rank ?? 99) < (prev.rank ?? 99)) byId.set(id, song)
+      }
+      pool = [...byId.values()]
+    }
+    const relaxed = collectOriginals(pool, kw, limit, true)
+    if (relaxed.length > originals.length) originals = relaxed
+    console.log(
+      `[search] "${kw}" partial-recall variants=${variants.join(',')} pool=${pool.length} originals=${originals.length}`,
+    )
+  }
 
   console.log(
-    `[search] "${kw}" candidates=${candidates.length} originals=` +
+    `[search] "${kw}" originals=` +
       originals.map((s) => `${s.src}:${s.title}/${s.artist}${s.unavailable ? '(unavailable)' : ''}`).join(' | '),
   )
   const hits: Song[] = []
@@ -436,7 +531,7 @@ export async function aggregateSearch(
       const dedupeKey = `${normTitle(s.title)}|${primary}|${Math.round(s.durationSec / 10)}`
       if (seenSongs.has(dedupeKey)) return
       seenSongs.add(dedupeKey)
-hits.push(s)
+      hits.push(s)
     })
   }
   // 原唱暂时验不到直链（VIP/地区受限）也保留：入库后播放时聚合匹配/提示 Cookie
@@ -446,7 +541,7 @@ hits.push(s)
     const dedupeKey = `${normTitle(s.title)}|${primary}|${Math.round(s.durationSec / 10)}`
     if (seenSongs.has(dedupeKey)) continue
     seenSongs.add(dedupeKey)
-hits.push(s)
+    hits.push(s)
   }
   return hits
 }
