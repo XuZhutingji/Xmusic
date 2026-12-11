@@ -49,6 +49,18 @@ const view = ref<'home' | 'now'>('home')
 type Panel = '' | 'drawer' | 'styles' | 'playlists' | 'search' | 'import' | 'settings' | 'songmenu' | 'stems'
 const splashOn = ref(true); setTimeout(()=>{splashOn.value=false},1600)
 const panel = ref<Panel>('')
+/* 2.9.0 留白歌词舞台：播放页静止 2.5s 胶囊淡出只留进度细线，触摸即恢复；壁纸套静止 */
+const chromeIdle = ref(false)
+let chromeIdleTimer = 0
+function wakeChrome() {
+  chromeIdle.value = false
+  clearTimeout(chromeIdleTimer)
+  if (view.value === 'now' && !panel.value) {
+    chromeIdleTimer = window.setTimeout(() => { if (view.value === 'now' && !panel.value) chromeIdle.value = true }, 2500)
+  }
+}
+watch(view, () => wakeChrome())
+watch(panel, () => wakeChrome())
 const menuSong = ref<Song | null>(null)
 const toast = ref('')
 const lyricMode = ref<'framed' | 'glow'>('framed')
@@ -461,7 +473,7 @@ function tapCentral() {
   const song = selected.value
   expanding.value = true
   if (current.value?.id !== song.id) void playSong(song, wallTracks.value)
-  window.setTimeout(() => { view.value = 'now'; expanding.value = false }, 460)
+  window.setTimeout(() => { view.value = 'now'; expanding.value = false }, 560)
 }
 /** 组合二：点全屏歌词舞台——没在播先播焦点歌，随后进入同一舞台的播放页 */
 function tapStage() {
@@ -547,6 +559,7 @@ watch([current, playing], () => {
 let touchStart: { x: number; y: number; t: number } | null = null
 let suppressClickUntil = 0
 function onTouchStart(e: TouchEvent) {
+  wakeChrome()
   const t = e.touches[0]
   touchStart = t ? { x: t.clientX, y: t.clientY, t: Date.now() } : null
 }
@@ -739,7 +752,7 @@ onMounted(() => {
 
 <template>
   <div v-if="splashOn" class="splash"><img :src="bunnyIcon" alt=""/><p>XMUSIC</p></div>
-  <div class="app" :class="[`pack-${stylePack}`, `view-${view}`]"
+  <div class="app" :class="[`pack-${stylePack}`, `view-${view}`, { 'chrome-idle': chromeIdle }]"
     @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @click.capture="onClickCapture">
     <!-- 背景层：随风格包与焦点封面走 -->
     <!-- 用户上传壁纸优先：视频/图片与界面背景合二为一；否则壁纸包用默认视频，其余包用焦点封面雾化 -->
@@ -898,9 +911,11 @@ onMounted(() => {
       <div v-else class="stage"><p class="stage-nolyric">先选一首歌</p></div>
     </main>
 
+    <!-- 2.9.0 进度细线常驻锚点：胶囊淡出后只剩这一条 -->
+    <div v-if="view === 'now' && current" class="progress-anchor" aria-hidden="true"><i :style="{ width: `${progressPct}%` }" /></div>
     <!-- ===== 底部唯一控件：一条玻璃胶囊（主页/播放页形态互变） ===== -->
     <Transition name="capsule">
-      <div v-if="capsuleSong" class="capsule" :class="{ tall: view === 'now' }"
+      <div v-if="capsuleSong" class="capsule" :class="{ tall: view === 'now', 'is-idle': chromeIdle && view === 'now' }"
         @touchstart.passive="pressStart($event, capsuleSong)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
         @mousedown="pressStart($event, capsuleSong)" @mouseup="pressEnd" @mouseleave="pressEnd">
         <template v-if="view === 'home'">
@@ -1779,6 +1794,23 @@ onMounted(() => {
 .pack-wallpaper .central-card,.pack-wallpaper .wall-grid,.pack-wallpaper .wall-cell{transition:opacity .9s ease!important;transform:none!important}
 .pack-wallpaper .mid-controls>*,.pack-wallpaper .mid-lyric{animation:none!important}
 @media (prefers-reduced-motion:reduce){.central-card,.wall-grid,.wall-cell{transition:none}.mid-controls>*,.mid-lyric{animation:none}}
+/* ===== 2.9.0 手机留白舞台 + 壁纸轻染（与桌面同步） ===== */
+.capsule{transition:opacity .62s var(--ease),transform .62s var(--ease),filter .62s var(--ease)}
+.capsule.is-idle{opacity:0!important;pointer-events:none!important;transform:translateY(14px);filter:blur(4px)}
+.progress-anchor{position:fixed;left:7vw;right:7vw;bottom:calc(18px + env(safe-area-inset-bottom));height:2px;z-index:6;
+  border-radius:99px;background:rgba(255,255,255,.16);overflow:hidden;opacity:.4;transition:opacity .62s var(--ease)}
+.progress-anchor i{display:block;height:100%;background:rgba(255,255,255,.9)}
+.chrome-idle .progress-anchor{opacity:.95}
+.stage-dim{transition:opacity .7s var(--ease),filter .7s var(--ease),transform .7s var(--ease)}
+.chrome-idle .stage-dim{opacity:.18!important;filter:blur(2.5px);transform:scale(.985)}
+@keyframes focus-breathe-290{0%,100%{text-shadow:0 8px 44px rgba(0,0,0,.5)}50%{text-shadow:0 8px 64px rgba(255,255,255,.32)}}
+.chrome-idle .stage-current{animation:focus-breathe-290 5.2s ease-in-out infinite}
+.pack-wallpaper.chrome-idle .stage-current{animation:none!important}
+.pack-wallpaper .capsule{background:linear-gradient(120deg,rgba(140,150,175,.26),rgba(8,11,16,.44));
+  border-color:rgba(200,212,232,.4)}
+.pack-wallpaper .stage-current{text-shadow:0 6px 40px rgba(0,0,0,.8),0 0 30px rgba(160,175,205,.34)}
+@media (prefers-reduced-motion:reduce){.chrome-idle .stage-current{animation:none!important}}
+
 </style>
 
 <style>.splash{position:fixed;inset:0;z-index:99;background:#161616;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;color:#f3ead9}.splash img{width:112px;height:112px;border-radius:26px;animation:sp 1.2s cubic-bezier(.34,1.56,.64,1) both}.splash p{letter-spacing:.55em;text-indent:.55em;font-size:12px}@keyframes sp{0%{transform:translateY(24px) scale(.82);opacity:0}55%{transform:translateY(-8px) scale(1.04);opacity:1}100%{transform:none;opacity:1}}</style>
