@@ -102,6 +102,42 @@ export function httpsAudioUrl(url: string): string {
 }
 
 /**
+ * 把音频直链经原生通道整首取回成本地 Blob URL（人声/伴奏分离用）。
+ * QQ/网易云 CDN 不带 CORS 头：<audio crossOrigin> 直接载入会被浏览器
+ * 拒载，不带 crossOrigin 时 createMediaElementSource 输出静音——旧版
+ * 分离滑杆因此一拖就失败回弹。原生 CapacitorHttp 不受 CORS 限制，
+ * 取回的 blob: 是同源资源，WebAudio 声道法可真生效。
+ * 失败抛错，由上层恢复原曲并如实提示，绝不静音假播。
+ */
+export async function fetchAudioBlobUrl(url: string): Promise<string> {
+  const res = await httpRequest(httpsAudioUrl(url), {
+    responseType: 'blob',
+    timeoutMs: 120000,
+  })
+  if (res.status !== 200 && res.status !== 206) {
+    throw new Error(`音频取回失败（${res.status}）`)
+  }
+  let bytes: Uint8Array
+  if (typeof res.data === 'string') {
+    // 原生层 blob 以 base64 字符串过桥
+    const bin = atob(res.data.replace(/^data:[^,]*,/, ''))
+    bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  } else if (res.data instanceof ArrayBuffer) {
+    bytes = new Uint8Array(res.data)
+  } else if (res.data instanceof Uint8Array) {
+    bytes = res.data
+  } else if (typeof Blob !== 'undefined' && res.data instanceof Blob) {
+    bytes = new Uint8Array(await res.data.arrayBuffer())
+  } else {
+    throw new Error('音频取回失败（空响应）')
+  }
+  if (bytes.length < 64 * 1024) throw new Error('音频取回失败（文件过小）')
+  const type = res.headers['content-type']?.split(';')[0]?.trim() || 'audio/mpeg'
+  return URL.createObjectURL(new Blob([bytes.buffer as ArrayBuffer], { type }))
+}
+
+/**
  * 直链完整性校验（桌面版 validate.ts 的移动端简化版）：
  * 只拒绝「确定不是完整音频」的证据——404/410、200 但 Content-Type 是
  * HTML/JSON 错误页、200 且 Content-Length 小到只可能是试听片段。
