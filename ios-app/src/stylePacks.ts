@@ -1,4 +1,4 @@
-/** 2.5 移动端风格包：与桌面同五套完整搭配（主界面+播放界面整套切换），星尘选框已删除。 */
+/** 2.6 移动端风格包：与桌面同五套完整搭配（主界面+播放界面整套切换），星尘选框已删除。 */
 export type StylePackId = 'slant' | 'misthand' | 'rhythm' | 'wallpaper' | 'free'
 export interface StylePackDef { id: StylePackId; name: string; hint: string }
 export const STYLE_PACKS: StylePackDef[] = [

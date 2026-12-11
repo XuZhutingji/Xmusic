@@ -835,6 +835,14 @@ onMounted(() => {
           <p v-if="current?.id === selected.id && currentLine" class="free-lyric">{{ currentLine.text }}</p>
           <p v-else-if="stylePack === 'misthand'" class="mist-hand">雾里写字，歌在慢慢散开</p>
           <p v-else-if="stylePack === 'wallpaper'" class="wp-sub">{{ clockText }} · 点中央封面进入播放</p>
+          <!-- 2.6.0 三态中间态：中央卡即小播放器（歌词/歌名/控制齐全），邻居墙格变暗让位，再点中央卡扩全屏 -->
+          <div class="mid-controls" @click.stop>
+            <button type="button" class="mid-btn" aria-label="上一首" @click="prev">‹‹</button>
+            <button type="button" class="mid-btn is-play" :aria-label="playing ? '暂停' : '播放'"
+              @click="current?.id === selected.id ? togglePlay() : playSong(selected, wallTracks)">{{ playing && current?.id === selected.id ? '❚❚' : '▶' }}</button>
+            <button type="button" class="mid-btn" aria-label="下一首" @click="next()">››</button>
+            <button type="button" class="mid-enter" @click="tapCentral">展开舞台</button>
+          </div>
         </div>
       </section>
 
@@ -1736,4 +1744,39 @@ onMounted(() => {
 .pack-wallpaper .lyr-ch, .pack-wallpaper .lyr-ch.active { animation: none !important; transform: none !important; }
 .pack-wallpaper .stage-ring { display: none; }
 @media (prefers-reduced-motion: reduce) { .pack-rhythm .lyr-ch.active { animation: none !important; } }
+
+/* ===== 2.6.0 手机：雾面不黑屏/封面必显 + 壁纸基本静止 + 忧郁雾感 =====
+   雾面此前 bg 全灰+过亮、veil 近不透明，封面雾几乎看不见；改为低饱和
+   雾面透出封面色，中央卡定尺寸裁切，无封面走首字渐变占位（已有 fallback）。 */
+.pack-misthand .bg{filter:grayscale(.55) blur(54px) brightness(1.16) saturate(.8);opacity:.72;
+  background-color:#c9cbc8}
+.pack-misthand .bg-veil{background:linear-gradient(180deg,rgba(238,238,236,.5),rgba(228,229,226,.78) 58%,rgba(222,223,220,.94))}
+.central-misthand{overflow:hidden;border:1px solid rgba(25,26,30,.16);
+  box-shadow:0 40px 90px rgba(30,30,34,.32)}
+.central-misthand .cover-fill{filter:grayscale(.3) brightness(1.03)}
+.pack-misthand .cell-fallback{background:linear-gradient(155deg,#9aa0a4,#5c646b 55%,#33383e);color:rgba(255,255,255,.9)}
+.central-card{max-height:44vh}
+.hero-title{max-width:88vw;overflow:hidden;text-overflow:ellipsis}
+/* 壁纸套基本静止：停 hero/歌词/旋转封面/边缘光/岛波形位移，只留淡入 */
+.pack-wallpaper *,.pack-wallpaper *::before,.pack-wallpaper *::after{animation:none!important}
+.pack-wallpaper .edge-glow{display:none!important}
+.pack-wallpaper .capsule-cover.spin{animation:none!important}
+.pack-wallpaper .bg,.pack-wallpaper .bg-video{animation:wp-fade-260 1400ms ease both!important}
+@keyframes wp-fade-260{from{opacity:0}to{opacity:1}}
+.pack-wallpaper .central-card{transform:none!important}
+@media (prefers-reduced-motion:reduce){.app *{animation:none!important}}
+
+/* 2.6.0 手机三态：墙格邻居变暗让位，中央小播放器控制排 */
+.wall-grid{opacity:.4;filter:saturate(.8) brightness(.78) blur(1px)}
+.wall-cell.on{filter:none}
+.mid-controls{display:flex;align-items:center;gap:10px;margin-top:18px;position:relative;z-index:3}
+.mid-btn{width:40px;height:40px;border-radius:50%;border:1px solid rgba(255,255,255,.28);
+  background:rgba(10,13,18,.45);color:#fff;font-size:15px;backdrop-filter:blur(12px)}
+.mid-btn.is-play{width:50px;height:50px;background:#fff;color:#111;border-color:#fff;font-size:17px}
+.mid-enter{border:1px solid rgba(255,255,255,.32);background:rgba(10,13,18,.4);color:#fff;
+  border-radius:999px;padding:10px 16px;letter-spacing:.14em;font-size:12px;backdrop-filter:blur(12px)}
+.pack-misthand .mid-btn{background:rgba(255,255,255,.55);color:#191a1e;border-color:rgba(25,26,30,.2)}
+.pack-misthand .mid-btn.is-play{background:#191a1e;color:#fff}
+.pack-misthand .mid-enter{background:rgba(255,255,255,.5);color:#191a1e;border-color:rgba(25,26,30,.25)}
+.pack-wallpaper .mid-controls{animation:none!important}
 </style>
