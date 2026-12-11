@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import bunnyIcon from './assets/bunny-icon.png'
 import defaultWallpaperMobile from './assets/default-wallpaper-mobile.mp4'
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { aggregateSearch } from './services/aggregate'
@@ -42,9 +43,11 @@ const playing = ref(false)
 const loadingTrack = ref(false)
 const progress = ref(0)
 const duration = ref(0)
+const progressPct = computed(() => (duration.value > 0 ? Math.min(100, (progress.value / duration.value) * 100) : 0))
 const lyrics = ref<LyricsLine[]>([])
 const view = ref<'home' | 'now'>('home')
 type Panel = '' | 'drawer' | 'styles' | 'playlists' | 'search' | 'import' | 'settings' | 'songmenu' | 'stems'
+const splashOn = ref(true); setTimeout(()=>{splashOn.value=false},1600)
 const panel = ref<Panel>('')
 const menuSong = ref<Song | null>(null)
 const toast = ref('')
@@ -735,6 +738,7 @@ onMounted(() => {
 </script>
 
 <template>
+  <div v-if="splashOn" class="splash"><img :src="bunnyIcon" alt=""/><p>XMUSIC</p></div>
   <div class="app" :class="[`pack-${stylePack}`, `view-${view}`]"
     @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @click.capture="onClickCapture">
     <!-- 背景层：随风格包与焦点封面走 -->
@@ -751,22 +755,6 @@ onMounted(() => {
     <!-- 拾音灯边缘光：播放时四边随强调色呼吸（今晚抖音学习融入，不占布局） -->
     <div v-if="playing" class="edge-glow" aria-hidden="true" />
 
-    <!-- ===== 灵动岛：顶部黑色胶囊 =====
-         无歌时是纯黑小胶囊（点开抽屉）；播放时展开封面+歌名+波形（点开播放页）；
-         播放页里收成紧凑形态。长按出歌曲菜单。 -->
-    <button class="island" :class="{ expanded: current && view === 'home', compact: current && view === 'now' }"
-      aria-label="灵动岛"
-      @click="current ? (view = view === 'home' ? 'now' : 'home') : (panel = 'drawer')"
-      @touchstart.passive="pressStart($event, current)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
-      @mousedown="pressStart($event, current)" @mouseup="pressEnd" @mouseleave="pressEnd">
-      <template v-if="current">
-        <span class="island-cover" :style="coverStyle(current)" />
-        <span v-if="view === 'home'" class="island-title">{{ current.title }}</span>
-        <span class="island-wave" :class="{ on: playing }" aria-hidden="true"><i /><i /><i /><i /><i /></span>
-      </template>
-      <span v-else class="island-dot" aria-hidden="true" />
-    </button>
-
     <!-- ===== 主页：一个焦点 ===== -->
     <main v-show="view === 'home'" class="home">
       <header class="toprow">
@@ -774,15 +762,10 @@ onMounted(() => {
         <button class="pack-name" @click="panel = 'styles'">{{ packName }} ⌄</button>
       </header>
 
-      <div v-if="wallTracks.length" class="fusion-switch" role="tablist" aria-label="主播放融合组合">
-        <button :class="{ on: fusionMode === 'wall' }" @click="setFusionMode('wall')">组合一 · 封面墙</button>
-        <button :class="{ on: fusionMode === 'stage' }" @click="setFusionMode('stage')">组合二 · 歌词舞台</button>
-      </div>
-
       <div v-if="!wallTracks.length" class="empty">
         <p class="empty-kicker">XMUSIC</p>
         <h1>雾里还没有歌</h1>
-        <p class="empty-sub">导入 QQ / 网易云歌单，<br />或搜索原唱加入收藏。</p>
+        <p class="empty-sub">扫码/登录同步 QQ / 网易云歌单，<br />或搜索原唱加入收藏。</p>
         <div class="empty-actions">
           <button class="cta" @click="panel = 'import'">导入歌单</button>
           <button class="cta ghost" @click="panel = 'search'">搜索歌曲</button>
@@ -835,7 +818,9 @@ onMounted(() => {
           <p v-if="current?.id === selected.id && currentLine" class="free-lyric">{{ currentLine.text }}</p>
           <p v-else-if="stylePack === 'misthand'" class="mist-hand">雾里写字，歌在慢慢散开</p>
           <p v-else-if="stylePack === 'wallpaper'" class="wp-sub">{{ clockText }} · 点中央封面进入播放</p>
-          <!-- 2.6.0 三态中间态：中央卡即小播放器（歌词/歌名/控制齐全），邻居墙格变暗让位，再点中央卡扩全屏 -->
+          <!-- 2.7.0 三态中间态：中央卡即小播放器，当前歌词句+进度与播放同步，控制排与桌面一致 -->
+          <p v-if="current?.id === selected.id && currentLine" class="mid-lyric" :key="current.id + currentLineIndex">{{ currentLine.text }}</p>
+          <div v-if="current?.id === selected.id" class="mid-progress" aria-hidden="true"><i :style="{ width: `${progressPct}%` }" /></div>
           <div class="mid-controls" @click.stop>
             <button type="button" class="mid-btn" aria-label="上一首" @click="prev">‹‹</button>
             <button type="button" class="mid-btn is-play" :aria-label="playing ? '暂停' : '播放'"
@@ -873,10 +858,6 @@ onMounted(() => {
 
     <!-- ===== 播放页：一句歌词 ===== -->
     <main v-show="view === 'now'" class="now">
-      <button v-if="stylePack === 'free'" class="lyric-mode-btn"
-        @click="lyricMode = lyricMode === 'framed' ? 'glow' : 'framed'">
-        {{ lyricMode === 'framed' ? '取景框' : '辉光' }}
-      </button>
       <div v-if="current" class="stage" :class="{ 'stage-fusion': fusionMode === 'stage' }" :key="stylePack + fusionMode"
         @touchstart.passive="pressStart($event, current)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
         @mousedown="pressStart($event, current)" @mouseup="pressEnd" @mouseleave="pressEnd">
@@ -991,8 +972,6 @@ onMounted(() => {
               <button v-if="capsuleSong" @click="addSongToPlaylist(capsuleSong)"><b>♡</b><span>当前入歌单</span></button>
               <button @click="panel = 'stems'"><b>◍</b><span>人声/伴奏 · {{ stemLabel }}</span></button>
               <button @click="pickWallpaper"><b>▣</b><span>上传壁纸</span></button>
-              <button @click="setFusionMode(fusionMode === 'wall' ? 'stage' : 'wall')">
-                <b>⇄</b><span>{{ fusionMode === 'wall' ? '组合二舞台' : '组合一封面墙' }}</span></button>
               <button @click="panel = 'settings'"><b>⚙</b><span>会员 Cookie</span></button>
             </div>
             <p class="hint">手势：左右滑切歌 · 上滑进播放页 · 下滑返回 · 长按封面/胶囊出歌曲菜单。</p>
@@ -1779,4 +1758,27 @@ onMounted(() => {
 .pack-misthand .mid-btn.is-play{background:#191a1e;color:#fff}
 .pack-misthand .mid-enter{background:rgba(255,255,255,.5);color:#191a1e;border-color:rgba(25,26,30,.25)}
 .pack-wallpaper .mid-controls{animation:none!important}
+
+/* ===== 2.7.0 手机三态打磨：中央卡即小播放器，展开/收回几何连续 =====
+   墙格邻居变暗模糊有过渡（非跳变）；中央卡展开时放大溶解、控制排错峰浮起；
+   当前歌词句与进度同步显示在控制排上方；壁纸套只淡入不位移。 */
+.wall-grid{transition:opacity .55s ease,filter .55s ease}
+.wall-cell{transition:opacity .45s ease,filter .45s ease,transform .45s cubic-bezier(.22,1.12,.36,1)}
+.central-card{transition:transform .56s cubic-bezier(.22,1.12,.36,1),opacity .45s ease,border-radius .56s ease}
+.fusion-wall.expanding .central-card{transform:scale(1.06);opacity:.92}
+.fusion-wall.expanding .wall-grid{opacity:.18;filter:blur(3px) brightness(.6) saturate(.7)}
+.mid-controls>*{animation:mid-rise-270 .56s cubic-bezier(.22,1.12,.36,1) both}
+.mid-controls>*:nth-child(2){animation-delay:60ms}.mid-controls>*:nth-child(3){animation-delay:110ms}
+.mid-controls>*:nth-child(4){animation-delay:170ms}
+@keyframes mid-rise-270{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.mid-lyric{margin:14px 0 0;max-width:86vw;font-size:15px;line-height:1.5;color:rgba(255,255,255,.88);
+  text-shadow:0 2px 14px rgba(0,0,0,.7);animation:mid-rise-270 .5s ease both}
+.mid-progress{width:min(300px,72vw);height:2px;margin-top:12px;border-radius:99px;
+  background:rgba(255,255,255,.2);overflow:hidden}
+.mid-progress i{display:block;height:100%;background:rgba(255,255,255,.9)}
+.pack-wallpaper .central-card,.pack-wallpaper .wall-grid,.pack-wallpaper .wall-cell{transition:opacity .9s ease!important;transform:none!important}
+.pack-wallpaper .mid-controls>*,.pack-wallpaper .mid-lyric{animation:none!important}
+@media (prefers-reduced-motion:reduce){.central-card,.wall-grid,.wall-cell{transition:none}.mid-controls>*,.mid-lyric{animation:none}}
 </style>
+
+<style>.splash{position:fixed;inset:0;z-index:99;background:#161616;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;color:#f3ead9}.splash img{width:112px;height:112px;border-radius:26px;animation:sp 1.2s cubic-bezier(.34,1.56,.64,1) both}.splash p{letter-spacing:.55em;text-indent:.55em;font-size:12px}@keyframes sp{0%{transform:translateY(24px) scale(.82);opacity:0}55%{transform:translateY(-8px) scale(1.04);opacity:1}100%{transform:none;opacity:1}}</style>
