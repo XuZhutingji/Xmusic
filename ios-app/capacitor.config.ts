@@ -4,7 +4,8 @@ const config: CapacitorConfig = {
   appName: 'Xmusic',
   webDir: 'dist',
   backgroundColor: '#0b0e13',
-  ios: { contentInset: 'never', allowsLinkPreview: false },
+  ios: { contentInset: 'never', allowsLinkPreview: false, scrollEnabled: false },
+  android: { backgroundColor: '#0b0e13' },
   plugins: { CapacitorHttp: { enabled: true } },
 }
 export default config

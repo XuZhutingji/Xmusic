@@ -45,7 +45,7 @@ function mapCloudSong(s: CloudSong): Song | null {
 }
 
 export async function searchNetease(keyword: string, limit = 30, cookie = ''): Promise<Song[]> {
-  const q = new URLSearchParams({ s: keyword, type: '1', limit: String(Math.min(30, limit)), offset: '0' })
+  const q = new URLSearchParams({ s: keyword, type: '1', limit: String(Math.max(1, Math.min(60, limit))), offset: '0' })
   try {
     const data = await getJson<{ result?: { songs?: CloudSong[] } }>(
       `https://music.163.com/api/cloudsearch/pc?${q}`, neHeaders(cookie))
@@ -206,7 +206,7 @@ async function searchQqDesktop(keyword: string, limit: number, cookie: string): 
       comm: { ct: 24, cv: 0 },
       req: {
         module: 'music.search.SearchCgiService', method: 'DoSearchForQQMusicDesktop',
-        param: { num_per_page: Math.min(30, limit), page_num: 1, query: keyword, search_type: 0 },
+        param: { num_per_page: Math.max(1, Math.min(50, limit)), page_num: 1, query: keyword, search_type: 0 },
       },
     }, qqHeaders(cookie))
   return (resp.req?.data?.body?.song?.list ?? []).map(mapQqSong).filter((s): s is Song => !!s)

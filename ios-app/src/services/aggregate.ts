@@ -368,8 +368,25 @@ export function detectArtistTokens(
 }
 
 /**
+ * 是否把结果硬限定在与关键词同名的歌内（与桌面 musicSource.ts 同步）。
+ * 旧逻辑：池子里只要有歌名恰等于关键词（如搜 never 时网易云有一堆
+ * 歌名就叫 Never），就把 Never See Me Again 这类前缀命中的原唱全
+ * 过滤掉——部分关键词搜索直接失效，且结果数够多时还触发不了 relaxed 召回。
+ * 现在只在关键词明显是完整歌名时收窄：中文歌名（晴天/说好不哭）
+ * 或 ≥3 个英文词（Come Back To Me）；单个英文词/双词按部分关键词
+ * 处理，精确同名靠相关性排最前，前缀命中紧随其后。
+ */
+export function shouldNarrowToExactTitle(keyword: string, hasExactTitle: boolean): boolean {
+  if (!hasExactTitle) return false
+  const kw = keyword.trim()
+  if (/[\u4e00-\u9fa5]/.test(kw) && normTitle(kw).length >= 2) return true
+  return kw.split(/\s+/).filter(Boolean).length >= 3
+}
+
+/**
  * 从候选池筛原唱并按相关性排序。
- * strict：完整歌名只留同名、歌名/歌手 token 必须同时对上（原有口径）。
+ * strict：关键词明显是完整歌名时只留同名（shouldNarrowToExactTitle）、
+ * 歌名/歌手 token 必须同时对上；部分关键词不收窄，前缀命中保留。
  * relaxed（部分关键词召回）：不因同名曲存在而丢掉标题包含关键词的歌，
  * 歌名/歌手任一侧部分对上（包含或 bigram 重叠过半）即保留。
  * 两种口径下非原版过滤与「同名只留原唱」完全一致，绝不拿翻唱凑数。
@@ -383,6 +400,7 @@ function collectOriginals(pool: UnionSong[], kw: string, limit: number, relaxed:
       s.durationSec >= 50 &&
       versionTags(s.title, s.album).size === 0,
   )
+  const narrowToExact = shouldNarrowToExactTitle(kw, hasExactTitle)
   const artistTokens = detectArtistTokens(pool, tokens, exactTitle, hasExactTitle)
   if (relaxed) {
     // 部分歌手名 token（「周杰」对「周杰伦」）：整词对不上时按包含关系补认
@@ -414,7 +432,7 @@ function collectOriginals(pool: UnionSong[], kw: string, limit: number, relaxed:
     if (versionTags(s.title, s.album).size > 0) return false
     if (!s.artist) return false
     if (!relaxed) {
-      if (hasExactTitle && normTitle(s.title) !== exactTitle) return false
+      if (narrowToExact && normTitle(s.title) !== exactTitle) return false
       if (
         titleTokens.length > 0 &&
         !titleTokens.some((t) => normTitle(s.title).includes(t) || t.includes(normTitle(s.title)))
@@ -475,7 +493,8 @@ function recallVariants(kw: string): string[] {
  * 相关性排序 → 逐条校验直链完整性 → 跨源去重。
  * 原唱暂时拿不到直链（VIP/地区）时仍返回原唱候选，播放时再
  * 聚合匹配或提示 Cookie，绝不拿翻唱凑数。
- * 关键词含明确歌名时结果限定在该歌名内，绝不拿同歌手的其他歌凑数；
+ * 关键词明显是完整歌名时结果限定在该歌名内，绝不拿同歌手的其他歌凑数；
+ * 部分关键词（never）不收窄，前缀命中的原唱保留（shouldNarrowToExactTitle）；
  * 只搜到很少结果时按部分关键词召回（变体补搜 + 放宽匹配），原唱闸门不变。
  */
 export async function aggregateSearch(
@@ -486,7 +505,12 @@ export async function aggregateSearch(
   const kw = keyword.trim()
   if (!kw) return []
 
-  let pool = await searchAll(kw, 30, options)
+  // 部分关键词（单/双英文词）前缀召回要更深的池子（与桌面同步）：
+  // 网易云前 30 条常被同名歌与歌手名含关键词的歌占满（never 的前 30
+  // 里没有 Never See Me Again，靠深池才召得回）
+  const tokenCount = kw.split(/\s+/).filter(Boolean).length
+  const isPartialLatin = !/[\u4e00-\u9fa5]/.test(kw) && tokenCount <= 2
+  let pool = await searchAll(kw, isPartialLatin ? 60 : 30, options)
   // 诊断日志（仅主进程控制台，不进 UI）：真机排查某平台 0 结果/原唱被过滤
   console.log(
     `[search] "${kw}" pool qq=${pool.filter((s) => s.src === 'qq').length}` +

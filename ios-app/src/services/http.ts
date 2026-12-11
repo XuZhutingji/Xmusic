@@ -120,9 +120,15 @@ export async function fetchAudioBlobUrl(url: string): Promise<string> {
   let bytes: Uint8Array
   if (typeof res.data === 'string') {
     // 原生层 blob 以 base64 字符串过桥
-    const bin = atob(res.data.replace(/^data:[^,]*,/, ''))
-    bytes = new Uint8Array(bin.length)
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    // 分块解码：整首歌 base64 有十几 MB，逐字 charCodeAt 循环会长任务卡 UI
+    const b64 = res.data.replace(/^data:[^,]*,/, '')
+    bytes = new Uint8Array(Math.floor(b64.length * 3 / 4))
+    let off = 0
+    for (let i = 0; i < b64.length; i += 32768) {
+      const bin = atob(b64.slice(i, i + 32768))
+      for (let j = 0; j < bin.length; j++) bytes[off++] = bin.charCodeAt(j)
+    }
+    bytes = bytes.subarray(0, off)
   } else if (res.data instanceof ArrayBuffer) {
     bytes = new Uint8Array(res.data)
   } else if (res.data instanceof Uint8Array) {
@@ -134,7 +140,7 @@ export async function fetchAudioBlobUrl(url: string): Promise<string> {
   }
   if (bytes.length < 64 * 1024) throw new Error('音频取回失败（文件过小）')
   const type = res.headers['content-type']?.split(';')[0]?.trim() || 'audio/mpeg'
-  return URL.createObjectURL(new Blob([bytes.buffer as ArrayBuffer], { type }))
+  return URL.createObjectURL(new Blob([bytes as BlobPart], { type }))
 }
 
 /**

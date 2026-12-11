@@ -45,6 +45,8 @@
 	<array>
 		<string>audio</string>
 	</array>
+	<key>UIStatusBarStyle</key>
+	<string>UIStatusBarStyleLightContent</string>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
 	<key>NSSupportsLiveActivities</key>

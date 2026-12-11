@@ -9,7 +9,12 @@
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html, body, #app { height: 100%; margin: 0; }
+/* 3.1 全屏无黑边：根层钉死视口（含刘海/Home 条区域），背景铺满物理屏，
+   安全区只用来避让控件，不再把整个界面缩进安全区留黑边。 */
+html, body, #app { height: 100%; height: 100dvh; margin: 0; }
+html { background: #0b0e13; }
+body { position: fixed; inset: 0; width: 100%; overscroll-behavior: none; }
+#app { position: fixed; inset: 0; overflow: hidden; background: #0b0e13; }
 body {
   background: var(--bg);
   color: var(--text);

@@ -36,10 +36,14 @@ function save(key: string, value: unknown) {
 const playlists = ref<Playlist[]>(load('xmusic.playlists', []))
 const cookies = reactive<Cookies>(load('xmusic.cookies', { qq: '', netease: '' }))
 const activePlaylistId = ref<string>(playlists.value[0]?.id ?? '')
-const queue = ref<Song[]>([])
-const queueIndex = ref(-1)
+/* 上次队列持久化：灵动岛/锁屏点回 App 时进程可能已被杀，current 为空
+   旧版就只停在主页。恢复队列+位置（不自动播放），点回直接落播放页。 */
+const savedQueue = load<{ queue: Song[]; index: number; pos: number }>('xmusic.lastQueue', { queue: [], index: -1, pos: 0 })
+const queue = ref<Song[]>(Array.isArray(savedQueue.queue) ? savedQueue.queue : [])
+const queueIndex = ref(queue.value.length ? Math.min(Math.max(0, savedQueue.index), queue.value.length - 1) : -1)
+let pendingResumeSec = queueIndex.value >= 0 && savedQueue.pos > 3 ? savedQueue.pos : 0
 const current = computed<Song | null>(() => queue.value[queueIndex.value] ?? null)
-const selected = ref<Song | null>(null) // 主页焦点封面
+const selected = ref<Song | null>(queue.value[queueIndex.value] ?? null) // 主页焦点封面
 const playing = ref(false)
 const loadingTrack = ref(false)
 const progress = ref(0)
@@ -63,11 +67,11 @@ function wakeChrome() {
     chromeIdleTimer = window.setTimeout(() => { if (view.value === 'now' && !panel.value) chromeIdle.value = true }, 2500)
   }
 }
-watch(view, () => wakeChrome())
-watch(panel, () => wakeChrome())
+watch(view, () => { wakeChrome(); startCameraLoop() })
+watch(progress, () => { if (!playing.value) startCameraLoop() })
+watch(panel, (v) => { wakeChrome(); if (!v) startCameraLoop() })
 const menuSong = ref<Song | null>(null)
 const toast = ref('')
-const lyricMode = ref<'framed' | 'glow'>('framed')
 
 /* 风格包：五套整套切换（主界面+播放界面配套），持久化 */
 const stylePack = ref<StylePackId>((() => {
@@ -114,7 +118,10 @@ let stageTimer = 0
 const homeState = computed<'wall' | 'mid' | 'stage'>(() =>
   view.value === 'now' ? 'stage'
     : current.value && selected.value && current.value.id === selected.value.id ? 'mid' : 'wall')
-const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+const motionMq = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+let reducedMotionCache = !!motionMq?.matches
+motionMq?.addEventListener?.('change', (e) => { reducedMotionCache = e.matches })
+const reducedMotion = () => reducedMotionCache
 /** 中间态 → 舞台：中央封面放大溶解、墙退入雾中，舞台歌词随后浮起（同一空间连续） */
 function enterStage() {
   if (view.value === 'now' || expanding.value) return
@@ -172,6 +179,9 @@ const capsuleLabel = computed(() => !current.value ? '轻点播放'
   : loadingTrack.value ? '载入中' : playing.value ? '正在播放' : '已暂停')
 
 watch(playlists, (v) => save('xmusic.playlists', v), { deep: true })
+watch([queue, queueIndex], () => {
+  if (queue.value.length) save('xmusic.lastQueue', { queue: queue.value.slice(0, 200), index: queueIndex.value, pos: pendingResumeSec || progress.value })
+}, { deep: false })
 watch(cookies, (v) => save('xmusic.cookies', v), { deep: true })
 watch([activePlaylistId, wallTracks], () => {
   // 焦点必须落在当前歌单内：导入替换同 id 歌单、删歌、新建空歌单后
@@ -183,9 +193,18 @@ watch([activePlaylistId, wallTracks], () => {
 }, { immediate: true })
 
 /* ---------- 音频 ---------- */
-const audio = new Audio()
-audio.preload = 'auto'
-audio.setAttribute('playsinline', '')
+/* 双元素隔离（分离真生效的关键）：plainAudio 播远程直链、永不接 WebAudio；
+   stemAudio 只播取回的本地 blob 并接声道图。旧版单元素接图后回原曲播
+   远程直链必静音（无 CORS 污染），滑杆拖回中间就没声。 */
+function makeAudioEl() {
+  const el = new Audio()
+  el.preload = 'auto'
+  el.setAttribute('playsinline', '')
+  return el
+}
+const plainAudio = makeAudioEl()
+const stemAudio = makeAudioEl()
+let audio: HTMLAudioElement = plainAudio
 /* iOS WKWebView：异步解析直链（数秒）后再 audio.play() 会丢用户手势激活，
    被 NotAllowedError 拒播——导入歌「点播没反应」的一大真因。
    点播手势里同步用静音片段解锁音频元素，之后异步 play 才放行。 */
@@ -194,23 +213,38 @@ const SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAE
 function unlockAudio() {
   if (audioUnlocked) return
   audioUnlocked = true
-  if (audio.src && !audio.paused) return
-  const prevSrc = audio.src
-  audio.muted = true
-  audio.src = SILENT_WAV
-  audio.play().then(() => {
-    audio.muted = false
-    if (!audio.src.startsWith('data:')) return // 真直链已接管，别动它
-    audio.pause()
-    if (prevSrc) audio.src = prevSrc; else audio.removeAttribute('src')
-  }).catch(() => { audio.muted = false; if (audio.src.startsWith('data:')) audioUnlocked = false })
+  for (const el of [plainAudio, stemAudio]) {
+    if (el.src && !el.paused) continue
+    const prevSrc = el.src
+    el.muted = true
+    el.src = SILENT_WAV
+    el.play().then(() => {
+      el.muted = false
+      if (!el.src.startsWith('data:')) return // 真直链已接管，别动它
+      el.pause()
+      if (prevSrc) el.src = prevSrc; else el.removeAttribute('src')
+    }).catch(() => { el.muted = false; if (el.src.startsWith('data:')) audioUnlocked = false })
+  }
 }
-audio.addEventListener('timeupdate', () => (progress.value = audio.currentTime))
-audio.addEventListener('loadedmetadata', () => (duration.value = audio.duration || 0))
-audio.addEventListener('play', () => { playing.value = true; audioUnlocked = true })
-audio.addEventListener('pause', () => (playing.value = false))
-audio.addEventListener('ended', () => next(true))
-;(window as unknown as { __xmusicAudio: HTMLAudioElement }).__xmusicAudio = audio
+let lastPosSave = 0
+for (const el of [plainAudio, stemAudio]) {
+  el.addEventListener('timeupdate', () => {
+    if (el !== audio) return
+    // 节流：progress 一变整棵单文件组件重渲染（封面墙+逐字+ HUD），
+    // timeupdate 原生约 4Hz 全量更新是播放页掉帧主因之一；0.2s 步进足够
+    if (Math.abs(el.currentTime - progress.value) >= 0.2 || el.ended) progress.value = el.currentTime
+    if (Date.now() - lastPosSave > 5000 && current.value) {
+      lastPosSave = Date.now()
+      updatePositionState()
+      save('xmusic.lastQueue', { queue: queue.value.slice(0, 200), index: queueIndex.value, pos: el.currentTime })
+    }
+  })
+  el.addEventListener('loadedmetadata', () => { if (el === audio) duration.value = el.duration || 0 })
+  el.addEventListener('play', () => { if (el === audio) { playing.value = true; audioUnlocked = true; startCameraLoop(); updatePositionState() } })
+  el.addEventListener('pause', () => { if (el === audio) { playing.value = false; updatePositionState() } })
+  el.addEventListener('ended', () => { if (el === audio) next(true) })
+}
+;(window as unknown as { __xmusicAudio: () => HTMLAudioElement }).__xmusicAudio = () => audio
 
 /* 播放方式：顺序/随机/单曲循环/列表循环（持久化） */
 type PlayMode = 'sequence' | 'shuffle' | 'one' | 'all'
@@ -223,9 +257,9 @@ function cyclePlayMode() {
   save('xmusic.playMode', playMode.value)
   showToast(`播放方式：${PLAY_MODE_LABELS[playMode.value]}`)
 }
-audio.addEventListener('error', () => {
-  // loadAndPlay 内的重试/报错统一处理，这里不重复弹
-  if (loadingTrack.value || !audio.src || audio.src.startsWith('data:')) return
+for (const el of [plainAudio, stemAudio]) el.addEventListener('error', () => {
+  if (el !== audio) return
+  if (loadingTrack.value || !el.src || el.src.startsWith('data:')) return
   showToast('播放中断，点播放键重试')
 })
 
@@ -246,6 +280,7 @@ let stemOrigGain: GainNode | null = null
 let stemMidGain: GainNode | null = null
 let stemSideGain: GainNode | null = null
 let stemGraphReady = false
+let stemMaster: AudioNode | null = null
 /* 当前曲的远程直链与已取回的本地 blob（只缓存一首，换歌即释放） */
 let currentRemoteUrl = ''
 let stemBlobUrl = ''
@@ -254,9 +289,17 @@ let stemReloadTimer = 0
 let stemReloadToken = 0
 function resumeStemCtx() {
   // iOS 上 AudioContext 常以 suspended/interrupted 起步或被系统打断，
-  // 图一旦接上 audio 元素，不 resume 就是整首静音——每次交互都唤醒
+  // 图一旦接上 audio 元素，不 resume 就是整首静音——每次交互都唤醒。
+  // 后台不唤醒：分离已切回 plain 保活（见 visibilitychange），
+  // statechange 里硬 resume 只会和系统挂起打架、还耗电。
+  if (document.hidden) return
   if (stemCtx && stemCtx.state !== 'running') void stemCtx.resume().catch(() => undefined)
 }
+/* 分离后台切 plain：WebAudio 声道图在后台会被系统挂起（iOS 尤其），
+   stemAudio 接在图上等于静音/被杀；plainAudio 直链不接图，后台照常播
+   （iOS audio 后台模式 / 安卓媒体前台服务保活）。切后台强制回 plain
+   但保留 stemBalance 比例，回前台自动切回分离，用户无感知。 */
+let stemBgSuspended = false
 function applyStemGains() {
   if (!stemCtx) return
   resumeStemCtx()
@@ -273,9 +316,13 @@ function ensureStemGraph() {
   if (!Ctx) return
   stemCtx = new Ctx()
   stemCtx.addEventListener?.('statechange', () => { if (playing.value) resumeStemCtx() })
-  const src = stemCtx.createMediaElementSource(audio)
+  const src = stemCtx.createMediaElementSource(stemAudio) // 只接分离元素，原曲元素永不污染
+  const comp = stemCtx.createDynamicsCompressor()
+  comp.threshold.value = -14; comp.ratio.value = 6; comp.attack.value = 0.004; comp.release.value = 0.18
+  comp.connect(stemCtx.destination)
+  stemMaster = comp
   stemOrigGain = stemCtx.createGain()
-  src.connect(stemOrigGain); stemOrigGain.connect(stemCtx.destination)
+  src.connect(stemOrigGain); stemOrigGain.connect(stemMaster!)
   const splitter = stemCtx.createChannelSplitter(2)
   src.connect(splitter)
   const mk = (lSign: number, rSign: number) => {
@@ -286,7 +333,7 @@ function ensureStemGraph() {
       splitter.connect(g, ch)
       g.connect(merger, 0, 0); g.connect(merger, 0, 1)
     }
-    merger.connect(out); out.connect(stemCtx!.destination)
+    merger.connect(out); out.connect(stemMaster!)
     return out
   }
   stemMidGain = mk(1, 1)
@@ -295,71 +342,127 @@ function ensureStemGraph() {
   resumeStemCtx()
   applyStemGains()
 }
+let stemBlobInflight: { url: string; promise: Promise<string> } | null = null
 async function ensureStemBlob(remoteUrl: string): Promise<string> {
   if (stemBlobUrl && stemBlobFor === remoteUrl) return stemBlobUrl
+  // 并发去重：切歌预载与滑杆切换同时取同一首时只发一次请求，
+  // 否则后到者 revoke 先到者正在播的 blob URL 会直接断声
+  if (stemBlobInflight?.url === remoteUrl) return stemBlobInflight.promise
   stemLoading.value = true
-  try {
+  const promise = (async () => {
     const blobUrl = await fetchAudioBlobUrl(remoteUrl)
-    if (stemBlobUrl) URL.revokeObjectURL(stemBlobUrl)
+    if (stemBlobUrl && stemBlobUrl !== blobUrl) URL.revokeObjectURL(stemBlobUrl)
     stemBlobUrl = blobUrl
     stemBlobFor = remoteUrl
     return blobUrl
-  } finally {
+  })()
+  stemBlobInflight = { url: remoteUrl, promise }
+  try { return await promise } finally {
+    if (stemBlobInflight?.promise === promise) stemBlobInflight = null
     stemLoading.value = false
   }
 }
-async function loadAudioSrc(src: string, pos: number, wasPlaying: boolean): Promise<void> {
-  audio.removeAttribute('crossorigin')
-  audio.src = src
+async function loadAudioSrc(el: HTMLAudioElement, src: string, pos: number, wasPlaying: boolean): Promise<void> {
+  el.removeAttribute('crossorigin')
+  el.src = src
   await new Promise<void>((resolve, reject) => {
     const timer = window.setTimeout(() => { cleanup(); reject(new Error('load timeout')) }, 20000)
     const onOk = () => { cleanup(); resolve() }
     const onErr = () => { cleanup(); reject(new Error('load error')) }
     const cleanup = () => {
       window.clearTimeout(timer)
-      audio.removeEventListener('canplay', onOk)
-      audio.removeEventListener('error', onErr)
+      el.removeEventListener('canplay', onOk)
+      el.removeEventListener('error', onErr)
     }
-    audio.addEventListener('canplay', onOk)
-    audio.addEventListener('error', onErr)
-    audio.load()
+    el.addEventListener('canplay', onOk)
+    el.addEventListener('error', onErr)
+    el.load()
   })
   if (pos > 0) {
-    try { audio.currentTime = Math.min(pos, Math.max(0, (audio.duration || pos) - 0.2)) } catch { /* 忽略 */ }
+    try { el.currentTime = Math.min(pos, Math.max(0, (el.duration || pos) - 0.2)) } catch { /* 忽略 */ }
   }
-  if (wasPlaying) { resumeStemCtx(); await audio.play() }
+  if (wasPlaying) { resumeStemCtx(); await el.play() }
 }
-/** 滑杆跨过原曲/分离边界时，把音源在直链与本地 blob 间无缝切换 */
-async function syncStemSource() {
+/** 滑杆跨过原曲/分离边界时在双元素间无缝切换（位置/播放态接续）：
+ *  进分离→blob 载入 stemAudio 后切过去、plainAudio 暂停留作退路；
+ *  回原曲→切回 plainAudio 的远程直链。任一方向失败都留在原元素继续出声，
+ *  绝不静音。已在分离元素上时拖动只改增益，即时生效。 */
+async function syncStemSource(opts: { quiet?: boolean; forcePlain?: boolean } = {}) {
   const token = ++stemReloadToken
   if (!current.value || !currentRemoteUrl) return
-  const needBlob = stemBalance.value !== 0
-  const isBlob = audio.src.startsWith('blob:')
-  if (needBlob === isBlob && (!needBlob || stemBlobFor === currentRemoteUrl)) return
+  const needStem = !opts.forcePlain && stemBalance.value !== 0
+  if (needStem && document.hidden) { stemBgSuspended = true; return } // 后台不进分离，回前台再切
+  if (needStem === (audio === stemAudio)) return
   const pos = audio.currentTime
-  const wasPlaying = !audio.paused
   try {
-    let src = currentRemoteUrl
-    if (needBlob) {
-      showToast('正在载入分离音频，稍等几秒…')
-      src = await ensureStemBlob(currentRemoteUrl)
-      if (token !== stemReloadToken) return // 期间又拖回原曲/换了歌，旧结果作废
+    if (needStem) {
+      if (!opts.quiet) showToast('正在载入分离音频，稍等几秒…')
+      const blobUrl = await ensureStemBlob(currentRemoteUrl)
+      if (token !== stemReloadToken || stemBalance.value === 0 || document.hidden) {
+        if (document.hidden && stemBalance.value !== 0) stemBgSuspended = true
+        return
+      }
+      ensureStemGraph(); applyStemGains()
+      await loadAudioSrc(stemAudio, blobUrl, pos, false)
+      if (token !== stemReloadToken || stemBalance.value === 0 || document.hidden) {
+        if (document.hidden && stemBalance.value !== 0) stemBgSuspended = true
+        return
+      }
+      // 切换瞬间重取位置/播放态：取回 blob 的几秒里用户可能已暂停/拖进度，
+      // 用开始时的快照会把暂停的歌擅自播起来、位置也倒退
+      const posNow = plainAudio.currentTime
+      const playingNow = !plainAudio.paused
+      if (Math.abs(stemAudio.currentTime - posNow) > 0.35) {
+        try { stemAudio.currentTime = posNow } catch { /* 忽略 */ }
+      }
+      audio = stemAudio
+      duration.value = stemAudio.duration || duration.value
+      progress.value = stemAudio.currentTime
+      // 先让新元素出声再停旧的：play 被拒时旧元素还在响，不留静音空窗
+      if (playingNow) {
+        try { resumeStemCtx(); await stemAudio.play() }
+        catch (e) { audio = plainAudio; throw e }
+      }
+      plainAudio.pause()
+      if (!opts.quiet) showToast(`分离已生效 · ${stemLabel.value}`)
+    } else {
+      // plain 的 src 必须是当前曲直链：旧曲残留 src 会切回上一首的声音
+      if (plainAudio.src !== currentRemoteUrl) {
+        await loadAudioSrc(plainAudio, currentRemoteUrl, pos, false)
+        if (token !== stemReloadToken || (!opts.forcePlain && stemBalance.value !== 0)) return
+      }
+      const posNow = stemAudio.currentTime
+      const playingNow = !stemAudio.paused
+      if (Math.abs(plainAudio.currentTime - posNow) > 0.35) {
+        try { plainAudio.currentTime = posNow } catch { /* 忽略 */ }
+      }
+      audio = plainAudio
+      duration.value = plainAudio.duration || duration.value
+      progress.value = plainAudio.currentTime
+      // 先 plain 出声再停 stem：后台切换 play 若被系统拒，分离声还在，
+      // 不会切成静音（catch 里也不清比例，仍留在 stem 继续播）
+      if (playingNow) {
+        try { await plainAudio.play() }
+        catch (e) { audio = stemAudio; throw e }
+      }
+      stemAudio.pause()
+      if (opts.forcePlain) void stemCtx?.suspend().catch(() => undefined) // 后台挂起声道图省电，回前台 resume
+      if (!opts.quiet) showToast('已回到原曲')
     }
-    await loadAudioSrc(src, pos, wasPlaying)
-    if (needBlob && token === stemReloadToken) showToast(`分离已生效 · ${stemLabel.value}`)
   } catch {
     if (token !== stemReloadToken) return
-    if (needBlob) {
+    if (needStem && audio !== stemAudio) {
       stemBalance.value = 0
       save('xmusic.stemBalance', 0)
       applyStemGains()
-      await loadAudioSrc(currentRemoteUrl, pos, wasPlaying).catch(() => undefined)
-      showToast('该音源取回失败，已恢复原曲播放')
+      showToast('该音源取回失败，已保持原曲播放')
     }
   }
 }
 function setStemBalance(v: number, immediate = false) {
   stemBalance.value = Math.max(-100, Math.min(100, Math.round(v)))
+  if (stemBalance.value === 0) stemBgSuspended = false
+  if (stemBalance.value !== 0 && !currentRemoteUrl && immediate) showToast('已记住比例，播放歌曲后分离自动生效')
   save('xmusic.stemBalance', stemBalance.value)
   if (stemBalance.value !== 0) ensureStemGraph()
   applyStemGains() // 已在 blob 上时拖动即时听见比例变化
@@ -404,7 +507,159 @@ const activeCharIndex = computed(() => {
 const stageChars = computed(() => current.value && currentLine.value
   ? lyricChars.value
   : Array.from(selected.value?.title ?? ''))
+/** 巨字自适应：短句顶满屏宽，长句自动收一档，永远占大半屏不溢出 */
+const lyricSizeVw = computed(() => {
+  const n = Math.max(lyricChars.value.length, 1)
+  return n <= 6 ? 20 : n <= 9 ? 17.5 : n <= 13 ? 14.5 : n <= 18 ? 12 : n <= 26 ? 10 : 8.6
+})
+const lyricStageStyle = computed(() => ({ '--lyr-size': `${lyricSizeVw.value}vw` } as Record<string, string>))
 
+/* 逐字版式轮换：每句换一种排布（弧线/散点/叠排/竖排），顺序按风格包错开，
+   同一句内稳定、换句才轮换；版式只改逐字 --vx/--vy/--vr/--vs 变量，
+   与运镜/逐字点亮叠加不冲突。 */
+type LyricVariant = 'arc' | 'scatter' | 'stack' | 'vertical'
+/* 每套一个签名版式（3/4 的行）+ 一个专属副版式（每 4 行一次）：
+   旧版四套轮换同一组四种版式，播几句就同脸（用户反馈三种重复换色） */
+const VARIANT_ORDER: Record<StylePackId, [LyricVariant, LyricVariant]> = {
+  slant: ['scatter', 'stack'],
+  misthand: ['vertical', 'arc'],
+  rhythm: ['stack', 'scatter'],
+  free: ['arc', 'vertical'],
+}
+const lineVariant = computed<LyricVariant>(() => {
+  const [main, sub] = VARIANT_ORDER[stylePack.value]
+  return Math.abs(currentLineIndex.value) % 4 === 3 ? sub : main
+})
+/** 确定性伪随机：同一句同一字位置稳定，不逐帧抖 */
+function seedRand(seed: number) {
+  const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453
+  return x - Math.floor(x)
+}
+function charVariantStyle(i: number, n: number): Record<string, string> {
+  const v = lineVariant.value
+  const t = n <= 1 ? 0.5 : i / (n - 1)
+  const seed = currentLineIndex.value * 97 + i * 13
+  if (v === 'arc') {
+    return {
+      '--vx': '0px',
+      '--vy': `${(-Math.sin(t * Math.PI) * 0.42).toFixed(3)}em`,
+      '--vr': `${((t - 0.5) * 26).toFixed(1)}deg`,
+      '--vs': (1 + Math.sin(t * Math.PI) * 0.16).toFixed(3),
+    }
+  }
+  if (v === 'scatter') {
+    return {
+      '--vx': `${((seedRand(seed) - 0.5) * 0.22).toFixed(3)}em`,
+      '--vy': `${((seedRand(seed + 1) - 0.5) * 0.72).toFixed(3)}em`,
+      '--vr': `${((seedRand(seed + 2) - 0.5) * 30).toFixed(1)}deg`,
+      '--vs': (0.82 + seedRand(seed + 3) * 0.5).toFixed(3),
+    }
+  }
+  if (v === 'stack') {
+    return {
+      '--vx': `${(i % 2 ? 0.1 : -0.06).toFixed(2)}em`,
+      '--vy': `${((i % 3) - 1) * 0.14}em`,
+      '--vr': `${(i % 2 ? 2.5 : -2.5)}deg`,
+      '--vs': (i % 4 === 0 ? 1.22 : 0.94).toFixed(2),
+    }
+  }
+  return { '--vx': '0px', '--vy': '0px', '--vr': '0deg', '--vs': '1' } // vertical 由容器 writing-mode 实现
+}
+/** 逐字样式缓存：progress 每 0.2s 触发整树重渲染时不再逐字重算伪随机/拼对象 */
+const CHAR_DELAY: Record<StylePackId, number> = { slant: 60, misthand: 70, rhythm: 45, free: 40 }
+const charStyles = computed(() => lyricChars.value.map((_, i) => ({
+  ...charVariantStyle(i, lyricChars.value.length),
+  '--i': i, '--n': lyricChars.value.length,
+  animationDelay: `${i * CHAR_DELAY[stylePack.value]}ms`,
+})))
+const tokenStyles = computed(() => splitTokens.value.map((_, i) => ({
+  '--rot': `${i % 2 ? 3 : -4}deg`, '--ty': `${(i % 3) * 8}px`,
+  ...charVariantStyle(i, splitTokens.value.length),
+  '--i': i, '--n': splitTokens.value.length,
+  animationDelay: `${i * 60}ms`,
+})))
+/** 粒子层：12 颗雾尘，位置/大小/时延确定性生成，播放时漂移 */
+const particles = computed(() => Array.from({ length: 12 }, (_, i) => ({
+  left: `${(seedRand(i * 7 + 1) * 94 + 3).toFixed(1)}%`,
+  top: `${(seedRand(i * 7 + 2) * 88 + 4).toFixed(1)}%`,
+  size: `${(2 + seedRand(i * 7 + 3) * 4).toFixed(1)}px`,
+  delay: `${(seedRand(i * 7 + 4) * 6).toFixed(2)}s`,
+  dur: `${(5 + seedRand(i * 7 + 5) * 6).toFixed(2)}s`,
+  op: (0.25 + seedRand(i * 7 + 6) * 0.55).toFixed(2),
+})))
+
+/* ---------- 3.1 歌词运镜引擎 ----------
+   rAF 逐帧读 audio.currentTime 算当前行进度（timeupdate 只有 ~4Hz，
+   逐字必然跳格），直接写 CSS 变量不触发 Vue 重渲染：
+   --line-p 行进度驱动逐字点亮/放大（CSS calc），--cam-* 驱动整句
+   镜头（推/摇/斜移，四套方向不同），背景反向视差。镜头状态逐帧
+   lerp 逼近目标，换行时镜头连续滑动不跳变；暂停即停帧省电。 */
+const appEl = ref<HTMLElement | null>(null)
+const bgEl = ref<HTMLElement | null>(null)
+const camEl = ref<HTMLElement | null>(null)
+const echoEl = ref<HTMLElement | null>(null)
+let camRaf = 0
+let camLastTs = 0
+let camLineIdx = -1
+watch(currentLineIndex, (idx) => { camLineIdx = idx }, { immediate: true })
+const cam = { x: 0, y: 0, s: 1, r: 0 }
+function cameraTarget(pack: StylePackId, p: number) {
+  switch (pack) {
+    case 'slant': return { x: -34 + 62 * p, y: 20 - 38 * p, s: 1.0 + 0.16 * p, r: -2 + 3.2 * p }
+    case 'misthand': return { x: 12 - 24 * p, y: 30 - 58 * p, s: 0.98 + 0.1 * p, r: 0.8 - 1.6 * p }
+    case 'rhythm': return { x: -22 + 44 * p, y: 10 - 20 * p, s: 1.02 + 0.09 * Math.sin(p * Math.PI * 4) + 0.06 * p, r: -1.2 + 2.4 * p }
+    default: return { x: -14 + 28 * p, y: 24 - 44 * p, s: 0.96 + 0.24 * p, r: -0.6 + 1.2 * p }
+  }
+}
+function cameraVisible() {
+  return !document.hidden && !panel.value
+    && (view.value === 'now' || fusionMode.value === 'stage')
+}
+function cameraFrame(ts = 0) {
+  camRaf = 0
+  // 主页封面墙/面板打开/后台时歌词舞台不可见：停帧，别空转 rAF 烧 GPU
+  if (!cameraVisible()) { camLastTs = 0; return }
+  // 限 60fps：ProMotion 120Hz 下逐帧写样式成本翻倍，运镜 60 已丝滑
+  if (playing.value && ts && camLastTs && ts - camLastTs < 15) {
+    camRaf = requestAnimationFrame(cameraFrame)
+    return
+  }
+  const dt = camLastTs && ts ? Math.min(100, ts - camLastTs) : 16.7
+  camLastTs = ts
+  const line = camLineIdx >= 0 ? lyrics.value[camLineIdx] : undefined
+  let p = 0
+  if (line && current.value) {
+    const start = line.timeMs
+    const end = lyrics.value[camLineIdx + 1]?.timeMs ?? start + 4000
+    p = Math.max(0, Math.min(1, (audio.currentTime * 1000 - start) / Math.max(600, end - start)))
+  }
+  const reduced = reducedMotion()
+  const t = cameraTarget(stylePack.value, reduced ? 0.5 : p)
+  // dt 校正的 lerp：60/120Hz 收敛速度一致；暂停/seek 时一帧到位不拖尾
+  const k = reduced || !playing.value ? 1 : 1 - Math.exp(-dt / 300)
+  cam.x += (t.x - cam.x) * k; cam.y += (t.y - cam.y) * k
+  cam.s += (t.s - cam.s) * k; cam.r += (t.r - cam.r) * k
+  // 只写运镜层自身：旧版把 7 个 CSS 变量写在根 .app 上，WebKit 每帧
+  // 对整棵子树做样式失效/重算（封面墙、面板全陪跑），是掉帧主因
+  const layer = camEl.value
+  if (layer) {
+    layer.style.setProperty('--line-p', p.toFixed(4))
+    const tilt = stylePack.value === 'slant' && !reduced
+      ? ` perspective(900px) rotateX(${(6 - p * 10).toFixed(2)}deg) rotateY(${(-12 + p * 20).toFixed(2)}deg)` : ''
+    layer.style.transform = `translate3d(${cam.x.toFixed(2)}px,${cam.y.toFixed(2)}px,0) scale(${cam.s.toFixed(4)}) rotate(${cam.r.toFixed(3)}deg)${tilt}`
+  }
+  if (bgEl.value) {
+    bgEl.value.style.transform = `translate3d(${(-cam.x * 0.45).toFixed(2)}px,${(-cam.y * 0.45).toFixed(2)}px,0) scale(1.06)`
+  }
+  if (echoEl.value) {
+    echoEl.value.style.transform = `translate(calc(-50% + ${(-cam.x * 0.55).toFixed(2)}px),calc(-50% + ${(-cam.y * 0.55).toFixed(2)}px)) scale(1.18)`
+  }
+  if (playing.value) camRaf = requestAnimationFrame(cameraFrame)
+  else camLastTs = 0
+}
+function startCameraLoop() {
+  if (!camRaf && cameraVisible()) camRaf = requestAnimationFrame(cameraFrame)
+}
 function fmt(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) sec = 0
   const m = Math.floor(sec / 60)
@@ -414,6 +669,7 @@ function fmt(sec: number): string {
 
 async function playSong(song: Song, list: Song[]) {
   unlockAudio()
+  if (current.value?.id !== song.id) pendingResumeSec = 0
   queue.value = list
   queueIndex.value = list.findIndex((s) => s.id === song.id)
   selected.value = song
@@ -423,6 +679,9 @@ async function playSong(song: Song, list: Song[]) {
 let loadToken = 0
 async function loadAndPlay(song: Song, opts: { force?: boolean; skipDirect?: boolean; retried?: boolean } = {}) {
   const token = ++loadToken
+  ++stemReloadToken // 作废上一首未完成的分离切换，防它切到新歌头上
+  currentRemoteUrl = ''
+  plainAudio.pause(); stemAudio.pause()
   loadingTrack.value = true
   lyrics.value = []
   progress.value = 0
@@ -435,25 +694,18 @@ async function loadAndPlay(song: Song, opts: { force?: boolean; skipDirect?: boo
       return
     }
     currentRemoteUrl = resolved.url
-    audio.removeAttribute('crossorigin')
-    if (stemBalance.value !== 0) {
-      // 分离开启时整首取回本地 blob 再播（CDN 无 CORS，直链进 WebAudio 必静音）
-      ensureStemGraph()
-      try {
-        showToast('正在载入分离音频，稍等几秒…')
-        audio.src = await ensureStemBlob(resolved.url)
-        if (token !== loadToken) return
-      } catch {
-        if (token !== loadToken) return
-        stemBalance.value = 0
-        save('xmusic.stemBalance', 0)
-        applyStemGains()
-        audio.src = resolved.url
-        showToast('该音源取回失败，已恢复原曲播放')
-      }
-    } else {
-      audio.src = resolved.url
-    }
+    // 锁屏/灵动岛元数据与歌词不等 play() 成功：NotAllowedError 时也要齐全
+    updateMediaSession(song)
+    getLyrics(song, cookies).then((lines) => {
+      if (token === loadToken && current.value?.id === song.id) lyrics.value = lines
+    })
+    // 分离开启也不阻塞出声：先 plainAudio 直链立即播，blob 取回后
+    // syncStemSource 无缝切到 stemAudio（旧版等整首下载完才出声，
+    // 且给 plain 设 src+preload 还会平行再下载一遍整首）
+    const stemPending = stemBalance.value !== 0
+    audio = plainAudio
+    plainAudio.removeAttribute('crossorigin')
+    plainAudio.src = resolved.url
     try {
       await audio.play()
     } catch (e) {
@@ -462,14 +714,16 @@ async function loadAndPlay(song: Song, opts: { force?: boolean; skipDirect?: boo
       if (name === 'NotAllowedError') {
         // 直链已就绪只差手势：保留 src，用户点播放键即播，不再报笼统失败
         showToast('已载入，点播放键开始')
+        if (stemPending) void syncStemSource({ quiet: true }) // 先把分离 blob 预载好，点播放直接是分离声
         return
       }
-      if (stemBalance.value !== 0 && audio.src.startsWith('blob:')) {
+      if (stemBalance.value !== 0 && audio === stemAudio) {
         stemBalance.value = 0
         save('xmusic.stemBalance', 0)
         applyStemGains()
-        audio.src = resolved.url
-        await audio.play()
+        audio = plainAudio
+        plainAudio.src = resolved.url
+        await plainAudio.play()
         showToast('分离播放失败，已恢复原曲')
       } else if (!opts.retried) {
         // 直链过期/CDN 拒播：作废缓存换一条新链（优先聚合另一平台）再试一次
@@ -493,10 +747,11 @@ async function loadAndPlay(song: Song, opts: { force?: boolean; skipDirect?: boo
       }
       return
     }
-    updateMediaSession(song)
-    getLyrics(song, cookies).then((lines) => {
-      if (current.value?.id === song.id) lyrics.value = lines
-    })
+    if (pendingResumeSec > 3 && song.durationSec > pendingResumeSec + 5) {
+      try { audio.currentTime = pendingResumeSec; progress.value = pendingResumeSec } catch { /* 忽略 */ }
+    }
+    pendingResumeSec = 0
+    if (stemPending) void syncStemSource({ quiet: true })
   } catch (e) {
     if (token === loadToken) {
       const code = audio.error?.code
@@ -518,6 +773,7 @@ function togglePlay() {
     return
   }
   if (!audio.paused) { audio.pause(); return }
+  if (audio.ended) { try { audio.currentTime = 0 } catch { /* 忽略 */ } }
   // 上次解析失败/直链失效时 src 为空或已报错：重新走完整解析链，而不是对空元素 play
   if (!audio.src || audio.src.startsWith('data:') || audio.error) {
     void loadAndPlay(current.value, { force: !!audio.error })
@@ -547,6 +803,7 @@ function tapStage() {
   enterStage()
 }
 function next(auto = false) {
+  if (!auto) unlockAudio()
   if (!queue.value.length) {
     // 还没开始播放时，左右滑只是移动焦点
     if (peekNext.value) selected.value = peekNext.value
@@ -571,6 +828,7 @@ function next(auto = false) {
   loadAndPlay(song)
 }
 function prev() {
+  unlockAudio()
   if (!queue.value.length) {
     if (peekPrev.value) selected.value = peekPrev.value
     return
@@ -582,11 +840,31 @@ function prev() {
   loadAndPlay(song)
 }
 function seek(e: Event) {
-  const v = Number((e.target as HTMLInputElement).value)
-  audio.currentTime = v
+  const raw = Number((e.target as HTMLInputElement).value)
+  if (!Number.isFinite(raw)) return
+  const v = Math.max(0, duration.value > 0 ? Math.min(raw, duration.value) : raw)
+  try { audio.currentTime = v } catch { /* 忽略 */ }
   progress.value = v
+  updatePositionState()
+  pushAndroidMedia(true)
+  startCameraLoop() // 暂停拖进度时歌词运镜一帧到位
 }
 
+/** 锁屏进度条靠 positionState 推算：不给它，锁屏只显示歌名没有进度/拖动 */
+function updatePositionState() {
+  try {
+    if (!('mediaSession' in navigator)) return
+    navigator.mediaSession.playbackState = playing.value ? 'playing' : 'paused'
+    const dur = audio.duration || duration.value
+    if (dur > 0 && Number.isFinite(dur) && navigator.mediaSession.setPositionState) {
+      navigator.mediaSession.setPositionState({
+        duration: dur,
+        position: Math.min(Math.max(0, audio.currentTime || progress.value), dur),
+        playbackRate: audio.playbackRate || 1,
+      })
+    }
+  } catch { /* 忽略 */ }
+}
 function updateMediaSession(song: Song) {
   try {
     if (!('mediaSession' in navigator)) return
@@ -598,6 +876,19 @@ function updateMediaSession(song: Song) {
     navigator.mediaSession.setActionHandler('pause', () => audio.pause())
     navigator.mediaSession.setActionHandler('nexttrack', () => next())
     navigator.mediaSession.setActionHandler('previoustrack', () => prev())
+    navigator.mediaSession.setActionHandler('seekto', (d) => {
+      if (d.seekTime != null) {
+        try { audio.currentTime = d.seekTime } catch { /* 忽略 */ }
+        progress.value = d.seekTime
+        updatePositionState()
+      }
+    })
+    navigator.mediaSession.setActionHandler('seekbackward', (d) => {
+      try { audio.currentTime = Math.max(0, audio.currentTime - (d.seekOffset || 10)) } catch { /* 忽略 */ }
+    })
+    navigator.mediaSession.setActionHandler('seekforward', (d) => {
+      try { audio.currentTime = audio.currentTime + (d.seekOffset || 10) } catch { /* 忽略 */ }
+    })
   } catch { /* 忽略 */ }
 }
 
@@ -606,26 +897,86 @@ function updateMediaSession(song: Song) {
    Widget 扩展源码在 ios/XmusicWidget/（需在 Xcode 里加 target，见 docs）。
    非原生环境（安卓/Web 预览）静默跳过，界面内的灵动岛形态照常工作。 */
 interface DynamicIslandPlugin {
-  update(opts: { title: string; artist: string; album: string; coverUrl: string; playing: boolean }): Promise<void>
+  update(opts: { title: string; artist: string; album: string; coverUrl: string; playing: boolean; lyric: string; progress: number; position: number; duration: number; updatedAt: number }): Promise<void>
   end(): Promise<void>
   consumePendingOpen(): Promise<{ pending: boolean }>
   addListener(event: 'openNow', cb: () => void): Promise<{ remove: () => void }>
 }
 const dynamicIsland = registerPlugin<DynamicIslandPlugin>('DynamicIsland')
-watch([current, playing], () => {
+let islandLastPush = 0
+function pushIsland(force = false) {
   if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'ios') return
+  const nowMs = Date.now()
+  if (!force && nowMs - islandLastPush < 900) return
+  islandLastPush = nowMs
   const song = current.value
   const call = song
-    ? dynamicIsland.update({ title: song.title, artist: song.artist, album: song.album, coverUrl: song.coverUrl, playing: playing.value })
+    ? dynamicIsland.update({
+        title: song.title, artist: song.artist, album: song.album, coverUrl: song.coverUrl,
+        playing: playing.value, lyric: currentLine.value?.text ?? '',
+        progress: duration.value > 0 ? Math.min(1, progress.value / duration.value) : 0,
+        position: audio.currentTime || progress.value,
+        duration: audio.duration || duration.value || 0,
+        updatedAt: Date.now() / 1000,
+      })
     : dynamicIsland.end()
   call.catch(() => { /* 原生扩展未接入时忽略 */ })
-})
+}
+/* ---------- 安卓媒体前台服务 / 通知桥 ----------
+   原生 PlaybackService（framework MediaSession + mediaPlayback 前台
+   服务）负责后台保活与通知栏媒体卡，声音仍由 WebView 出；这里推
+   状态、收通知/MediaSession 控制回流。非安卓静默跳过。 */
+interface MediaPlaybackPlugin {
+  update(opts: { title: string; artist: string; album: string; coverUrl: string; playing: boolean; position: number; duration: number }): Promise<void>
+  stop(): Promise<void>
+  addListener(event: 'action', cb: (d: { action: string; seekTime: number }) => void): Promise<{ remove: () => void }>
+}
+const mediaPlayback = registerPlugin<MediaPlaybackPlugin>('MediaPlayback')
+const isAndroidNative = () => Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android'
+let androidMediaLastPush = 0
+function pushAndroidMedia(force = false) {
+  if (!isAndroidNative()) return
+  const nowMs = Date.now()
+  if (!force && nowMs - androidMediaLastPush < 900) return
+  androidMediaLastPush = nowMs
+  const song = current.value
+  const call = song
+    ? mediaPlayback.update({
+        title: song.title, artist: song.artist, album: song.album, coverUrl: song.coverUrl,
+        playing: playing.value,
+        position: audio.currentTime || progress.value,
+        duration: audio.duration || duration.value || 0,
+      })
+    : mediaPlayback.stop()
+  call.catch(() => { /* 原生插件未接入时忽略，WebView MediaSession 兜底 */ })
+}
+if (isAndroidNative()) {
+  mediaPlayback.addListener('action', (d) => {
+    if (d.action === 'play') {
+      if (!current.value) { if (selected.value) playSong(selected.value, wallTracks.value) }
+      else if (audio.paused) audio.play().catch(() => { if (current.value) void loadAndPlay(current.value, { force: true }) })
+    } else if (d.action === 'pause' || d.action === 'stop') {
+      audio.pause()
+    } else if (d.action === 'next') next()
+    else if (d.action === 'prev') prev()
+    else if (d.action === 'seek' && Number.isFinite(d.seekTime)) {
+      try { audio.currentTime = d.seekTime } catch { /* 忽略 */ }
+      progress.value = d.seekTime
+      updatePositionState()
+    }
+    pushAndroidMedia(true)
+  }).catch(() => undefined)
+}
+watch([current, playing, currentLineIndex], () => { pushIsland(true); pushAndroidMedia(true) })
+watch(() => Math.floor(progress.value / 5), () => { pushIsland(); pushAndroidMedia() })
 /* 点按灵动岛/锁屏横幅经 xmusic://now 回到 App：直接落到播放页。
    热启动走 openNow 事件，冷启动深链暂存在原生侧，挂载后取走。 */
 function openNowFromIsland() {
   dynamicIsland.consumePendingOpen().catch(() => undefined) // 清原生 pending，防下次启动误跳
   closePanel()
-  if (current.value) { view.value = 'now'; wakeChrome() }
+  if (!current.value && !selected.value && wallTracks.value.length) selected.value = wallTracks.value[0]
+  view.value = 'now'
+  wakeChrome()
 }
 if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'ios') {
   dynamicIsland.addListener('openNow', openNowFromIsland).catch(() => undefined)
@@ -742,6 +1093,7 @@ const remoteLoading = ref(false)
 const remoteSelected = ref<Set<string>>(new Set())
 const importingSelected = ref(false)
 const importProgress = ref('')
+const syncError = ref('')
 const syncLoggedIn = computed(() => !!cookies[syncPlatform.value])
 const remoteKey = (r: RemotePlaylist) => `${r.platform}:${r.remoteId}`
 const alreadyImported = (r: RemotePlaylist) => playlists.value.some((p) => p.id === remoteKey(r))
@@ -753,8 +1105,16 @@ function stopQrPoll() {
 }
 let qrGeneration = 0
 let qrErrorStreak = 0
-async function startQr() {
+/* 过期自动刷新上限（与桌面 QR_AUTO_REFRESH_MAX 同步）：服务端若对每张
+   新码都立刻回过期，旧版无限刷码打接口且用户永远扫不上；连刷 3 次
+   仍过期就停下，留手动「刷新二维码」与粘贴 Cookie 出路。
+   manual=用户主动取码（重置计数）/ expired=过期自动刷新（计数递增后
+   调用）/ error=换票失败自动刷新（不重置过期计数，防两种失败交替绕过上限） */
+const QR_AUTO_REFRESH_MAX = 3
+let qrAutoRefresh = 0
+async function startQr(mode: 'manual' | 'expired' | 'error' = 'manual') {
   stopQrPoll()
+  if (mode === 'manual') qrAutoRefresh = 0
   const gen = ++qrGeneration
   qrBusy.value = true
   qrImage.value = ''
@@ -765,7 +1125,9 @@ async function startQr() {
     if (gen !== qrGeneration || panel.value !== 'sync' || syncPlatform.value !== platform) return
     qrSession = session
     qrImage.value = img
-    qrMsg.value = '等待扫码'
+    qrMsg.value = mode === 'expired'
+      ? `二维码已自动刷新（${qrAutoRefresh}/${QR_AUTO_REFRESH_MAX}），请重新扫码`
+      : '等待扫码'
     qrTimer = window.setInterval(() => { void pollQr() }, 1500)
     void pollQr()
   } catch (err) {
@@ -788,12 +1150,21 @@ async function pollQr() {
       cookies[sess.platform] = out.cookie
       save('xmusic.cookies', { qq: cookies.qq, netease: cookies.netease })
       qrErrorStreak = 0
+      qrAutoRefresh = 0
       stopQrPoll()
       qrImage.value = ''
       showToast(`${sess.platform === 'qq' ? 'QQ 音乐' : '网易云'}登录成功，正在同步歌单列表`)
-      if (syncPlatform.value === sess.platform) await loadRemoteList()
+      if (syncPlatform.value === sess.platform && panel.value === 'sync') await loadRemoteList()
     } else if (out.state === 'expired') {
-      await startQr() // 过期自动刷新，不用手动点
+      if (qrAutoRefresh < QR_AUTO_REFRESH_MAX) {
+        qrAutoRefresh += 1
+        qrMsg.value = `二维码已过期，正在自动刷新（${qrAutoRefresh}/${QR_AUTO_REFRESH_MAX}）…`
+        await startQr('expired') // 过期自动刷新，不用手动点（上限内）
+      } else {
+        stopQrPoll()
+        qrImage.value = ''
+        qrMsg.value = '二维码多次过期，请点刷新二维码重试'
+      }
     } else if (out.state === 'error') {
       // 授权已消费/换票失败时旧码已死：自动刷新新码重扫（连错 3 次停下，
       // 保留手动刷新与粘贴 Cookie，避免无限循环刷码）
@@ -802,7 +1173,7 @@ async function pollQr() {
       if (qrErrorStreak <= 2 && panel.value === 'sync') {
         const platform = sess.platform
         window.setTimeout(() => {
-          if (panel.value === 'sync' && syncPlatform.value === platform && !cookies[platform]) void startQr()
+          if (panel.value === 'sync' && syncPlatform.value === platform && !cookies[platform]) void startQr('error')
         }, 1600)
       } else {
         qrImage.value = ''
@@ -814,25 +1185,45 @@ async function pollQr() {
     qrPolling = false
   }
 }
+let remoteLoadToken = 0
 async function loadRemoteList() {
   const platform = syncPlatform.value
+  const token = ++remoteLoadToken
   remoteLoading.value = true
+  syncError.value = ''
   remoteList.value = []
   remoteSelected.value = new Set()
   try {
     const list = await fetchRemotePlaylists(platform, cookies[platform])
-    if (syncPlatform.value !== platform) return
+    if (token !== remoteLoadToken || syncPlatform.value !== platform) return
     remoteList.value = list
     // 默认勾选尚未导入的，已导入的不重复勾（可手动勾选更新）
     remoteSelected.value = new Set(
       remoteList.value.filter((r) => !alreadyImported(r)).map(remoteKey))
   } catch (err) {
-    showToast(err instanceof Error ? err.message : '歌单列表同步失败')
+    if (token !== remoteLoadToken) return
+    // 登录态过期时给明确出路（界面有重新扫码按钮），不只弹一闪而过的 toast
+    syncError.value = err instanceof Error ? err.message : '歌单列表同步失败'
+    showToast(syncError.value)
   } finally {
-    remoteLoading.value = false
+    if (token === remoteLoadToken) remoteLoading.value = false
   }
 }
+function logoutSync() {
+  cookies[syncPlatform.value] = ''
+  save('xmusic.cookies', { qq: cookies.qq, netease: cookies.netease })
+  remoteList.value = []
+  remoteSelected.value = new Set()
+  syncError.value = ''
+  void startQr()
+}
+function saveCookieAndSync() {
+  save('xmusic.cookies', { qq: cookies.qq, netease: cookies.netease })
+  if (!cookies.qq && !cookies.netease) { showToast('还没填 Cookie：先扫码登录，或粘贴本人 Cookie'); return }
+  openSync(cookies.qq ? 'qq' : 'netease')
+}
 function openSync(platform?: 'qq' | 'netease') {
+  if (importingSelected.value) { showToast('正在导入歌单，稍等完成'); return }
   if (platform) syncPlatform.value = platform
   panel.value = 'sync'
   qrErrorStreak = 0
@@ -840,13 +1231,14 @@ function openSync(platform?: 'qq' | 'netease') {
   else void startQr()
 }
 function switchSyncPlatform(platform: 'qq' | 'netease') {
-  if (syncPlatform.value === platform) return
+  if (syncPlatform.value === platform || importingSelected.value) return
   syncPlatform.value = platform
   remoteList.value = []
   openSync(platform)
 }
 watch(panel, (v) => { if (v !== 'sync') stopQrPoll() })
 function toggleRemote(r: RemotePlaylist) {
+  if (importingSelected.value) return
   const next = new Set(remoteSelected.value)
   const k = remoteKey(r)
   if (next.has(k)) next.delete(k); else next.add(k)
@@ -865,9 +1257,11 @@ async function importSelected() {
         const playlist = r.platform === 'qq'
           ? await fetchQqPlaylist(r.remoteId, cookies.qq)
           : await fetchNeteasePlaylist(r.remoteId, cookies.netease)
+        if (!playlist.tracks.length) throw new Error('empty')
         const exist = playlists.value.findIndex((p) => p.id === playlist.id)
         if (exist >= 0) playlists.value.splice(exist, 1, playlist)
         else playlists.value.unshift(playlist)
+        save('xmusic.playlists', playlists.value) // 逐个落盘，中途杀进程不丢已导入的
         if (!firstId) firstId = playlist.id
         ok++
       } catch { /* 单个失败跳过，最后汇总 */ }
@@ -880,7 +1274,7 @@ async function importSelected() {
     showToast(ok === chosen.length
       ? `已导入 ${ok} 个歌单，点封面即可播放`
       : `已导入 ${ok}/${chosen.length} 个歌单，其余拉取失败可重试`)
-    if (ok) closePanel()
+    if (ok && panel.value === 'sync') closePanel()
   } finally {
     importingSelected.value = false
     importProgress.value = ''
@@ -958,14 +1352,35 @@ function initial(song: Song) { return (song.title || '♪').slice(0, 1) }
 function pad(n: number) { return String(n).padStart(2, '0') }
 
 onMounted(() => {
+  if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'ios') {
+    dynamicIsland.consumePendingOpen()
+      .then((r) => { if (r.pending) openNowFromIsland() })
+      .catch(() => undefined)
+  }
   if (wallTracks.value.length && !selected.value) selected.value = wallTracks.value[0]
-  audio.style.display = 'none'
-  document.body.appendChild(audio)
+  for (const el of [plainAudio, stemAudio]) { el.style.display = 'none'; document.body.appendChild(el) }
+  if (current.value) { duration.value = current.value.durationSec; progress.value = pendingResumeSec }
   // 截图扫码要切到 QQ/网易云 App 确认，期间 WebView 定时器被系统冻结；
   // 切回前台立刻轮询一次，授权结果马上落地，不等 interval 慢慢恢复
   document.addEventListener('visibilitychange', () => {
-    resumeStemCtx()
-    if (document.visibilityState === 'visible' && panel.value === 'sync' && qrSession) void pollQr()
+    if (document.visibilityState === 'hidden') {
+      // 分离后台切 plain 保活（比例保留）；在途的进分离切换被 token 作废。
+      // 暂停中也切：锁屏点播放走的是 plain 直链，不依赖被挂起的声道图。
+      if (stemBalance.value !== 0 && current.value && currentRemoteUrl) {
+        stemBgSuspended = true
+        void syncStemSource({ quiet: true, forcePlain: true })
+      }
+      pushAndroidMedia(true) // 进后台前把最新位置/状态钉进媒体通知
+      return
+    }
+    if (stemBgSuspended && stemBalance.value !== 0 && current.value && currentRemoteUrl) {
+      stemBgSuspended = false
+      void syncStemSource({ quiet: true }) // 回前台自动恢复分离比例
+    } else {
+      resumeStemCtx()
+    }
+    startCameraLoop()
+    if (panel.value === 'sync' && qrSession) void pollQr()
   })
   window.addEventListener('focus', () => {
     if (panel.value === 'sync' && qrSession) void pollQr()
@@ -980,10 +1395,10 @@ onMounted(() => {
 
 <template>
   <div v-if="splashOn" class="splash"><img :src="bunnyIcon" alt=""/><p>XMUSIC</p></div>
-  <div class="app" :class="[`pack-${stylePack}`, `view-${view}`, `state-${homeState}`, { 'chrome-idle': chromeIdle, contracting }]"
+  <div ref="appEl" class="app" :class="[`pack-${stylePack}`, `view-${view}`, `state-${homeState}`, { 'chrome-idle': chromeIdle, contracting }]"
     @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @touchcancel.passive="pressEnd" @click.capture="onClickCapture">
     <!-- 背景层：焦点封面雾化溶解为氛围（舞台态更淡，只留歌词） -->
-    <div class="bg" :style="selected && coverOk(selected) ? coverStyle(selected) : {}" />
+    <div ref="bgEl" class="bg" :style="selected && coverOk(selected) ? coverStyle(selected) : {}" />
     <div class="bg-veil" />
 
     <!-- 拾音灯边缘光：播放时四边随强调色呼吸（今晚抖音学习融入，不占布局） -->
@@ -1210,70 +1625,90 @@ onMounted(() => {
         : '点墙选歌 · 点中央卡放大播放' }} · 左右滑切歌</p>
     </main>
 
-    <!-- ===== 播放页：一句歌词 ===== -->
+    <!-- ===== 播放页重排（3.1）：顶栏 / 曲目条 / 巨字歌词运镜舞台 / 底部控制舱 ===== -->
     <main v-show="view === 'now'" class="now" :class="{ contracting }">
       <header class="now-top">
         <button class="now-back" aria-label="返回主页" @click="exitStage">⌄ 返回</button>
         <button class="pack-name" @click="openPanel('styles')">{{ packName }} ⌄</button>
       </header>
-      <div v-if="current" class="stage" :class="{ 'stage-fusion': fusionMode === 'stage' }" :key="stylePack + fusionMode"
+      <div v-if="current" class="now-meta">
+        <span class="now-meta-cover" :class="{ spin: playing }" :style="coverStyle(current)" />
+        <span class="now-meta-text">
+          <b>{{ current.title }}</b>
+          <small>{{ current.artist }}<template v-if="current.album"> · {{ current.album }}</template></small>
+        </span>
+        <button class="mode-btn" @click="cyclePlayMode">{{ PLAY_MODE_ICONS[playMode] }} {{ PLAY_MODE_LABELS[playMode].slice(0, 2) }}</button>
+      </div>
+      <div v-if="current" class="stage" :class="{ 'stage-fusion': fusionMode === 'stage' }"
+        :key="stylePack + fusionMode" :style="lyricStageStyle"
         @touchstart.passive="pressStart($event, current)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
         @mousedown="pressStart($event, current)" @mouseup="pressEnd" @mouseleave="pressEnd">
         <div v-if="coverOk(current)" class="now-glow" :style="coverStyle(current)" aria-hidden="true" />
+        <!-- 粒子雾尘层（景深最前） -->
+        <span class="particles" :class="{ on: playing }" aria-hidden="true">
+          <i v-for="(pt, i) in particles" :key="i"
+            :style="{ left: pt.left, top: pt.top, width: pt.size, height: pt.size, animationDelay: pt.delay, animationDuration: pt.dur, opacity: pt.op }" />
+        </span>
+        <!-- HUD：取景框四角 + 行号/时码/分离状态，静止时退到极淡 -->
+        <span class="hud" aria-hidden="true">
+          <i class="hud-corner tl" /><i class="hud-corner tr" /><i class="hud-corner bl" /><i class="hud-corner br" />
+          <span class="hud-tl">XMUSIC · {{ packName }}</span>
+          <span class="hud-tr">{{ currentLineIndex >= 0 ? pad(currentLineIndex + 1) : '--' }} / {{ pad(lyrics.length) }}</span>
+          <span class="hud-bl">{{ fmt(progress) }} / {{ fmt(duration) }}</span>
+          <span class="hud-br">{{ stemLabel }}</span>
+        </span>
+        <!-- 景深回声层：当前句放大模糊的色差残影，反向视差 -->
+        <p v-if="currentLine" ref="echoEl" class="lyric-echo" :key="'echo-' + currentLineIndex" aria-hidden="true">{{ currentLine.text }}</p>
         <template v-if="stylePack === 'rhythm'">
           <div class="rhythm-bar" aria-hidden="true" />
           <span class="poster-bars now-bars" :class="{ on: playing }" aria-hidden="true"><i v-for="n in 12" :key="n" :style="{ animationDelay: `${n * 80}ms` }" /></span>
         </template>
         <div v-if="stylePack === 'slant'" class="slant-rule" aria-hidden="true" />
         <p v-if="stylePack === 'misthand'" class="mist-vertical now-vertical">{{ current.artist }}</p>
+        <p class="stage-dim" :class="{ 'mist-dim': stylePack === 'misthand' }">{{ prevLine?.text ?? '' }}</p>
 
-        <template v-if="stylePack === 'slant'">
-          <p class="stage-dim">{{ prevLine?.text ?? '' }}</p>
-          <div class="split" :key="currentLineIndex">
-            <span v-for="(t, i) in splitTokens" :key="i" class="split-token"
-              :class="{ key: i === Math.floor(splitTokens.length / 2) }"
-              :style="{ '--rot': `${i % 2 ? 3 : -4}deg`, '--ty': `${(i % 3) * 8}px`, animationDelay: `${i * 60}ms` }">{{ t }}</span>
-          </div>
-          <p class="stage-dim">{{ nextLine?.text ?? '' }}</p>
-        </template>
-        <template v-else-if="stylePack === 'misthand'">
-          <p class="stage-dim mist-dim">{{ prevLine?.text ?? '' }}</p>
-          <div class="mist-lyric" :key="currentLineIndex">
-            <span v-for="(ch, i) in lyricChars" :key="i" class="mist-ch"
-              :class="{ sung: !currentLine || i < activeCharIndex, active: i === activeCharIndex && playing }"
-              :style="{ animationDelay: `${i * 70}ms` }">{{ ch }}</span>
-          </div>
-          <p v-if="currentLine?.translation" class="stage-trans mist-dim">{{ currentLine.translation }}</p>
-          <p class="stage-dim mist-dim">{{ nextLine?.text ?? '' }}</p>
-        </template>
-        <template v-else-if="stylePack === 'free' && lyricMode === 'framed'">
-          <p class="stage-dim">{{ prevLine?.text ?? '' }}</p>
-          <div class="frame-current" :key="currentLineIndex">
-            <span v-for="(ch, i) in (currentLine?.text ?? current.title)" :key="i" class="frame-ch"
-              :class="{ sung: !currentLine || i < activeCharIndex, active: i === activeCharIndex && playing }"
-              :style="{ animationDelay: `${i * 40}ms` }">{{ ch }}</span>
-          </div>
-          <p v-if="currentLine?.translation" class="stage-trans">{{ currentLine.translation }}</p>
-          <p class="stage-dim">{{ nextLine?.text ?? '' }}</p>
-        </template>
-        <template v-else>
-          <p class="stage-dim">{{ prevLine?.text ?? '' }}</p>
-          <div class="stage-current lyric-spring" :key="currentLineIndex">
-            <span v-for="(ch, i) in lyricChars" :key="i" class="lyr-ch"
-              :class="{ sung: !currentLine || i < activeCharIndex, active: i === activeCharIndex && playing }"
-              :style="{ animationDelay: `${i * 55}ms` }">{{ ch === ' ' ? ' ' : ch }}</span>
-          </div>
-          <p v-if="currentLine?.translation" class="stage-trans">{{ currentLine.translation }}</p>
-          <p class="stage-dim">{{ nextLine?.text ?? '' }}</p>
-        </template>
-        <p v-if="!lyrics.length" class="stage-nolyric">{{ current.title }} · {{ current.artist }}</p>
+        <!-- 运镜层：整句随行进度推/摇/斜移（--cam-* 由 rAF 逐帧写），四套方向不同 -->
+        <div ref="camEl" class="lyric-camera" :class="`variant-${lineVariant}`">
+          <template v-if="stylePack === 'slant'">
+            <div class="split" :key="currentLineIndex">
+              <span v-for="(t, i) in splitTokens" :key="i" class="split-token cam-ch"
+                :class="{ key: i === Math.floor(splitTokens.length / 2), sung: i < splitTokens.length * (activeCharIndex + 1) / Math.max(1, lyricChars.length) }"
+                :style="tokenStyles[i]">{{ t }}</span>
+            </div>
+          </template>
+          <template v-else-if="stylePack === 'misthand'">
+            <div class="mist-lyric" :key="currentLineIndex">
+              <span v-for="(ch, i) in lyricChars" :key="i" class="mist-ch cam-ch"
+                :class="{ sung: !currentLine || i < activeCharIndex, active: i === activeCharIndex && playing }"
+                :style="charStyles[i]">{{ ch }}</span>
+            </div>
+          </template>
+          <template v-else-if="stylePack === 'rhythm'">
+            <div class="rhythm-lyric" :key="currentLineIndex">
+              <span v-for="(ch, i) in lyricChars" :key="i" class="lyr-ch cam-ch"
+                :class="{ sung: !currentLine || i < activeCharIndex, active: i === activeCharIndex && playing }"
+                :style="charStyles[i]">{{ ch === ' ' ? '\u00a0' : ch }}</span>
+            </div>
+          </template>
+          <template v-else>
+            <div class="frame-current" :key="currentLineIndex">
+              <span v-for="(ch, i) in lyricChars" :key="i" class="frame-ch cam-ch"
+                :class="{ sung: !currentLine || i < activeCharIndex, active: i === activeCharIndex && playing }"
+                :style="charStyles[i]">{{ ch === ' ' ? '\u00a0' : ch }}</span>
+            </div>
+          </template>
+        </div>
+
+        <p v-if="currentLine?.translation" class="stage-trans" :class="{ 'mist-dim': stylePack === 'misthand' }">{{ currentLine.translation }}</p>
+        <p class="stage-dim" :class="{ 'mist-dim': stylePack === 'misthand' }">{{ nextLine?.text ?? '' }}</p>
+        <p v-if="!lyrics.length" class="stage-nolyric">{{ loadingTrack ? '载入中…' : `${current.title} · ${current.artist}` }}</p>
       </div>
       <div v-else class="stage stage-empty">
-        <p class="stage-nolyric">还没有正在播放的歌</p>
+        <p class="stage-nolyric">{{ selected ? `${selected.title} · ${selected.artist}` : '还没有正在播放的歌' }}</p>
         <div class="empty-actions">
-          <button class="cta" @click="exitStage">回主页选歌</button>
+          <button v-if="selected" class="cta" @click="playSong(selected, wallTracks)">播放这首</button>
+          <button class="cta ghost" @click="exitStage">回主页选歌</button>
           <button class="cta ghost" @click="openSync()">同步歌单</button>
-          <button class="cta ghost" @click="openPanel('search')">搜索歌曲</button>
         </div>
       </div>
     </main>
@@ -1298,16 +1733,7 @@ onMounted(() => {
           </button>
         </template>
         <template v-else-if="current">
-          <div class="capsule-now-head">
-            <span class="capsule-now-title">{{ current.title }}<small> · {{ current.artist }}</small></span>
-            <span class="capsule-now-btns">
-              <button class="mode-btn" @click="openPanel('stems')">{{ stemLabel }}</button>
-              <button class="mode-btn" :title="PLAY_MODE_LABELS[playMode]" @click="cyclePlayMode">
-                {{ PLAY_MODE_ICONS[playMode] }} {{ PLAY_MODE_LABELS[playMode].slice(0, 2) }}
-              </button>
-            </span>
-          </div>
-          <div class="seek-row">
+          <div class="seek-row" @touchstart.stop @mousedown.stop>
             <span>{{ fmt(progress) }}</span>
             <input class="seek" type="range" min="0" :max="duration || 0" step="0.1" :value="progress" @input="seek" />
             <span>{{ fmt(duration) }}</span>
@@ -1318,6 +1744,13 @@ onMounted(() => {
               {{ loadingTrack ? '…' : playing ? '❚❚' : '▶' }}
             </button>
             <button aria-label="下一首" @click="next()">⏭</button>
+          </div>
+          <div class="deck-stem" @touchstart.stop @mousedown.stop>
+            <button class="deck-stem-label" @click="setStemBalance(-100, true)">伴奏</button>
+            <input class="seek stem-seek" type="range" min="-100" max="100" step="1" aria-label="人声伴奏比例"
+              :value="stemBalance" @input="setStemBalance(Number(($event.target as HTMLInputElement).value))" />
+            <button class="deck-stem-label" @click="setStemBalance(100, true)">人声</button>
+            <button class="deck-stem-val" @click="openPanel('stems')">{{ stemLoading ? '载入…' : stemLabel }}</button>
           </div>
         </template>
       </div>
@@ -1436,7 +1869,7 @@ onMounted(() => {
                 <img v-if="qrImage" class="qr-img" :src="qrImage" alt="登录二维码" />
                 <p v-else class="qr-placeholder">{{ qrBusy ? '获取中…' : '二维码未就绪' }}</p>
                 <p class="qr-msg">{{ qrMsg }}</p>
-                <button class="cta ghost" :disabled="qrBusy" @click="startQr">刷新二维码</button>
+                <button class="cta ghost" :disabled="qrBusy" @click="startQr()">刷新二维码</button>
               </div>
               <p class="hint">用{{ syncPlatform === 'qq' ? '手机 QQ' : '网易云 App' }}扫码登录本人账号：
                 可用另一台设备扫，或截图后在 App「扫一扫」里识别相册图片。
@@ -1459,7 +1892,8 @@ onMounted(() => {
                   </span>
                   <span class="remote-check">{{ remoteSelected.has(remoteKey(r)) ? '✓' : '' }}</span>
                 </button>
-                <p v-if="!remoteLoading && !remoteList.length" class="hint">
+                <p v-if="syncError" class="hint">{{ syncError }}</p>
+                <p v-else-if="!remoteLoading && !remoteList.length" class="hint">
                   还没有歌单列表，点「重新同步」；若登录态已过期，重新扫码登录。</p>
               </div>
               <div class="row sync-actions">
@@ -1473,7 +1907,7 @@ onMounted(() => {
                 </button>
               </div>
               <p v-if="importProgress" class="hint">{{ importProgress }}</p>
-              <button class="cta wide ghost-cta" @click="cookies[syncPlatform] = ''; startQr()">退出登录，重新扫码</button>
+              <button class="cta wide ghost-cta" :disabled="importingSelected" @click="logoutSync">退出登录，重新扫码</button>
             </template>
           </template>
 
@@ -1489,7 +1923,7 @@ onMounted(() => {
               扫码是首选登录方式；Cookie 为备选：电脑浏览器登录 y.qq.com / music.163.com
               后从开发者工具复制本人 Cookie 粘贴。只存在本机，不上传。
             </p>
-            <button class="cta wide" @click="openSync(cookies.qq ? 'qq' : 'netease')">保存并同步歌单</button>
+            <button class="cta wide" @click="saveCookieAndSync">保存并同步歌单</button>
           </template>
 
           <!-- 人声 / 伴奏分离 -->
@@ -2499,19 +2933,19 @@ onMounted(() => {
   transform:translate(-50%,-50%);border-radius:50%;background-size:cover;background-position:center;
   filter:blur(58px) saturate(1.2) brightness(.72);opacity:.34;pointer-events:none}
 .pack-misthand .now-glow{opacity:.22;filter:blur(58px) grayscale(.4) brightness(1.02)}
-.view-now .stage-current{font-size:clamp(40px,11.6vw,60px);line-height:1.3}
+.view-now .stage-current{font-size:clamp(56px,17vw,88px);line-height:1.28}
 .view-now .stage-dim{font-size:15px;opacity:.66}
 .view-now .frame-current{gap:2px}
-.view-now .frame-ch{border:none;padding:0 1px;font-size:clamp(40px,11.6vw,60px);line-height:1.3;
+.view-now .frame-ch{border:none;padding:0 1px;font-size:clamp(56px,17vw,88px);line-height:1.28;
   opacity:.62;animation:lyrSpringSoft .56s cubic-bezier(.34,1.56,.64,1) both}
 .view-now .frame-ch.sung{opacity:1}
 .view-now .frame-ch.active{opacity:1;color:var(--accent)}
 .pack-slant.view-now .stage{align-items:flex-start}
 .pack-slant.view-now .split{gap:4px 12px}
-.pack-slant.view-now .split-token{font-size:clamp(24px,7vw,34px)}
-.pack-slant.view-now .split-token.key{font-size:clamp(50px,15vw,76px)}
-.pack-rhythm.view-now .stage-current{font-size:clamp(42px,12.4vw,64px)}
-.pack-misthand.view-now .mist-lyric{font-size:clamp(34px,9.4vw,46px);max-height:58vh}
+.pack-slant.view-now .split-token{font-size:clamp(36px,10.5vw,52px)}
+.pack-slant.view-now .split-token.key{font-size:clamp(76px,23vw,116px)}
+.pack-rhythm.view-now .stage-current{font-size:clamp(58px,17.5vw,92px)}
+.pack-misthand.view-now .mist-lyric{font-size:clamp(48px,14vw,72px);max-height:68vh}
 /* 胶囊收小：两行紧凑排，歌词区让出空间 */
 .capsule.tall{padding:11px 18px 10px;gap:3px;border-radius:26px}
 .capsule-now-title{font-size:14.5px}
@@ -2537,6 +2971,197 @@ onMounted(() => {
 .pack-free.view-now .stage-dim,.pack-free.view-now .stage-trans{text-align:center}
 .now-glow{opacity:.42;filter:blur(58px) saturate(1.25) brightness(.88)}
 .mist-home .home-vertical{top:7%}
+
+/* ===== 3.1 手机同步大变化：全屏 / 运镜巨字 / 四套真形态 / 控制舱 ===== */
+/* 全屏无黑边：app 钉满物理屏，背景视差铺满，安全区只避让控件 */
+.app{position:fixed;inset:0;height:100%;height:100dvh;width:100%}
+.bg{transform:translate(var(--bg-x,0),var(--bg-y,0)) scale(1.06);will-change:transform}
+.home,.now{height:100%}
+/* 播放页重排：顶栏→曲目条→歌词舞台→控制舱，歌词占中段大半屏 */
+.now{padding-bottom:calc(env(safe-area-inset-bottom) + 196px)}
+.now-top{padding-top:calc(env(safe-area-inset-top) + 14px)}
+.now-meta{position:relative;z-index:6;display:flex;align-items:center;gap:12px;
+  padding:10px 22px 0;transition:opacity .62s var(--ease),transform .62s var(--ease)}
+.now-meta-cover{width:46px;height:46px;border-radius:50%;flex:none;background-size:cover;background-position:center;
+  background-color:#2c3a5e;box-shadow:inset 0 0 0 2px rgba(255,255,255,.25),0 10px 26px rgba(0,0,0,.45)}
+.now-meta-cover.spin{animation:spin 12s linear infinite}
+.now-meta-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.now-meta-text b{font-size:16px;font-weight:750;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.now-meta-text small{font-size:12.5px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chrome-idle .now-meta{opacity:0;pointer-events:none;transform:translateY(-8px)}
+.now .stage{padding-top:8px;gap:18px;justify-content:center;min-height:0}
+/* 运镜层 */
+.lyric-camera{transform:translate(var(--cam-x,0),var(--cam-y,0)) scale(var(--cam-s,1)) rotate(var(--cam-r,0deg));
+  will-change:transform;transform-origin:50% 55%}
+/* 逐字连续点亮：--line-p(行进度)×--n−--i = 该字唱到的程度，calc 夹取；
+   当前字靠 max(x,-x) 的峰值函数放大上浮，不依赖 4Hz 的 active 类跳格 */
+.cam-ch{--cp:clamp(0,calc(var(--line-p,0)*var(--n,1) - var(--i,0)),1);
+  --peak:calc(1 - clamp(0,max(calc(var(--cp) - .5),calc(.5 - var(--cp)))*2,1));
+  opacity:calc(.5 + .5*var(--cp))!important}
+.view-now .lyr-ch.cam-ch,.view-now .frame-ch.cam-ch,.view-now .mist-ch.cam-ch{
+  transform:translateY(calc(var(--peak)*-9px)) scale(calc(1 + var(--peak)*.13))}
+.view-now .split-token.cam-ch{transform:rotate(var(--rot,0deg)) translateY(calc(var(--ty,0px) + var(--peak)*-10px)) scale(calc(1 + var(--peak)*.1))}
+/* 巨字：字号随句长自适应（--lyr-size），四套排布真不同 */
+.view-now .frame-current{font-size:var(--lyr-size,17vw);justify-content:center;text-align:center}
+.view-now .frame-ch{font-size:var(--lyr-size,17vw);line-height:1.24}
+.pack-free.view-now .stage{align-items:center}
+.rhythm-lyric{display:flex;flex-wrap:wrap;align-items:baseline;text-align:left;
+  font-size:var(--lyr-size,17vw);font-weight:900;line-height:1.16;letter-spacing:-.01em;
+  text-shadow:0 4px 22px rgba(0,0,0,.8),0 0 34px rgba(255,179,122,.35)}
+.pack-rhythm.view-now .stage{align-items:flex-start;text-align:left}
+.pack-rhythm.view-now .stage-dim{text-align:left}
+.rhythm-lyric .lyr-ch.active{color:#ffb37a;outline:none}
+.pack-slant.view-now .split-token{font-size:calc(var(--lyr-size,17vw)*.62)}
+.pack-slant.view-now .split-token.key{font-size:calc(var(--lyr-size,17vw)*1.45)}
+.pack-misthand.view-now .mist-lyric{font-size:calc(var(--lyr-size,17vw)*.92);max-height:62dvh}
+.view-now .stage-dim{font-size:14.5px;min-height:22px}
+/* 控制舱：贴底全宽玻璃舱（不再悬浮留黑缝），含进度/切歌/分离滑杆 */
+.capsule.tall{left:0;right:0;bottom:0;border-radius:30px 30px 0 0;border-left:none;border-right:none;border-bottom:none;
+  padding:14px 22px calc(env(safe-area-inset-bottom) + 14px);gap:6px}
+.deck-stem{display:flex;align-items:center;gap:10px;padding-top:4px}
+.deck-stem-label{font-size:12px;letter-spacing:.18em;color:var(--sub);padding:6px 2px;flex:none}
+.deck-stem-val{font-size:12px;color:var(--ink);border:1px solid rgba(128,136,150,.45);
+  border-radius:999px;padding:5px 11px;flex:none;min-width:64px}
+.deck-stem .stem-seek{flex:1;height:26px}
+.chrome-idle .capsule.tall{opacity:0;pointer-events:none;transform:translateY(18px)}
+.capsule{transition:opacity .62s var(--ease),transform .62s var(--ease),border-radius .55s var(--ease),background .6s var(--ease)}
+@media (prefers-reduced-motion:reduce){
+  .lyric-camera{transform:none!important}
+  .view-now .cam-ch{transform:none!important}
+  .now-meta-cover.spin{animation:none!important}
+}
+
+/* ===== 视频要点融入：版式轮换 / 多层景深 / 辉光色差 / HUD / 粒子 ===== */
+/* 逐字变换 = 版式变量(--vx/--vy/--vr/--vs) × 唱到峰值放大，叠加不打架 */
+.view-now .lyr-ch.cam-ch,.view-now .frame-ch.cam-ch,.view-now .mist-ch.cam-ch{
+  transform:translate(var(--vx,0),calc(var(--vy,0px) + var(--peak)*-9px))
+    rotate(var(--vr,0deg)) scale(calc(var(--vs,1)*(1 + var(--peak)*.13)))}
+.view-now .split-token.cam-ch{
+  transform:rotate(calc(var(--rot,0deg) + var(--vr,0deg)))
+    translate(var(--vx,0),calc(var(--ty,0px) + var(--vy,0px) + var(--peak)*-10px))
+    scale(calc(var(--vs,1)*(1 + var(--peak)*.1)))}
+/* 辉光色差：红/青错位随唱到程度增强 */
+.view-now .cam-ch{text-shadow:
+  calc(var(--peak)*3px) 0 rgba(255,64,96,.55),
+  calc(var(--peak)*-3px) 0 rgba(64,196,255,.55),
+  0 3px 18px rgba(0,0,0,.78),0 0 calc(10px + var(--peak)*26px) var(--accent)}
+.pack-misthand.view-now .cam-ch{text-shadow:
+  calc(var(--peak)*2px) 0 rgba(255,64,96,.35),
+  calc(var(--peak)*-2px) 0 rgba(64,160,255,.35),
+  0 2px 16px rgba(255,255,255,.6)}
+/* 版式轮换容器形态 */
+.variant-stack .frame-current,.variant-stack .rhythm-lyric{max-width:66vw;margin:0 auto}
+.pack-rhythm .variant-stack .rhythm-lyric{margin:0}
+.variant-vertical .frame-current,.variant-vertical .rhythm-lyric,.variant-vertical .split{
+  writing-mode:vertical-rl;text-orientation:upright;max-height:58dvh;margin:0 auto;flex-wrap:wrap}
+.variant-vertical .frame-ch,.variant-vertical .rhythm-lyric .lyr-ch{line-height:1.3}
+.pack-misthand .variant-arc .mist-lyric,.pack-misthand .variant-scatter .mist-lyric,
+.pack-misthand .variant-stack .mist-lyric{writing-mode:horizontal-tb;max-height:none;text-align:center}
+.variant-arc{padding-top:.5em}
+.variant-scatter{padding:.35em 0}
+/* 景深：邻句退远（小+糊+淡），回声层放大模糊反向视差，粒子在最前 */
+.view-now .stage-dim{transform:scale(.96);filter:blur(1.6px);opacity:.5}
+.chrome-idle .stage-dim{opacity:.16!important}
+.lyric-echo{position:absolute;left:50%;top:46%;width:110vw;margin:0;z-index:0;pointer-events:none;
+  transform:translate(calc(-50% + var(--cam-x,0px)*-.55),calc(-50% + var(--cam-y,0px)*-.55)) scale(1.18);
+  font-size:calc(var(--lyr-size,17vw)*1.25);font-weight:900;line-height:1.25;text-align:center;
+  color:transparent;-webkit-text-stroke:1px rgba(255,255,255,.16);
+  text-shadow:6px 0 rgba(255,64,96,.14),-6px 0 rgba(64,196,255,.14);
+  filter:blur(3px);opacity:.55;animation:lineIn .8s var(--ease) both}
+.pack-misthand .lyric-echo{-webkit-text-stroke:1px rgba(17,19,24,.18);
+  text-shadow:5px 0 rgba(255,64,96,.1),-5px 0 rgba(64,160,255,.1)}
+.now .stage>*{position:relative;z-index:1}
+.now .stage>.lyric-echo,.now .stage>.particles,.now .stage>.hud,.now .stage>.now-glow,.now .stage>.slant-rule,.now .stage>.rhythm-bar,.now .stage>.now-bars,.now .stage>.mist-vertical{position:absolute}
+.particles{inset:0;z-index:3;pointer-events:none;overflow:hidden}
+.particles i{position:absolute;border-radius:50%;background:var(--accent);
+  box-shadow:0 0 8px var(--accent);animation:particleDrift 7s ease-in-out infinite alternate;
+  animation-play-state:paused}
+.particles.on i{animation-play-state:running}
+@keyframes particleDrift{from{transform:translate(0,10px)}to{transform:translate(14px,-26px)}}
+/* HUD 取景框 */
+.hud{inset:6px 10px;z-index:4;pointer-events:none;font-family:ui-monospace,Menlo,monospace;
+  font-size:10px;letter-spacing:.22em;color:rgba(244,246,250,.62);
+  transition:opacity .62s var(--ease)}
+.pack-misthand .hud{color:rgba(17,19,24,.55)}
+.chrome-idle .hud{opacity:.22}
+.hud-corner{position:absolute;width:18px;height:18px;border:1.5px solid currentColor;opacity:.7}
+.hud-corner.tl{left:0;top:0;border-right:none;border-bottom:none}
+.hud-corner.tr{right:0;top:0;border-left:none;border-bottom:none}
+.hud-corner.bl{left:0;bottom:0;border-right:none;border-top:none}
+.hud-corner.br{right:0;bottom:0;border-left:none;border-top:none}
+.hud-tl{position:absolute;left:26px;top:2px}.hud-tr{position:absolute;right:26px;top:2px}
+.hud-bl{position:absolute;left:26px;bottom:2px}.hud-br{position:absolute;right:26px;bottom:2px}
+@media (prefers-reduced-motion:reduce){
+  .particles i{animation:none!important}
+  .lyric-echo{animation:none!important}
+}
+
+
+/* ===== 3.1 第二轮：运镜性能 + 四套签名层 ===== */
+/* 入场动画 fill 改 backwards：旧 both 的 100% transform 永久覆盖
+   cam-ch 的版式/峰值 transform，逐字运镜其实一直没生效（只剩整句镜头） */
+.app .cam-ch{animation-fill-mode:backwards!important;will-change:auto}
+.app .cam-ch.active{animation:lyrSpringSoft .56s cubic-bezier(.34,1.56,.64,1) backwards}
+/* 逐字 text-shadow 不再随 --peak 逐帧 calc：每字每帧重绘阴影是 GPU 大头，
+   峰值感由 transform/opacity 承担，阴影静态 */
+.view-now .cam-ch{text-shadow:2px 0 rgba(255,64,96,.35),-2px 0 rgba(64,196,255,.35),0 3px 18px rgba(0,0,0,.78),0 0 18px var(--accent)}
+.pack-misthand.view-now .cam-ch{text-shadow:0 2px 16px rgba(255,255,255,.6)}
+/* 全屏模糊降档：bg 72→46px 且只在播放页合成层化；辉光 92vw/58px→80vw/38px */
+.bg{transition:opacity .9s var(--ease);will-change:auto}
+.view-now .bg{will-change:transform;filter:blur(46px) saturate(1.05) brightness(.52) contrast(1.05)}
+.pack-slant.view-now .bg{filter:blur(46px) saturate(.9) brightness(.46) contrast(1.05)}
+.pack-rhythm.view-now .bg{filter:blur(42px) saturate(1.05) brightness(.5) contrast(1.04)}
+.pack-misthand.view-now .bg{filter:grayscale(.55) blur(40px) brightness(.88) saturate(.72)}
+.now-glow{width:80vw;height:80vw;filter:blur(38px) saturate(1.2) brightness(.85)}
+.pack-misthand .now-glow{filter:blur(38px) grayscale(.4) brightness(1.02)}
+/* 回声/邻句去 filter：transform 视差时不再整层重栅格化 */
+.lyric-echo{filter:none;text-shadow:none;opacity:.42;will-change:transform}
+.view-now .stage-dim,.chrome-idle .stage-dim{filter:none!important}
+.particles i{box-shadow:none}
+/* 玻璃舱 backdrop 降档（运镜在其后移动时逐帧重模糊），面板本就近不透明直接去掉 */
+.capsule{backdrop-filter:blur(14px) saturate(1.3);-webkit-backdrop-filter:blur(14px) saturate(1.3);background:rgba(16,20,28,.68)}
+.sheet{backdrop-filter:none;-webkit-backdrop-filter:none}
+.edge-glow{box-shadow:inset 0 0 28px 4px var(--accent)}
+/* 四套签名层：不再四套同挂 HUD+粒子+回声（同脸+白烧 GPU），
+   slant=斜切回声 / misthand=竖排+描边回声 / rhythm=律动柱 / free=取景框 HUD+粒子 */
+.pack-slant .particles,.pack-slant .hud{display:none}
+.pack-misthand .particles,.pack-misthand .hud{display:none}
+.pack-rhythm .particles,.pack-rhythm .hud,.pack-rhythm .lyric-echo{display:none}
+@media (prefers-reduced-motion:reduce){.lyric-echo{will-change:auto}}
+/* 组合二主页舞台也按签名分：雾字竖排，其余已有斜切/左置/居中 */
+.pack-misthand .fusion-stage .fusion-lyric{writing-mode:vertical-rl;text-orientation:upright;max-height:52dvh;margin:0 auto}
+
+
+/* ===== 5 视频要点（同桌面）：单色溶解竖排巨字 / 3D倾斜卡 / 流体手写取景框 /
+   光柱竖排辉光 / 云雾手写 —— 分别落到竖排版式与四套签名，不新增第五套 ===== */
+/* 1 单色溶解竖排巨字：竖排版式去彩、上下渐隐溶解（mask 静态，不逐帧重绘） */
+.variant-vertical .frame-current,.variant-vertical .rhythm-lyric,.variant-vertical .split,
+.pack-misthand .variant-vertical .mist-lyric{
+  -webkit-mask-image:linear-gradient(180deg,transparent,#000 18%,#000 82%,transparent);
+  mask-image:linear-gradient(180deg,transparent,#000 18%,#000 82%,transparent)}
+.pack-free .variant-vertical .cam-ch,.pack-rhythm .variant-vertical .cam-ch{color:#f2f4f8;text-shadow:0 3px 18px rgba(0,0,0,.8),0 0 22px rgba(255,255,255,.35)}
+.pack-misthand .variant-vertical .cam-ch{color:#23262b;text-shadow:0 2px 14px rgba(255,255,255,.55)}
+/* 2 3D 倾斜卡（slant）：歌词层成卡面，运镜带 perspective 倾斜（JS），卡面静态投影 */
+.pack-slant .lyric-camera{background:linear-gradient(155deg,rgba(255,255,255,.09),rgba(255,255,255,.02) 55%,rgba(0,0,0,.18));
+  border:1px solid rgba(255,255,255,.16);border-radius:22px;padding:26px 22px;
+  box-shadow:0 42px 90px rgba(0,0,0,.62),inset 0 1px 0 rgba(255,255,255,.14)}
+/* 3 流体手写取景框（free）：HUD 四角流体圆角缓慢形变 + 衬线手写感巨字 */
+.pack-free .hud-corner{border-radius:14px 3px 14px 3px;animation:fluidCorner 5.5s ease-in-out infinite alternate}
+@keyframes fluidCorner{from{border-radius:14px 3px 14px 3px}to{border-radius:3px 16px 3px 16px}}
+.pack-free.view-now .frame-ch{font-family:var(--serif);font-style:italic;font-weight:600}
+/* 4 光柱竖排辉光（rhythm）：右侧竖直光柱 + 竖排歌手辉光，替代旧横线 */
+.pack-rhythm .rhythm-bar{left:auto;right:7vw;top:12%;bottom:12%;width:3px;height:auto;border-radius:99px;
+  background:linear-gradient(180deg,transparent,rgba(255,179,122,.95) 30%,rgba(255,255,255,.95) 50%,rgba(255,179,122,.95) 70%,transparent);
+  box-shadow:0 0 22px 4px rgba(255,179,122,.55),0 0 64px 12px rgba(255,140,80,.28)}
+.pack-rhythm .mist-vertical{display:none}
+/* 5 云雾手写（misthand）：云雾渐变底 + 手写衬线斜体，字影如雾里洇开 */
+.pack-misthand .now .stage{background:
+  radial-gradient(90% 42% at 18% 22%,rgba(255,255,255,.75),transparent 70%),
+  radial-gradient(80% 38% at 84% 68%,rgba(255,255,255,.55),transparent 70%),
+  radial-gradient(70% 30% at 55% 88%,rgba(210,214,212,.5),transparent 70%)}
+.pack-misthand.view-now .mist-ch{font-family:var(--serif);font-style:italic;font-weight:500;
+  text-shadow:0 2px 18px rgba(255,255,255,.85),0 0 34px rgba(255,255,255,.5)}
+@media (prefers-reduced-motion:reduce){.pack-free .hud-corner{animation:none!important}}
 
 </style>
 

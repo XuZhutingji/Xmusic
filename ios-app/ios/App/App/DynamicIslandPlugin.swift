@@ -26,6 +26,9 @@ public class DynamicIslandPlugin: CAPPlugin, CAPBridgedPlugin {
     /// 先记在这里，JS 就绪后 consumePendingOpen 取走（取走即清，不重复跳）
     private static var pendingOpenNow = false
     private static weak var shared: DynamicIslandPlugin?
+    /// update/end 串行链：并发 update 时两个 Task 都查不到现有 Activity
+    /// 会各 request 一个，灵动岛出现双份；串行后后到者只 update
+    private var activityTask: Task<Void, Never>?
 
     override public func load() {
         DynamicIslandPlugin.shared = self
@@ -51,11 +54,19 @@ public class DynamicIslandPlugin: CAPPlugin, CAPBridgedPlugin {
         let album = call.getString("album") ?? ""
         let coverUrl = call.getString("coverUrl") ?? ""
         let playing = call.getBool("playing") ?? false
+        let lyric = call.getString("lyric") ?? ""
+        let progress = call.getDouble("progress") ?? 0
+        let position = call.getDouble("position") ?? 0
+        let duration = call.getDouble("duration") ?? 0
+        let updatedAt = call.getDouble("updatedAt") ?? 0
         #if canImport(ActivityKit)
         if #available(iOS 16.2, *) {
             let state = XmusicActivityAttributes.ContentState(
-                title: title, artist: artist, album: album, coverUrl: coverUrl, playing: playing)
-            Task {
+                title: title, artist: artist, album: album, coverUrl: coverUrl, playing: playing, lyric: lyric, progress: progress,
+                position: position, duration: duration, updatedAt: updatedAt)
+            let previous = activityTask
+            activityTask = Task {
+                await previous?.value
                 if let activity = Activity<XmusicActivityAttributes>.activities.first {
                     await activity.update(ActivityContent(state: state, staleDate: nil))
                 } else if ActivityAuthorizationInfo().areActivitiesEnabled {
@@ -74,7 +85,9 @@ public class DynamicIslandPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func end(_ call: CAPPluginCall) {
         #if canImport(ActivityKit)
         if #available(iOS 16.2, *) {
-            Task {
+            let previous = activityTask
+            activityTask = Task {
+                await previous?.value
                 for activity in Activity<XmusicActivityAttributes>.activities {
                     await activity.end(nil, dismissalPolicy: .immediate)
                 }

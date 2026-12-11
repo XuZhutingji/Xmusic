@@ -1,3 +1,4 @@
+import { Capacitor, CapacitorCookies } from '@capacitor/core'
 import QRCode from 'qrcode'
 import { DESKTOP_UA, getJson, httpRequest } from './http'
 import { extractQqUin } from './sources'
@@ -289,15 +290,23 @@ async function startQqQr(): Promise<QrStart> {
   const jar = new Map<string, string>()
   // 1) 预取 xlogin 会话 Cookie（pt_login_sig/uikey/pt_local_token）：
   //    ptqrlogin 的 login_sig 与整串 Cookie 都来自这一步，跳过它
-  //    ptlogin2 判定会话不完整——扫了确认了也登不上。失败不判死，
-  //    退回无 login_sig 形态继续取码。
-  try {
-    const pre = await httpRequest(QQ_XLOGIN_URL, {
-      headers: { Referer: 'https://graph.qq.com/' },
-      timeoutMs: 15000,
-    })
-    mergeSetCookieHeader(jar, pre.headers['set-cookie'])
-  } catch { /* 继续取码 */ }
+  //    ptlogin2 判定会话不完整——扫了确认了也登不上。但 xlogin 慢
+  //    网络下可达 20s+，旧版 15s 超时后静默跳过、拿不完整会话出码。
+  //    改法与桌面一致：最多等 6s（正常网络保浏览器顺序）；超时先
+  //    出码，xlogin 后台继续（30s 上限）并入同一 jar（不覆盖已有
+  //    键），轮询每轮现读 jar，login_sig 自然补上。
+  const xloginDone = (async () => {
+    try {
+      const pre = await httpRequest(QQ_XLOGIN_URL, {
+        headers: { Referer: 'https://graph.qq.com/' },
+        timeoutMs: 30000,
+      })
+      const fresh = new Map<string, string>()
+      mergeSetCookieHeader(fresh, pre.headers['set-cookie'])
+      for (const [k, v] of fresh) if (!jar.has(k)) jar.set(k, v)
+    } catch { /* 继续取码 */ }
+  })()
+  await Promise.race([xloginDone, new Promise((r) => setTimeout(r, 6000))])
   // 2) ptqrshow 取码：s=8 出 296px 高清图（s=3 仅 111px，放大模糊难扫），
   //    携带 xlogin 会话 Cookie，Referer 用 xlogin 页（浏览器真实顺序）
   const url =
@@ -427,10 +436,21 @@ async function pollQqQr(session: QrSession): Promise<QrPoll> {
     `&ptredirect=0&h=1&t=1&g=1&from_ui=1&ptlang=2052&action=0-0-${elapsed}` +
     `&js_ver=20032614&js_type=1&login_sig=${encodeURIComponent(session.jar.get('pt_login_sig') ?? '')}` +
     `&pt_uistyle=40&aid=${QQ_APPID}&daid=383&pt_3rd_aid=${QQ_3RD_AID}&from_ptqr=1&`
-  const res = await httpRequest(url, {
-    headers: { Referer: QQ_XLOGIN_URL, Cookie: jarHeader(session.jar) },
-    timeoutMs: 30000,
-  })
+  // 状态轮询 8s 竞速：原生通道偶发挂起时旧版要等满 30s，期间
+  // qrPolling 一直占位、interval 全空转，用户扫了也迟迟不见「已扫码」。
+  // 只竞速状态查询本身；迟到响应直接丢弃（不并 jar、不与下一轮重叠
+  // 回写）；确认后的 check_sig/换票链不截断，授权不白扫。
+  let timer = 0
+  const res = await Promise.race([
+    httpRequest(url, {
+      headers: { Referer: QQ_XLOGIN_URL, Cookie: jarHeader(session.jar) },
+      timeoutMs: 8000,
+    }),
+    new Promise<null>((resolve) => {
+      timer = window.setTimeout(() => resolve(null), 8000)
+    }),
+  ]).finally(() => window.clearTimeout(timer))
+  if (!res) return { state: 'waiting', message: 'QQ 登录接口暂时无响应，正在重试…' }
   mergeSetCookieHeader(session.jar, res.headers['set-cookie'])
   const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '')
   const parsed = parsePtuiCb(text)
@@ -484,6 +504,13 @@ async function pollQqQr(session: QrSession): Promise<QrPoll> {
 }
 
 export async function startQrLogin(platform: SourceId): Promise<QrStart> {
+  // 原生 URLSession 会自动存/发 HTTPCookieStorage 里的 Cookie，与
+  // 手工 jar 并行：上轮残留的 qrsig/p_skey 可能与本轮同名重复发送，
+  // 服务端取到旧值即「扫了授权了却登不上」。取码前清掉原生残留，
+  // 本轮全程只认手工 jar（App 不依赖 WebView Cookie）。
+  if (Capacitor.isNativePlatform()) {
+    await CapacitorCookies.clearAllCookies().catch(() => undefined)
+  }
   let lastError: unknown = null
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
