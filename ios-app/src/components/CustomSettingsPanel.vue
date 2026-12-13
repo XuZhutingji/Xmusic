@@ -51,11 +51,12 @@ const pct = (v: number) => `${Math.round(v * 100)}%`
         class="cs-preset" :class="{ 'is-on': custom.presetId === p.id }"
         @click="applyPreset(p.id)"
       >
+        <span class="cs-preset-chip" :style="{ background: p.chip }" aria-hidden="true"></span>
         <span class="cs-preset-meta"><b>{{ p.name }}</b><i>{{ p.hint }}</i></span>
         <span v-if="custom.presetId === p.id" class="cs-on-badge">当前</span>
       </button>
       <p v-if="custom.presetId === 'custom'" class="cs-hint">已手动细调（自定义参数）。点任一预设可整套覆盖。</p>
-      <p class="cs-hint">预设点选整套生效，忧郁雾感/黑金海报连播放形态一起切；细调在各分栏里，拖动时背景播放页实时预览。</p>
+      <p class="cs-hint">预设点选整套生效：形态、背景雾层、字体一起切（定版原样不切形态）；细调在各分栏里，拖动时背景实时预览。</p>
     </div>
 
     <!-- 歌词动画 -->
@@ -184,4 +185,82 @@ const pct = (v: number) => `${Math.round(v * 100)}%`
 }
 .cs-reset:hover { color: #fff; background: rgba(255,255,255,.07); }
 @media (prefers-reduced-motion: reduce) { .cs-body { animation: none; } }
+
+/* ===== 面板字清晰（2026-12-13 用户：风格/自定义面板字糊）=====
+   全局融合层把本面板字压到 11–12px / 300 字重 / alpha .42–.72 并带
+   发光 text-shadow，压在透底上发虚。这里只抬字号、字重、对比并去字影，
+   颜色吃 --ui-ink 派生（雾字浅色面板自动翻深字），底色/布局不动。
+   !important + .custom-settings 前缀压过 global 融合层。 */
+.custom-settings { text-shadow: none !important; }
+.custom-settings .cs-section-tab {
+  font-size: 12.5px !important; font-weight: 500 !important; height: 30px;
+  color: color-mix(in srgb, var(--ui-ink, #f4f6f5) 66%, transparent) !important;
+  text-shadow: none !important;
+}
+.custom-settings .cs-section-tab:hover { color: var(--ui-ink, #fff) !important; }
+.custom-settings .cs-section-tab.is-on {
+  color: var(--ui-ink, #fff) !important; font-weight: 650 !important;
+  background: color-mix(in srgb, var(--ui-ink, #f4f6f5) 14%, transparent) !important;
+  text-shadow: none !important;
+}
+.custom-settings .cs-preset {
+  padding: 13px 14px; font-weight: 500 !important; text-shadow: none !important;
+  color: var(--ui-ink, #f4f6f5) !important;
+  background: color-mix(in srgb, var(--ui-ink, #f4f6f5) 6%, transparent) !important;
+  border: 1px solid color-mix(in srgb, var(--ui-ink, #f4f6f5) 16%, transparent) !important;
+}
+.custom-settings .cs-preset:hover {
+  background: color-mix(in srgb, var(--ui-ink, #f4f6f5) 11%, transparent) !important;
+}
+.custom-settings .cs-preset.is-on {
+  border-color: var(--cover-accent, color-mix(in srgb, var(--ui-ink, #f4f6f5) 55%, transparent)) !important;
+  background: color-mix(in srgb, var(--cover-accent, #e879c6) 13%, transparent) !important;
+  color: var(--ui-ink, #fff) !important;
+}
+.cs-preset-chip {
+  flex: none; width: 34px; height: 34px; border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--ui-ink, #f4f6f5) 22%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.35), 0 4px 12px rgba(0,0,0,.28);
+}
+.custom-settings .cs-preset-meta b { font-size: 14.5px; font-weight: 650; letter-spacing: .03em; }
+.custom-settings .cs-preset-meta i {
+  font-size: 12px; line-height: 1.55;
+  color: color-mix(in srgb, var(--ui-ink, #f4f6f5) 76%, transparent) !important;
+}
+.custom-settings .cs-on-badge {
+  font-size: 11px; font-weight: 600;
+  color: var(--ui-ink, #fff) !important;
+  border-color: color-mix(in srgb, var(--ui-ink, #f4f6f5) 45%, transparent) !important;
+}
+.custom-settings .cs-hint {
+  font-size: 12px; line-height: 1.65;
+  color: color-mix(in srgb, var(--ui-ink, #f4f6f5) 72%, transparent) !important;
+}
+.custom-settings .cs-row, .custom-settings .cs-toggle {
+  font-size: 13.5px; font-weight: 500;
+  color: var(--ui-ink, #f4f6f5) !important; text-shadow: none !important;
+}
+.custom-settings .cs-row b {
+  font-size: 12.5px; font-weight: 600;
+  color: color-mix(in srgb, var(--ui-ink, #f4f6f5) 78%, transparent) !important;
+}
+.custom-settings .cs-font {
+  font-weight: 550 !important; text-shadow: none !important;
+  color: var(--ui-ink, #f4f6f5) !important;
+  background: color-mix(in srgb, var(--ui-ink, #f4f6f5) 6%, transparent) !important;
+  border: 1px solid color-mix(in srgb, var(--ui-ink, #f4f6f5) 16%, transparent) !important;
+}
+.custom-settings .cs-font.is-on {
+  border-color: var(--cover-accent, color-mix(in srgb, var(--ui-ink, #f4f6f5) 55%, transparent)) !important;
+  background: color-mix(in srgb, var(--cover-accent, #e879c6) 13%, transparent) !important;
+}
+.custom-settings .cs-saved {
+  font-size: 11.5px;
+  color: color-mix(in srgb, var(--ui-ink, #f4f6f5) 68%, transparent) !important;
+}
+.custom-settings .cs-reset {
+  font-size: 12.5px; font-weight: 550;
+  color: var(--ui-ink, #f4f6f5) !important;
+  border-color: color-mix(in srgb, var(--ui-ink, #f4f6f5) 32%, transparent) !important;
+}
 </style>

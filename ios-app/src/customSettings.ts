@@ -63,16 +63,33 @@ export interface CustomPreset {
   hint: string
   /** 整套预设配套的播放形态（风格包 id）：点选时连形态一起切，
       经 xmusic-custom-preset-pack 事件通知宿主（桌面 ui store / 手机本地 ref）。
-      忧郁雾感→第三套雾面 rhythm，黑金海报→第四套运镜 free；其余不切形态。 */
+      每个非默认预设都带形态（主页骨架+播放形态整套换），只有定版原样不切。
+      忧郁雾感→律动海报 rhythm，黑金海报→雾中展柜 free（运镜），
+      清透日常→雾字跳动 misthand（奶白雾面），舞台律动→无界拼贴 bravais（巨字海报）。 */
   packId?: string
+  /** 场景雾层：全屏 tint/雾/暗角渐变（body::after，面板之下、舞台之上）。
+      此前 --custom-* 只有运镜 CamText 与雾面 FogGlass 消费，其余形态与主页
+      点预设几乎无变化（用户反馈「点了没区别」）；场景层保证任何形态/主页
+      点选立刻整套变样。空字符串 = 无场景层（定版原样）。 */
+  scene: string
+  /** 面板里预设卡的色样渐变，一眼分清五套 */
+  chip: string
   values: Partial<CustomSettings>
 }
 
 export const CUSTOM_PRESETS: CustomPreset[] = [
-  { id: 'default', name: '定版原样', hint: '五套定版的出厂参数', values: { ...CUSTOM_DEFAULTS, presetId: 'default' } },
   {
-    id: 'mist', name: '忧郁雾感', hint: '切第三套雾面 · 手写慢字、奶雾紫蓝、镜头不动',
+    id: 'default', name: '定版原样', hint: '五套定版的出厂参数 · 不切形态、无雾层',
+    scene: '', chip: 'linear-gradient(135deg,#3a4356,#141a24)',
+    values: { ...CUSTOM_DEFAULTS, presetId: 'default' },
+  },
+  {
+    id: 'mist', name: '忧郁雾感', hint: '切律动海报 · 手写慢字、奶雾紫蓝整屏起雾、镜头不动',
     packId: 'rhythm',
+    scene: 'radial-gradient(90% 70% at 50% 0%, rgba(196,202,238,.36), transparent 62%),'
+      + 'linear-gradient(180deg, rgba(214,218,240,.17), rgba(168,176,220,.31) 78%, rgba(140,150,205,.40)),'
+      + 'radial-gradient(120% 90% at 50% 45%, transparent 54%, rgba(70,78,130,.36))',
+    chip: 'linear-gradient(135deg,#c9cfee,#7e8ac4 62%,#4a548c)',
     values: {
       animIntensity: 0.4, cameraIntensity: 0.1, textMomentum: 0.35, charRhythm: true,
       bgBlur: 80, bgDarken: 0.58, glowIntensity: 2.8, atmosphere: 2.6,
@@ -81,8 +98,12 @@ export const CUSTOM_PRESETS: CustomPreset[] = [
     },
   },
   {
-    id: 'blackgold', name: '黑金海报', hint: '切第四套运镜 · 衬线900巨字、镜头强推、背景最暗暖金',
+    id: 'blackgold', name: '黑金海报', hint: '切雾中展柜运镜 · 衬线900巨字、镜头强推、四周压黑底泛暖金',
     packId: 'free',
+    scene: 'radial-gradient(80% 60% at 50% 42%, transparent 38%, rgba(0,0,0,.74) 100%),'
+      + 'linear-gradient(180deg, rgba(58,42,14,.36), rgba(0,0,0,.56)),'
+      + 'radial-gradient(62% 34% at 50% 108%, rgba(212,164,64,.32), transparent 70%)',
+    chip: 'linear-gradient(135deg,#0a0a0c 42%,#8a6a24 78%,#e3bc5e)',
     values: {
       animIntensity: 1.8, cameraIntensity: 2.1, textMomentum: 2.0, charRhythm: true,
       bgBlur: 4, bgDarken: 0.05, glowIntensity: 1.6, atmosphere: 1.2,
@@ -91,7 +112,10 @@ export const CUSTOM_PRESETS: CustomPreset[] = [
     },
   },
   {
-    id: 'clear', name: '清透日常', hint: '背景清晰明亮、动效克制、小字',
+    id: 'clear', name: '清透日常', hint: '切雾字跳动奶白雾面 · 无衬线小字、背景最亮、无雾无暗角',
+    packId: 'misthand',
+    scene: 'linear-gradient(180deg, rgba(255,255,255,.15), rgba(255,255,255,.04) 55%, transparent)',
+    chip: 'linear-gradient(135deg,#fbfcfa,#cfdcd2 58%,#93aa9c)',
     values: {
       animIntensity: 0.35, cameraIntensity: 0.15, textMomentum: 0.35, charRhythm: false,
       bgBlur: 2, bgDarken: 0.95, glowIntensity: 0.15, atmosphere: 0.25,
@@ -100,7 +124,12 @@ export const CUSTOM_PRESETS: CustomPreset[] = [
     },
   },
   {
-    id: 'stage', name: '舞台律动', hint: '逐字律动+镜头文字双拉满、快',
+    id: 'stage', name: '舞台律动', hint: '切无界拼贴巨字海报 · 逐字律动拉满、粉蓝舞台光、快',
+    packId: 'bravais',
+    scene: 'radial-gradient(55% 40% at 8% 0%, rgba(232,121,198,.32), transparent 65%),'
+      + 'radial-gradient(55% 40% at 92% 100%, rgba(90,140,255,.32), transparent 65%),'
+      + 'radial-gradient(120% 90% at 50% 45%, transparent 52%, rgba(5,4,18,.54))',
+    chip: 'linear-gradient(135deg,#e879c6,#5a3d9e 55%,#3d6bff)',
     values: {
       animIntensity: 2.1, cameraIntensity: 1.9, textMomentum: 2.2, charRhythm: true,
       bgBlur: 34, bgDarken: 0.22, glowIntensity: 2.8, atmosphere: 2.0,
@@ -156,7 +185,59 @@ function persist(): void {
   }, 160)
 }
 
-export function applyCustomSettings(): void {
+/* ===== 预设场景层 + 风格面板字清晰（2026-12-13）=====
+   场景层走 body::after（z 44：舞台/主页之上，桌面面板 45/弹窗 60、
+   手机 sheet 60 之下），只是一层静态渐变 + opacity 过渡，不加模糊层。
+   风格面板字糊根因：融合层把面板字压到 10.5–12px/300 字重/alpha .42–.72
+   还带大半径 text-shadow 发光；这里只抬风格/自定义相关选择器的
+   字号、字重、对比并去掉字影，底色与布局不动。放本模块注入是因为
+   桌面/手机共用此文件，且避开并行改动中的 global.css / App.vue。 */
+const SCENE_STYLE_ID = 'xmusic-preset-scene'
+function ensureSceneStyle(): void {
+  if (document.getElementById(SCENE_STYLE_ID)) return
+  const el = document.createElement('style')
+  el.id = SCENE_STYLE_ID
+  el.textContent = `
+body::after{content:'';position:fixed;inset:0;z-index:44;pointer-events:none;
+  background:var(--preset-scene-bg,transparent);opacity:var(--preset-scene-on,0);
+  transition:opacity .85s ease}
+@media (prefers-reduced-motion:reduce){body::after{transition:none}}
+/* 桌面风格面板：字号/字重/对比抬到可读，去发光字影 */
+.control-panel .cp-tab{font-size:12px!important;font-weight:500!important;letter-spacing:.05em!important;
+  color:color-mix(in srgb,var(--ui-ink,#f4f6f5) 66%,transparent)!important;text-shadow:none!important}
+.control-panel .cp-tab:hover,.control-panel .cp-tab.is-on{color:var(--ui-ink,#fff)!important;text-shadow:none!important}
+.control-panel .cp-head{font-size:11px!important;font-weight:600!important;
+  color:color-mix(in srgb,var(--ui-ink,#f4f6f5) 62%,transparent)!important;text-shadow:none!important}
+.control-panel .cp-pack{text-shadow:none!important}
+.control-panel .cp-pack-meta b{font-size:14.5px!important;font-weight:600!important;color:var(--ui-ink,#fff)!important}
+.control-panel .cp-pack-meta i{font-size:12px!important;line-height:1.55!important;
+  color:color-mix(in srgb,var(--ui-ink,#f4f6f5) 76%,transparent)!important}
+.control-panel .cp-action,.control-panel .cp-toggle{font-weight:500!important;text-shadow:none!important}
+/* 手机风格面板（sheet 内的风格卡与说明字） */
+body .app .sheet .style-card{text-shadow:none!important}
+body .app .sheet .style-meta b{font-size:16.5px!important;font-weight:650!important;color:var(--ui-ink,#eef1f6)!important}
+body .app .sheet .style-meta small{font-size:12.5px!important;line-height:1.55!important;
+  color:color-mix(in srgb,var(--ui-ink,#eef1f6) 76%,transparent)!important}
+body .app .sheet .hint{font-size:13px!important;line-height:1.65!important;
+  color:color-mix(in srgb,var(--ui-ink,#eef1f6) 74%,transparent)!important;text-shadow:none!important}`
+  document.head.appendChild(el)
+}
+
+/** 当前场景来源预设：手动细调（presetId='custom'）时保留所调预设的场景；
+    重启后只剩 custom 时按氛围浓度给一层中性雾，不假装记得原预设。 */
+let scenePresetId = CUSTOM_PRESETS.some((p) => p.id === custom.presetId) ? custom.presetId : 'custom'
+let sceneDipTimer: ReturnType<typeof setTimeout> | null = null
+
+function sceneBackground(): string {
+  const preset = CUSTOM_PRESETS.find((p) => p.id === scenePresetId)
+  if (preset) return preset.scene
+  const fog = Math.min(0.34, Math.max(0, (custom.atmosphere - 0.2) / 2.4) * 0.34)
+  return fog > 0.02
+    ? `linear-gradient(180deg, rgba(190,198,220,${(fog * 0.55).toFixed(3)}), rgba(150,160,195,${fog.toFixed(3)}))`
+    : ''
+}
+
+export function applyCustomSettings(dipScene = false): void {
   const root = document.documentElement
   const perf = custom.perfMode
   const font = CUSTOM_FONTS.find((f) => f.id === custom.fontId) ?? CUSTOM_FONTS[0]!
@@ -179,6 +260,30 @@ export function applyCustomSettings(): void {
   root.style.setProperty('--dur-unfold', `${0.3 / sp}s`)
   root.style.setProperty('--dur-show', `${0.48 / sp}s`)
   ;(globalThis as unknown as { __xmusicCustom?: CustomSettings }).__xmusicCustom = custom
+  /* 字体整套生效：桌面歌词/主页大字全走 --font-serif、手机走 --serif，
+     非默认预设（或手动选字体）时把两变量换成所选字体，五套形态一起变；
+     定版原样撤掉覆盖，回到各形态定版字体。 */
+  if (custom.presetId === 'default') {
+    root.style.removeProperty('--font-serif')
+    root.style.removeProperty('--serif')
+  } else {
+    root.style.setProperty('--font-serif', font.stack)
+    root.style.setProperty('--serif', font.stack)
+  }
+  /* 场景雾层：预设切换时先沉一口气再浮起新场景（渐变本身不能插值，
+     靠 opacity 交叉感）；滑杆细调时直接更新，不闪。 */
+  ensureSceneStyle()
+  const sceneBg = sceneBackground()
+  const applyScene = () => {
+    root.style.setProperty('--preset-scene-bg', sceneBg || 'transparent')
+    root.style.setProperty('--preset-scene-on', sceneBg ? '1' : '0')
+    if (document.body) document.body.dataset.customPreset = scenePresetId
+  }
+  if (sceneDipTimer) { clearTimeout(sceneDipTimer); sceneDipTimer = null }
+  if (dipScene && sceneBg) {
+    root.style.setProperty('--preset-scene-on', '0')
+    sceneDipTimer = setTimeout(() => { sceneDipTimer = null; applyScene() }, 240)
+  } else applyScene()
   document.body?.classList.toggle('custom-perf', perf)
   document.body?.classList.toggle('custom-no-char-rhythm', !custom.charRhythm)
   persist()
@@ -194,8 +299,9 @@ export function applyPreset(id: string): void {
   const preset = CUSTOM_PRESETS.find((p) => p.id === id)
   if (!preset) return
   Object.assign(custom, CUSTOM_DEFAULTS, preset.values, { presetId: id })
-  applyCustomSettings()
-  /* 整套预设：配套播放形态一起切（雾感→雾面第三套 / 黑金→运镜第四套） */
+  scenePresetId = id
+  applyCustomSettings(true)
+  /* 整套预设：配套形态一起切（主页骨架+播放形态），定版原样不切 */
   if (preset.packId) {
     try { window.dispatchEvent(new CustomEvent('xmusic-custom-preset-pack', { detail: preset.packId })) } catch { /* 忽略 */ }
   }
@@ -203,6 +309,7 @@ export function applyPreset(id: string): void {
 
 export function resetCustom(): void {
   Object.assign(custom, CUSTOM_DEFAULTS)
+  scenePresetId = 'default'
   applyCustomSettings()
 }
 
