@@ -120,13 +120,17 @@ export async function fetchAudioBlobUrl(url: string): Promise<string> {
   let bytes: Uint8Array
   if (typeof res.data === 'string') {
     // 原生层 blob 以 base64 字符串过桥
-    // 分块解码：整首歌 base64 有十几 MB，逐字 charCodeAt 循环会长任务卡 UI
+    // 分块解码 + 块间 yield：整首歌 base64 有十几 MB，整段 atob+逐字
+    // charCodeAt 是长同步任务会卡死 UI。每块 256K 字符（须为 4 的倍数，
+    // 否则 atob 切片边界报错；填充符只在末尾），解完一块让出主线程一拍。
     const b64 = res.data.replace(/^data:[^,]*,/, '')
     bytes = new Uint8Array(Math.floor(b64.length * 3 / 4))
     let off = 0
-    for (let i = 0; i < b64.length; i += 32768) {
-      const bin = atob(b64.slice(i, i + 32768))
+    const CHUNK = 262144
+    for (let i = 0; i < b64.length; i += CHUNK) {
+      const bin = atob(b64.slice(i, i + CHUNK))
       for (let j = 0; j < bin.length; j++) bytes[off++] = bin.charCodeAt(j)
+      if (i + CHUNK < b64.length) await new Promise((r) => setTimeout(r, 0))
     }
     bytes = bytes.subarray(0, off)
   } else if (res.data instanceof ArrayBuffer) {

@@ -367,7 +367,7 @@ function saveShare() {
   box-sizing: border-box; color: #f2f6ff; text-align: center; }
 .bb-veil { position: absolute; inset: 0; pointer-events: none;
   /* 背景压暗模糊更多：主页元素只剩氛围，不透杂字 */
-  background: radial-gradient(ellipse 46% 42% at 50% 46%, rgba(10,14,19,.20) 0%, rgba(9,12,17,.34) 58%, rgba(7,10,14,.52) 100%);
+  background: radial-gradient(ellipse 46% 42% at 50% 46%, rgba(10,14,19,.58) 0%, rgba(9,12,17,.68) 58%, rgba(7,10,14,.82) 100%);
   backdrop-filter: blur(9px) saturate(1.04) brightness(.93);
   -webkit-backdrop-filter: blur(9px) saturate(1.04) brightness(.93); }
 .bb-halo { position: absolute; left: 50%; top: 44%; width: min(290px, 64vw); aspect-ratio: 1;
@@ -391,8 +391,8 @@ function saveShare() {
 
 .bb-head { margin-bottom: 0; }
 .bb-head b { font-size: 11px; font-weight: 500; letter-spacing: .38em; text-indent: .38em; text-shadow: 0 2px 18px rgba(0,0,0,.55); }
-.bb-head span { display: block; margin-top: 5px; font-size: 9px; letter-spacing: .1em; font-weight: 300;
-  color: rgba(232,240,255,.62); text-shadow: 0 1px 10px rgba(0,0,0,.6); }
+.bb-head span { display: block; margin-top: 5px; font-size: 10.5px; letter-spacing: .1em; font-weight: 300;
+  color: rgba(232,240,255,.78); text-shadow: 0 1px 10px rgba(0,0,0,.6); }
 .bb-stage { height: min(234px, 44dvh); display: grid; place-items: center; perspective: 1000px; }
 
 /* ===== 盒子：玻璃质感，融入氛围 ===== */
@@ -432,7 +432,7 @@ function saveShare() {
 
 /* ===== 揭晓卡片：毛玻璃浮卡 ===== */
 .bb-card { width: 132px; padding: 11px 11px 12px; border-radius: 16px;
-  background: linear-gradient(165deg, rgba(255,255,255,.10), rgba(255,255,255,.03) 55%, rgba(14,18,24,.28));
+  background: linear-gradient(165deg, rgba(26,31,42,.90), rgba(15,18,26,.93) 55%, rgba(8,11,17,.95));
   border: 1px solid color-mix(in srgb, var(--rar) 62%, rgba(255,255,255,.35));
   box-shadow: 0 14px 34px rgba(0,0,0,.30), 0 0 18px color-mix(in srgb, var(--rar) 20%, transparent),
     inset 0 1px 0 rgba(255,255,255,.4);
@@ -493,7 +493,8 @@ function saveShare() {
 .bb-cleft, .bb-cright, .bb-ctop, .bb-cbottom, .bb-cback {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
   padding: 13px; box-sizing: border-box; text-align: center;
-  background: linear-gradient(165deg, rgba(24,29,37,.86), rgba(12,15,20,.92)); }
+  background: linear-gradient(165deg, rgba(24,29,37,.86), rgba(12,15,20,.92));
+  box-shadow: inset 0 0 0 999px rgba(6,9,15,.30), inset 0 -46px 46px rgba(4,7,12,.42), inset 0 1px 0 rgba(255,255,255,.5); }
 .bb-face-cover { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .34;
   filter: blur(1px) saturate(1.1); }
 .bb-face-body { position: relative; display: flex; flex-direction: column; align-items: center; gap: 4px;
@@ -508,7 +509,7 @@ function saveShare() {
 .bb-cfront-strip { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2;
   display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
   padding: 18px 11px 9px; text-align: left;
-  background: linear-gradient(transparent, rgba(6,10,18,.82)); }
+  background: linear-gradient(transparent, rgba(6,10,18,.90)); }
 .bb-cfront-strip b { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bb-cfront-strip small { font-size: 10px; color: var(--rar); font-weight: 700; letter-spacing: .12em; white-space: nowrap; }
 .bb-core { position: absolute; inset: 27%; border-radius: 24%; transform: translateZ(0); overflow: hidden;
@@ -553,9 +554,9 @@ function saveShare() {
   background: rgba(255,255,255,.025); border-radius: 999px; height: 26px; padding: 0 12px; font-size: 11px; font-weight: 400; letter-spacing: .03em; cursor: pointer; white-space: nowrap;
   transition: background .35s cubic-bezier(.22,1,.36,1), transform .35s cubic-bezier(.22,1,.36,1); }
 .bb-actions button:hover, .bb-share button:hover { background: rgba(255,255,255,.06); border-color: rgba(255,255,255,.34); transform: translateY(-1px); }
-.bb-actions button.primary { background: var(--cover-soft, rgba(232,121,198,.14)); border-color: color-mix(in srgb, var(--cover-accent, #e879c6) 62%, transparent); color: var(--pink-strong, #f0a6d8); box-shadow: 0 0 12px var(--cover-soft, rgba(232,121,198,.14)); }
+.bb-actions button.primary { background: var(--cover-soft, rgba(232,121,198,.14)); border-color: color-mix(in srgb, var(--cover-accent, #e879c6) 62%, transparent); color: color-mix(in srgb, var(--pink-strong, #f0a6d8) 42%, #fff); font-weight: 600; box-shadow: 0 0 12px var(--cover-soft, rgba(232,121,198,.14)); }
 .bb-actions button:active { transform: scale(.96); }
-.bb-actions .ghost { background: transparent; border-color: rgba(255,255,255,.10); color: rgba(244,246,245,.62); }
+.bb-actions .ghost { background: transparent; border-color: rgba(255,255,255,.10); color: rgba(244,246,245,.82); }
 .bb-share { margin-top: 10px; display: flex; align-items: center; justify-content: center; gap: 11px; }
 .bb-share img { width: auto; max-width: min(86px, 34vw); max-height: 19dvh; height: auto; object-fit: contain;
   border-radius: 11px; display: block; margin: 0;

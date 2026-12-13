@@ -16,6 +16,9 @@ const CHUNK_FRAMES = 256
 const COMPENSATE = 1.021
 const SAMPLE_RATE = 44100
 
+/** 让出主线程一拍：STFT/iSTFT/归一化都是长同步循环，不分片会卡死 UI/动画 */
+const yieldToUi = (): Promise<void> => new Promise((r) => setTimeout(r, 0))
+
 /* ---------- Bluestein FFT（任意长度，7680=2^9×15） ---------- */
 function fftPow2(re: Float64Array, im: Float64Array, invert: boolean): void {
   const n = re.length
@@ -119,8 +122,8 @@ const bluestein = new Bluestein(N_FFT)
 const WINDOW = new Float64Array(N_FFT)
 for (let i = 0; i < N_FFT; i++) WINDOW[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N_FFT)
 
-/** 单声道 STFT：返回 [DIM_F][frames] 实/虚（截断高频） */
-function stft(samples: Float32Array, frames: number): { re: Float32Array; im: Float32Array } {
+/** 单声道 STFT：返回 [DIM_F][frames] 实/虚（截断高频）。每 16 帧 yield 一次防卡死 */
+async function stft(samples: Float32Array, frames: number): Promise<{ re: Float32Array; im: Float32Array }> {
   const re = new Float32Array(DIM_F * frames)
   const im = new Float32Array(DIM_F * frames)
   const frameRe = new Float64Array(N_FFT)
@@ -138,12 +141,13 @@ function stft(samples: Float32Array, frames: number): { re: Float32Array; im: Fl
       re[k * frames + f] = fr[k]!
       im[k * frames + f] = fi[k]!
     }
+    if ((f + 1) % 16 === 0 && f + 1 < frames) await yieldToUi()
   }
   return { re, im }
 }
 
-/** iSTFT：谱 [DIM_F][frames] → 时域（高频补零，重叠相加归一化） */
-function istft(re: Float32Array, im: Float32Array, frames: number, outLength: number): Float32Array {
+/** iSTFT：谱 [DIM_F][frames] → 时域（高频补零，重叠相加归一化）。每 16 帧 yield 一次防卡死 */
+async function istft(re: Float32Array, im: Float32Array, frames: number, outLength: number): Promise<Float32Array> {
   const out = new Float32Array(outLength + N_FFT)
   const norm = new Float32Array(outLength + N_FFT)
   const specRe = new Float64Array(N_FFT)
@@ -167,11 +171,13 @@ function istft(re: Float32Array, im: Float32Array, frames: number, outLength: nu
       out[idx]! += tr[i]! * WINDOW[i]!
       norm[idx]! += WINDOW[i]! * WINDOW[i]!
     }
+    if ((f + 1) % 16 === 0 && f + 1 < frames) await yieldToUi()
   }
   const result = new Float32Array(outLength)
   for (let i = 0; i < outLength; i++) {
     const idx = i + N_FFT / 2
     result[i] = norm[idx]! > 1e-8 ? out[idx]! / norm[idx]! : 0
+    if ((i + 1) % 65536 === 0 && i + 1 < outLength) await yieldToUi()
   }
   return result
 }
@@ -225,8 +231,8 @@ export async function separateWithMdx(
     const len = Math.min(chunkSamples, total - start)
     segL.set(left.subarray(start, start + len))
     segR.set(right.subarray(start, start + len))
-    const specL = stft(segL, CHUNK_FRAMES)
-    const specR = stft(segR, CHUNK_FRAMES)
+    const specL = await stft(segL, CHUNK_FRAMES)
+    const specR = await stft(segR, CHUNK_FRAMES)
     const input = new Float32Array(4 * DIM_F * CHUNK_FRAMES)
     input.set(specL.re, 0)
     input.set(specR.re, DIM_F * CHUNK_FRAMES)
@@ -236,8 +242,8 @@ export async function separateWithMdx(
     const output = await session.run({ [inputName]: tensor })
     const out = output[session.outputNames[0]!]!.data as Float32Array
     const plane = DIM_F * CHUNK_FRAMES
-    const vL = istft(out.subarray(0, plane), out.subarray(2 * plane, 3 * plane), CHUNK_FRAMES, chunkSamples)
-    const vR = istft(out.subarray(plane, 2 * plane), out.subarray(3 * plane, 4 * plane), CHUNK_FRAMES, chunkSamples)
+    const vL = await istft(out.subarray(0, plane), out.subarray(2 * plane, 3 * plane), CHUNK_FRAMES, chunkSamples)
+    const vR = await istft(out.subarray(plane, 2 * plane), out.subarray(3 * plane, 4 * plane), CHUNK_FRAMES, chunkSamples)
     for (let i = 0; i < len; i++) {
       const pos = start + i
       // 块边缘三角窗交叉淡化
@@ -246,27 +252,37 @@ export async function separateWithMdx(
       vocalsL[pos]! += vL[i]! * COMPENSATE * w
       vocalsR[pos]! += vR[i]! * COMPENSATE * w
       weights[pos]! += w
+      if ((i + 1) % 65536 === 0 && i + 1 < len) await yieldToUi()
     }
     done++
     onProgress(Math.min(1, done / Math.max(1, chunks)))
     if (start + step >= total) break
     // 让 UI 喘口气
-    await new Promise((r) => setTimeout(r, 0))
+    await yieldToUi()
   }
   const instL = new Float32Array(total)
   const instR = new Float32Array(total)
+  // 整首归一化：数百万采样点的同步循环，分片 yield 防收尾时卡死
   for (let i = 0; i < total; i++) {
     const w = weights[i]! > 0 ? weights[i]! : 1
     vocalsL[i]! /= w
     vocalsR[i]! /= w
     instL[i] = left[i]! - vocalsL[i]!
     instR[i] = right[i]! - vocalsR[i]!
+    if ((i + 1) % 262144 === 0 && i + 1 < total) await yieldToUi()
   }
   await session.release()
   return { vocals: [vocalsL, vocalsR], instrumental: [instL, instR], sampleRate: SAMPLE_RATE }
 }
 
-/** 立体声 Float32 → 16bit WAV ArrayBuffer（缓存/播放用） */
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
+
+/**
+ * 立体声 Float32 → 16bit WAV ArrayBuffer（缓存/播放用）。
+ * 同步 API（调用方直接取返回值），无法分片 yield——改 async 会破 API；
+ * 改用 Int16Array 视图直写替代逐采样 DataView.setInt16，整首编码快数倍，
+ * 输出字节与旧版一致（小端平台；iOS/安卓/桌面均为小端，大端走旧路径兜底）。
+ */
 export function encodeWav(left: Float32Array, right: Float32Array, sampleRate = SAMPLE_RATE): ArrayBuffer {
   const n = left.length
   const buffer = new ArrayBuffer(44 + n * 4)
@@ -286,11 +302,19 @@ export function encodeWav(left: Float32Array, right: Float32Array, sampleRate = 
   view.setUint16(34, 16, true)
   writeStr(36, 'data')
   view.setUint32(40, n * 4, true)
-  for (let i = 0; i < n; i++) {
-    const l = Math.max(-1, Math.min(1, left[i]!))
-    const r = Math.max(-1, Math.min(1, right[i]!))
-    view.setInt16(44 + i * 4, l * 32767, true)
-    view.setInt16(46 + i * 4, r * 32767, true)
+  if (IS_LITTLE_ENDIAN) {
+    const pcm = new Int16Array(buffer, 44, n * 2)
+    for (let i = 0; i < n; i++) {
+      pcm[i * 2] = Math.max(-1, Math.min(1, left[i]!)) * 32767
+      pcm[i * 2 + 1] = Math.max(-1, Math.min(1, right[i]!)) * 32767
+    }
+  } else {
+    for (let i = 0; i < n; i++) {
+      const l = Math.max(-1, Math.min(1, left[i]!))
+      const r = Math.max(-1, Math.min(1, right[i]!))
+      view.setInt16(44 + i * 4, l * 32767, true)
+      view.setInt16(46 + i * 4, r * 32767, true)
+    }
   }
   return buffer
 }

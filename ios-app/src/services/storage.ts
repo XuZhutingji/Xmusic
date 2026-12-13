@@ -1,3 +1,4 @@
+import { toRaw } from 'vue'
 import type { Playlist } from './types'
 
 /* 歌单持久化：IndexedDB 为主，localStorage 只作迁移来源与兜底。
@@ -45,11 +46,47 @@ export async function loadPlaylistsFromIdb(): Promise<PlaylistsEnvelope | null> 
   } catch { return null }
 }
 
+/**
+ * 脱掉 Vue 响应式代理并深拷贝成纯数据，供 IndexedDB 结构化克隆落盘。
+ * 旧版 JSON.parse(JSON.stringify(...)) 全量往返：大歌单时字符串化+解析
+ * 双倍开销堵主线程。改 toRaw 取原始对象后 structuredClone（原生深拷贝，
+ * 快得多）；toRaw 只脱顶层，嵌套里若混有显式 reactive() 的代理，
+ * structuredClone 会抛 DataCloneError，此时走手动逐层 toRaw 深拷贝兜底
+ * （歌单为纯数据，数组/普通对象递归、其余原样，WeakMap 防循环引用）。
+ * 与 JSON 往返的等价性：undefined 字段 JSON 会丢弃、克隆会保留，读回后
+ * 取值同为 undefined，语义一致。
+ */
+function toPlainPlaylists(playlists: Playlist[]): Playlist[] {
+  const raw = toRaw(playlists)
+  if (typeof structuredClone === 'function') {
+    try { return structuredClone(raw) } catch { /* 嵌套代理等不可克隆内容，走手动兜底 */ }
+  }
+  const seen = new WeakMap<object, unknown>()
+  const clone = (value: unknown): unknown => {
+    if (value === null || typeof value !== 'object') return value
+    const unwrapped = toRaw(value)
+    if (seen.has(unwrapped)) return seen.get(unwrapped)
+    if (Array.isArray(unwrapped)) {
+      const arr: unknown[] = []
+      seen.set(unwrapped, arr)
+      for (const item of unwrapped) arr.push(clone(item))
+      return arr
+    }
+    const proto = Object.getPrototypeOf(unwrapped) as unknown
+    if (proto !== Object.prototype && proto !== null) return unwrapped
+    const obj: Record<string, unknown> = {}
+    seen.set(unwrapped, obj)
+    for (const [k, v] of Object.entries(unwrapped)) obj[k] = clone(v)
+    return obj
+  }
+  return clone(raw) as Playlist[]
+}
+
 export async function savePlaylistsToIdb(playlists: Playlist[], savedAt: number): Promise<boolean> {
   try {
+    // 先同步快照再 await 开库：避免等待期间调用方改动歌单串进这份 savedAt
+    const plain = toPlainPlaylists(playlists)
     const db = await openDb()
-    // 结构化克隆前先脱掉 Vue 响应式代理：JSON 往返最稳（歌单对象纯数据）
-    const plain = JSON.parse(JSON.stringify(playlists)) as Playlist[]
     return await new Promise<boolean>((resolve) => {
       const tx = db.transaction(STORE, 'readwrite')
       tx.objectStore(STORE).put({ savedAt, playlists: plain } satisfies PlaylistsEnvelope, KEY)

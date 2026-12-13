@@ -12,10 +12,10 @@
    安卓已有 is-android 全关模糊层，本层不与之冲突。 */
 
 /* --- 可读性：文字令牌下限 --- */
-.app{--ui-sub:rgba(246,248,247,.72)}
-.app.pack-misthand{--ui-sub:rgba(26,29,33,.74)}
-.app.pack-misthand .sheet{--ui-sub:rgba(26,29,33,.74)}
-.app.pack-rhythm{--ui-sub:rgba(200,212,245,.72)}
+.app{--ui-sub:rgba(246,248,247,.78)}
+.app.pack-misthand{--ui-sub:rgba(26,29,33,.72)}
+.app.pack-misthand .sheet{--ui-sub:rgba(26,29,33,.72)}
+.app.pack-rhythm{--ui-sub:rgba(200,212,245,.78)}
 
 /* --- 砍无效模糊：不透明 sheet 不需要 backdrop；mask 8px → 4px --- */
 .app .sheet{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
@@ -55,3 +55,40 @@
     animation-duration:.01ms!important;animation-iteration-count:1!important;
     transition-duration:.01ms!important}
 }
+
+/* ===== 手机UI第二轮A 性能（2026-12-13）：主页降层 + 残留 backdrop 关 ===== */
+/* sync sticky 区不参与 content-visibility（sticky+cv 会跳/藏） */
+.app .sync-actions,.app .sync-head,.app .sync-footer,.app .sync-account{
+  content-visibility:visible!important;contain-intrinsic-size:none!important}
+/* 主页背景模糊 24→14，非 front 层隐藏（不合成第二张全屏模糊图） */
+.app.view-home .bg-layer{filter:blur(14px) saturate(1.2)!important}
+.app.view-home.pack-misthand .bg-layer{filter:grayscale(.55) blur(14px) brightness(1.16)!important}
+.app.view-home.pack-rhythm .bg-layer{filter:blur(14px) saturate(1.3)!important}
+.app .bg-layer:not(.front){visibility:hidden}
+/* 主页 cover-glow / edge-glow 关，雪粒停 blend（blend 全屏重合成） */
+.app.view-home .cover-glow{display:none!important}
+.app.view-home .edge-glow{display:none!important}
+.app.view-home::after{mix-blend-mode:normal!important}
+/* 主页 side/central filter 关（明暗靠 opacity/底色） */
+.app.view-home .side-card,.app.view-home .central-card,
+.app.view-home .side-card .cover-fill,.app.view-home .central-card .cover-fill,
+.app.view-home .central-card .cell-fallback{filter:none!important}
+/* 主页 capsule/fab/blind backdrop 关 + 实底；顶栏只关 backdrop 保透明设计 */
+.app.view-home .capsule,.app.view-home .fab,.app.view-home .blind-entry,
+.app.view-home .top-capsule,.app.view-home .top-ico,.app.view-home .top-back{
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+.app.view-home .capsule{background:rgba(16,20,28,.94)!important}
+.app.view-home .fab{background:rgba(16,20,28,.94)!important}
+.app.view-home .fab.open{background:#fff!important}
+.app.view-home .blind-entry{background:rgba(14,19,27,.92)!important}
+.app.view-home.pack-misthand .capsule{background:rgba(255,255,255,.95)!important}
+.app.view-home.pack-misthand .fab{background:rgba(255,255,255,.94)!important}
+.app.view-home.pack-misthand .fab.open{background:#191a1e!important}
+.app.view-home.pack-misthand .blind-entry{background:rgba(255,255,255,.94)!important}
+/* backdrop 残留选择器关：实底/小件不自带模糊层 */
+.app .sheet-mask,.app .sheet .qr-box,.app .brush-card,.app .cam-card,
+.app .stage-chip,.app .mid-btn,.app .mid-enter,.app .now-back,
+.app .slant-index button,.app .folia-step,.app .folia-expand,
+.app .folia-index,.app .folia-genre,.app .capsule-expand,.app .toast,
+.app .prompt-card,.app .sheet .cta,.app .sheet .chip,.app .sheet .mode-btn{
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important}

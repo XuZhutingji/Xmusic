@@ -25,14 +25,16 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 const cust = (): Record<string, number | boolean> =>
   (globalThis as unknown as { __xmusicCustom?: Record<string, number | boolean> }).__xmusicCustom ?? {}
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   coverUrl?: string
   text: string
   prevText?: string
   /** 当前行逐字进度 0..1 */
   progress: number
   seed?: number
-}>()
+  /** 非激活（切到别的风格/页面）时停 rAF，不空转 */
+  active?: boolean
+}>(), { active: true })
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 let raf = 0
@@ -106,7 +108,7 @@ function glowSpots(ctx: CanvasRenderingContext2D, alpha: number) {
     [0.34, 0.47, 0.21, 0.7], [0.84, 0.28, 0.24, 0.55], [0.08, 0.72, 0.2, 0.4],
   ]
   for (const [fx, fy, fr, fa] of spots) {
-    const r = fr * Math.max(W, H)
+    const r = fr * (H > W ? W * 1.3 : Math.max(W, H)) // 竖屏光晕半径按宽收，不被高撑满
     // 色散边缘：青/品红光晕错开几像素垫在主光斑下，雾后光更梦幻
     for (const [ox, oy, col] of [[-0.012, 0.006, '120,220,255'], [0.012, -0.006, '255,150,220']] as const) {
       const cg = ctx.createRadialGradient((fx + ox) * W, (fy + oy) * H, r * 0.18, (fx + ox) * W, (fy + oy) * H, r * 0.92)
@@ -333,31 +335,87 @@ function prerender() {
   }
 }
 
-interface Glyph { ch: string; x: number; y: number; size: number; rot: number; write: number; idx: number }
+interface Glyph {
+  ch: string; x: number; y: number; size: number; rot: number; write: number; idx: number
+  /** 实测字宽（px，按 size 计），拉丁整词比单字宽得多 */
+  w: number
+  latin: boolean
+}
+/* 全角判定：汉字 + 假名 + 谚文（音节/兼容字母/字母）+ 全角标点，
+   这些逐字成槽；其余（拉丁/数字/半角标点）整词成一个 token */
+const FULLWIDTH_RE = /[\u1100-\u115f\u2e80-\u303e\u3040-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]/
+let measureCtx: CanvasRenderingContext2D | null = null
+/** 实测宽度（em）：不按 0.55 猜，拉丁词宽/全角字宽都以字体实测为准 */
+function emWidth(text: string, latin: boolean): number {
+  if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d')
+  if (!measureCtx) return text.length * (latin ? 0.55 : 1)
+  measureCtx.font = `400 100px ${FONT}`
+  const w = measureCtx.measureText(text).width / 100
+  return w > 0 ? w : text.length * (latin ? 0.55 : 1)
+}
+interface Token { text: string; latin: boolean; spaceBefore: number }
+function tokenize(text: string): Token[] {
+  const out: Token[] = []
+  let space = 0
+  let word = ''
+  const flushWord = () => {
+    if (word) { out.push({ text: word, latin: true, spaceBefore: space }); word = ''; space = 0 }
+  }
+  for (const ch of Array.from(text)) {
+    if (/\s/.test(ch)) {
+      flushWord()
+      space = Math.min(0.9, space + (ch === '\t' ? 0.9 : 0.3)) // 空格只留间距、不占书写槽
+    } else if (FULLWIDTH_RE.test(ch)) {
+      flushWord()
+      out.push({ text: ch, latin: false, spaceBefore: space })
+      space = 0
+    } else {
+      word += ch // 拉丁整词不拆：连同词内撇号/连字符/标点一并成 token
+    }
+  }
+  flushWord()
+  return out
+}
 function layoutLine(text: string, prog: number, seedBase: number, maxW: number, x0: number, yTop: number, sizeCap: number): Glyph[] {
-  const chars = Array.from(text).filter((ch) => ch.trim() || ch === ' ')
-  if (!chars.length) return []
-  const units = chars.reduce((a, ch) => a + (/[\u3400-\u9fff\uf900-\ufaff]/.test(ch) ? 1 : 0.55), 0)
+  const tokens = tokenize(text)
+  if (!tokens.length) return []
+  /* 拉丁字号倍率 1.45：手写体拉丁 x 高太小，同字号显小一截；
+     不引新字体文件（避免打包问题），只放大字号，宽度实测折算 */
+  const scaleOf = (t: Token) => (t.latin ? 1.45 : 1)
+  const measured = tokens.map((t) => emWidth(t.text, t.latin))
+  const units = tokens.reduce((a, t, i) => a + (i ? t.spaceBefore * scaleOf(t) : 0) + measured[i]! * scaleOf(t), 0)
   const size = Math.min(sizeCap, maxW / Math.max(units, 1) * 1.04)
-  const lit = prog * chars.length
+  const hasLatin = tokens.some((t) => t.latin)
+  const lineH = size * 1.24 * (hasLatin ? 1.3 : 1)
+  const lit = prog * tokens.length
   const out: Glyph[] = []
   let x = x0
   let y = yTop + size
-  chars.forEach((ch, i) => {
-    const wch = size * (/[\u3400-\u9fff\uf900-\ufaff]/.test(ch) ? 1 : 0.55)
-    if (x + wch > x0 + maxW && x > x0) { x = x0 + size * 0.4; y += size * 1.24 }
+  tokens.forEach((t, i) => {
+    const tokenW = measured[i]! * scaleOf(t) * size
+    let gap = x > x0 ? t.spaceBefore * scaleOf(t) * size : 0
+    // 折行按 token：整词搬到下一行，绝不拆词
+    if (x + gap + tokenW > x0 + maxW && x > x0) { x = x0 + size * 0.4; y += lineH; gap = 0 }
+    x += gap
     const s = rand(seedBase + i * 29)
     const s2 = rand(seedBase + i * 47 + 9)
     const s3 = rand(seedBase + i * 67 + 21)
+    /* 手写不规则：全角字大小 0.78-1.22、基线起伏 ±0.17 字高、微旋转；
+       拉丁整词共享同一份抖动且幅度收小（词内不散、整词不歪） */
+    const sizeJ = t.latin ? 0.94 + s2 * 0.12 : 0.78 + s2 * 0.44
+    const gSize = size * scaleOf(t) * sizeJ
     out.push({
-      ch, idx: i,
-      // 手写不规则：大小 0.78-1.22、基线起伏 ±0.17 字高、微旋转、字距不均
-      x: x + wch / 2, y: y + (s - 0.5) * size * 0.34 + Math.sin(i * 1.7 + seedBase) * size * 0.05,
-      size: size * (0.78 + s2 * 0.44),
-      rot: (s3 - 0.5) * 0.15,
+      ch: t.text, idx: i, latin: t.latin,
+      x: x + tokenW / 2,
+      y: y + (t.latin
+        ? (s - 0.5) * size * 0.12 + Math.sin(i * 1.7 + seedBase) * size * 0.02
+        : (s - 0.5) * size * 0.34 + Math.sin(i * 1.7 + seedBase) * size * 0.05),
+      size: gSize,
+      w: measured[i]! * gSize,
+      rot: (s3 - 0.5) * (t.latin ? 0.06 : 0.15),
       write: Math.max(0, Math.min(1, lit - i)),
     })
-    x += wch * (0.9 + s3 * 0.24)
+    x += tokenW * (t.latin ? 0.98 + s3 * 0.06 : 0.9 + s3 * 0.24)
   })
   return out
 }
@@ -366,7 +424,7 @@ interface LayoutSlot { key: string; glyphs: Glyph[] }
 let curLayout: LayoutSlot = { key: '', glyphs: [] }
 let oldLayout: LayoutSlot = { key: '', glyphs: [] }
 function cachedLayout(slot: LayoutSlot, text: string, prog: number, seedBase: number, maxW: number, x0: number, yTop: number, sizeCap: number): Glyph[] {
-  const key = `${text}|${seedBase}|${W}x${H}`
+  const key = `${text}|${seedBase}|${W}x${H}|${maxW.toFixed(1)}|${x0.toFixed(1)}|${yTop.toFixed(1)}|${sizeCap.toFixed(2)}`
   if (slot.key !== key) { slot.key = key; slot.glyphs = layoutLine(text, prog, seedBase, maxW, x0, yTop, sizeCap) }
   const lit = prog * slot.glyphs.length
   for (const g of slot.glyphs) g.write = Math.max(0, Math.min(1, lit - g.idx))
@@ -378,7 +436,7 @@ function glyphCanvas(g: Glyph): HTMLCanvasElement {
   let c = glyphCache.get(key)
   if (c) return c
   const pad = g.size * 0.34
-  c = mkCanvas(g.size + pad * 2, g.size * 1.24 + pad * 2)
+  c = mkCanvas(g.w + pad * 2, g.size * 1.24 + pad * 2)
   const ctx = c.getContext('2d')!
   ctx.font = `400 ${g.size}px ${FONT}`
   ctx.textAlign = 'center'
@@ -463,6 +521,7 @@ function tintedGlyph(g: Glyph, color: string, blurPx = 0): HTMLCanvasElement {
   return c
 }
 function frame(now: number) {
+  if (!props.active) { raf = 0; return } // inactive 不续 rAF
   raf = requestAnimationFrame(frame)
   const canvas = canvasRef.value
   if (!canvas || !W || document.hidden) return
@@ -487,11 +546,16 @@ function frame(now: number) {
   ctx.drawImage(clearLayer, 0, 0)
   { const bd = Number(cust().bgDarken ?? 0.34)
     if (bd < 0.33) { ctx.fillStyle = `rgba(2,3,14,${Math.min(0.82, (0.34 - bd) * 2.4)})`; ctx.fillRect(0, 0, W, H) }
-    else if (bd > 0.35) { ctx.fillStyle = `rgba(235,240,255,${Math.min(0.62, (bd - 0.34) * 0.95)})`; ctx.fillRect(0, 0, W, H) } }
+    else if (bd > 0.35) { ctx.fillStyle = `rgba(235,240,255,${Math.min(0.35, (bd - 0.34) * 0.95)})`; ctx.fillRect(0, 0, W, H) } }
   // 当前句横贯上半、旧句左下锚点（对角构图）
-  const cur = cachedLayout(curLayout, props.text, prog, seedBase, W * 0.86, W * 0.06, H * 0.13, Math.min(H * 0.175, W * 0.098) * Number(cust().fontScale ?? 1))
+  const port = H > W
+  const cur = cachedLayout(curLayout, props.text, prog, seedBase, W * 0.86, W * 0.06,
+    port ? H * 0.15 : H * 0.13,
+    (port ? Math.min(W * 0.145, H * 0.105) : Math.min(H * 0.175, W * 0.098)) * Number(cust().fontScale ?? 1))
   const old = props.prevText
-    ? cachedLayout(oldLayout, props.prevText, 1, seedBase - 131, W * 0.4, W * 0.08, H * 0.62, Math.min(H * 0.085, W * 0.047))
+    ? cachedLayout(oldLayout, props.prevText, 1, seedBase - 131,
+      port ? W * 0.62 : W * 0.4, W * 0.08, H * 0.62,
+      port ? W * 0.062 : Math.min(H * 0.085, W * 0.047))
     : []
   // 雾层副本：字形处擦除（羽化两遍），雾面极慢漂移
   if (!fogCopyBuf || fogCopyBuf.width !== W || fogCopyBuf.height !== H) fogCopyBuf = mkCanvas(W, H)
@@ -520,7 +584,7 @@ function frame(now: number) {
     const flow = (now * 0.006 * Number(cust().animSpeed ?? 1)) % W
     ctx.save()
     ctx.globalCompositeOperation = 'screen'
-    ctx.globalAlpha = Math.min(1, 0.72 * Number(cust().atmosphere ?? 1))
+    ctx.globalAlpha = Math.min(0.55, 0.52 * Number(cust().atmosphere ?? 1))
     ctx.drawImage(cloudLayer, flow - W, Math.sin(now / 9000) * H * 0.008)
     ctx.drawImage(cloudLayer, flow, Math.sin(now / 9000) * H * 0.008)
     ctx.restore()
@@ -539,7 +603,7 @@ function frame(now: number) {
     ctx.drawImage(edge, -src.width / 2 + 1.6, -src.height / 2 + 2.2)
     // 笔画内湿痕：半透明深蓝紫，透出底层光晕，不是实色印刷
     ctx.globalCompositeOperation = 'multiply'
-    ctx.globalAlpha = 0.66 * g.a * Math.min(1, g.g.write * 1.8)
+    ctx.globalAlpha = 0.8 * g.a * Math.min(1, g.g.write * 1.8)
     const wet = tintedGlyph(g.g, 'rgb(20,24,70)')
     ctx.drawImage(wet, -src.width / 2, -src.height / 2)
     // 内部透光：笔画里透出雾后光晕的薰衣草亮
@@ -551,7 +615,7 @@ function frame(now: number) {
     // 水珠沿笔画聚集：字框内确定性小点，写到才显
     ctx.globalCompositeOperation = 'screen'
     for (let k = 0; k < 10; k++) {
-      const px = g.g.x + (rand(g.g.idx * 61 + k * 17 + seedBase) - 0.5) * g.g.size * 0.92
+      const px = g.g.x + (rand(g.g.idx * 61 + k * 17 + seedBase) - 0.5) * Math.max(g.g.size, g.g.w) * 0.92
       const py = g.g.y - g.g.size * 0.36 + (rand(g.g.idx * 71 + k * 23 + seedBase) - 0.5) * g.g.size * 0.92
       const r = 0.8 + rand(k * 31 + g.g.idx) * 1.9
       ctx.fillStyle = `rgba(255,255,255,${0.5 * g.a * Math.min(1, g.g.write * 2)})`
@@ -562,14 +626,14 @@ function frame(now: number) {
   }
   // 薄雾回罩：湿痕字迹上再蒙一层极薄的雾，字与雾融合得更深
   ctx.save()
-  ctx.globalAlpha = Math.min(0.85, (0.1 + 0.025 * Math.sin(now / 7000)) * Number(cust().atmosphere ?? 1))
+  ctx.globalAlpha = Math.min(0.6, (0.1 + 0.025 * Math.sin(now / 7000)) * Number(cust().atmosphere ?? 1))
   ctx.drawImage(fogLayer, -driftX * 1.6 - 8, -driftY * 1.6 - 8, W + 16, H + 16)
   ctx.restore()
   // 前景薄雾飘移：与中层云带反向、更慢，掠过字前形成三层视差
   if (frontMistLayer) {
     const flowF = W - ((now * 0.0035) % W)
     ctx.save()
-    ctx.globalAlpha = Math.min(1, 0.85 * Number(cust().atmosphere ?? 1))
+    ctx.globalAlpha = Math.min(0.65, 0.62 * Number(cust().atmosphere ?? 1))
     const fy = Math.cos(now / 11000) * H * 0.012
     ctx.drawImage(frontMistLayer, flowF - W, fy)
     ctx.drawImage(frontMistLayer, flowF, fy)
@@ -646,7 +710,7 @@ function loadCover(url?: string) {
 }
 onMounted(() => {
   // 打包手写体加载完清字形缓存，避免首帧衬线字形被缓存住
-  document.fonts?.load('100px "Ma Shan Zheng"').then(() => { glyphCache.clear(); featherCache.clear(); tintCache.clear(); forceDraw = true }).catch(() => {})
+  document.fonts?.load('100px "Ma Shan Zheng"').then(() => { glyphCache.clear(); featherCache.clear(); tintCache.clear(); curLayout.key = ''; oldLayout.key = ''; forceDraw = true }).catch(() => {})
   resize()
   loadCover(props.coverUrl)
   let resizeTimer = 0
@@ -655,7 +719,10 @@ onMounted(() => {
     resizeTimer = window.setTimeout(resize, 120)
   })
   if (canvasRef.value?.parentElement) ro.observe(canvasRef.value.parentElement)
-  raf = requestAnimationFrame(frame)
+  if (props.active) raf = requestAnimationFrame(frame)
+})
+watch(() => props.active, (a) => {
+  if (a && !raf) { lastNow = 0; forceDraw = true; raf = requestAnimationFrame(frame) }
 })
 onBeforeUnmount(() => {
   cancelAnimationFrame(raf)

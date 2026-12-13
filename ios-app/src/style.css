@@ -976,8 +976,136 @@ html.is-android .app .sheet-mask{backdrop-filter:none!important;-webkit-backdrop
    （尤其雾字包默认强调色 #191a1e 近黑）时字糊没。修：字色吃
    --cover-on-accent（取色时按相对亮度选深字/白字写 inline；未取色时
    按包默认强调色给：雾字包白字、其余深字）；禁用态别淡没。 */
-.app{--cover-on-accent:#10131a}
+.app{--cover-on-accent:#000000;--accent-on-dark:#f0a6d8;--accent-on-light:#7a2458}
 .app.pack-misthand{--cover-on-accent:#ffffff}
-.app .sheet .cta:not(.ghost),.app .capsule-play{color:var(--cover-on-accent,#10131a)!important;text-shadow:none!important}
+.app .sheet .cta:not(.ghost),.app .capsule-play{color:var(--cover-on-accent,#000000)!important;text-shadow:none!important}
 .app .sync-actions .cta:disabled{opacity:.68}
 .app .sheet .cta:disabled{opacity:.68}
+
+/* ===== 手机UI第二轮A（2026-12-13）：同步页/我的音乐减法/真隐藏/对比度 ===== */
+/* --- p1 同步页：账号行退出、底部 sticky 实底、右侧给 fab 留 84px --- */
+.app .sync-account{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  margin:4px 0 2px;min-height:44px}
+.app .sync-profile{min-width:0;font-size:13.5px;color:var(--ui-sub);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.app .sync-logout{flex:none;min-height:40px!important;padding:8px 14px!important}
+.app .sync-footer{position:sticky;bottom:calc(-1*(var(--sa-b) + 18px));z-index:8;
+  margin:14px calc(-1*(var(--sa-r) + 18px)) calc(-1*(var(--sa-b) + 18px)) calc(-1*(var(--sa-l) + 18px));
+  padding:12px calc(var(--sa-r) + 84px) calc(var(--sa-b) + 14px) calc(var(--sa-l) + 18px);
+  background:rgba(12,17,25,.98);border-top:1px solid rgba(255,255,255,.09)}
+.app.pack-misthand .sync-footer{background:rgba(232,236,233,.98);border-top-color:rgba(26,29,33,.10)}
+.app .sync-footer .sync-actions{position:static!important;margin:0!important;padding:0!important;
+  background:none!important;display:flex;gap:10px;align-items:stretch}
+.app .sync-footer .sync-progress{margin:10px 2px 0}
+/* --- p3 我的音乐减法：chips 单行横滚+新建固定、主宫格 4 入口、其余折叠 --- */
+.app .drawer-body{padding-bottom:76px} /* 底部避 fab，滚到底最后一行不被压 */
+.app .chips-row{display:flex;align-items:center;gap:8px}
+.app .chips-row .chips{flex:1;min-width:0;display:flex;flex-wrap:nowrap!important;
+  overflow-x:auto!important;overflow-y:hidden;scrollbar-width:none;padding-bottom:2px}
+.app .chips-row .chip{flex:none;white-space:nowrap}
+.app .chips-row .chip-new{flex:none;white-space:nowrap}
+.app .drawer-grid-main{grid-template-columns:repeat(4,1fr)!important}
+.app.is-landscape .drawer-grid-main{grid-template-columns:repeat(4,1fr)!important}
+.app .drawer-grid-main button{min-height:76px!important}
+.app .drawer-more{margin-top:14px;border-top:1px solid var(--ui-line)}
+.app .drawer-more summary{min-height:48px;display:flex;align-items:center;cursor:pointer;
+  list-style:none;font-size:14px;color:var(--ui-sub);padding:0 2px}
+.app .drawer-more summary::-webkit-details-marker{display:none}
+.app .drawer-more summary::after{content:'⌄';margin-left:auto;font-size:16px}
+.app .drawer-more[open] summary::after{content:'⌃'}
+.app .drawer-more-list{display:flex;flex-direction:column}
+.app .drawer-more-list button{display:flex;align-items:center;gap:12px;min-height:52px;
+  padding:8px 2px;text-align:left;font-size:14.5px;color:var(--ui-ink);
+  border-top:1px solid rgba(255,255,255,.06)}
+.app.pack-misthand .drawer-more-list button{border-top-color:rgba(26,29,33,.08)}
+.app .drawer-more-list button b{width:36px;height:36px;flex:none;display:grid;place-items:center;
+  border-radius:12px;background:rgba(255,255,255,.07);font-size:16px}
+.app.pack-misthand .drawer-more-list button b{background:rgba(26,29,33,.06)}
+.app .track-more{margin-top:10px}
+/* --- 自动隐藏真隐藏：opacity 0 + visibility hidden + 不挡点击 --- */
+.app .top-capsule,.app .capsule,.app .fab,.app .blind-entry,.app .now-top,.app .now-meta{
+  transition:opacity .35s var(--ease-out),transform .35s var(--ease-out),
+    visibility 0s linear 0s,background .32s ease,border-color .32s ease,color .32s ease!important}
+.app.chrome-idle .top-capsule,.app.chrome-idle .capsule,.app.chrome-idle .fab,
+.app.chrome-idle .blind-entry,.app.chrome-idle .now-top,.app.chrome-idle .now-meta{
+  opacity:0!important;visibility:hidden!important;pointer-events:none!important;
+  transition:opacity .35s var(--ease-out),transform .35s var(--ease-out),
+    visibility 0s linear .35s,background .32s ease,border-color .32s ease,color .32s ease!important}
+.app.view-now.chrome-idle .top-capsule{transform:translateX(-50%) translateY(-10px)!important}
+.app.view-home.chrome-idle .top-capsule{transform:translateY(-10px)!important}
+.app.chrome-idle .capsule{transform:translateY(12px)!important}
+.app.is-landscape.chrome-idle .capsule{transform:translateX(-50%) translateY(12px)!important}
+.app.chrome-idle .fab,.app.chrome-idle .blind-entry{transform:translateY(10px)!important}
+.app.chrome-idle .now-top,.app.chrome-idle .now-meta{transform:translateY(-8px)!important}
+/* 细进度线只在 idle 显示 */
+.app .progress-anchor{position:absolute;z-index:46;pointer-events:none;height:2px;
+  left:calc(var(--sa-l) + 7cqw);right:calc(var(--sa-r) + 7cqw);
+  bottom:calc(var(--sa-b) + 18px);border-radius:99px;overflow:hidden;
+  background:rgba(255,255,255,.28);opacity:0;visibility:hidden;
+  transition:opacity .35s var(--ease-out),visibility 0s linear .35s}
+.app .progress-anchor i{display:block;height:100%;width:100%;transform-origin:0 50%;
+  background:rgba(255,255,255,.92)}
+.app.chrome-idle .progress-anchor{opacity:.95;visibility:visible;
+  transition:opacity .35s var(--ease-out),visibility 0s linear 0s}
+.app.pack-misthand .progress-anchor{background:rgba(17,19,24,.24)}
+.app.pack-misthand .progress-anchor i{background:rgba(17,19,24,.88)}
+/* --- 对比度 --- */
+/* 面板副行/label/stem/结果副行/曲目/歌单副行统一吃 --ui-sub */
+.app .sheet .sheet-sub,.app .sheet .label,.app .sheet .stem-now,
+.app .sheet .deck-stem-label,.app .sheet .deck-stem-val,.app .sheet .stem-row span,
+.app .sheet .result-sub,.app .sheet .track-meta small,.app .sheet .pl-meta small,
+.app .sheet .hint,.app .sheet .sync-profile{color:var(--ui-sub)!important}
+/* 雾字包 active 粉字改深（压浅底可读） */
+.app.pack-misthand .chip.on,.app.pack-misthand .chip.active,.app.pack-misthand .mode-btn.on,
+.app.pack-misthand .seg button.active,.app.pack-misthand .seg button.on,
+.app.pack-misthand .cs-section-tab.is-on,.app.pack-misthand .drawer-more summary{
+  color:var(--accent-on-light,#7a2458)!important;text-shadow:none!important}
+/* 斜切播放页顶栏深字（浅色舞台上） */
+.app.pack-slant.view-now .top-capsule{color:#232038!important;
+  background:rgba(244,242,248,.78)!important;border-color:rgba(35,32,56,.14)!important}
+.app.pack-slant.view-now .top-song b{color:#232038!important}
+.app.pack-slant.view-now .top-song small{color:rgba(35,32,56,.72)!important}
+.app.pack-slant.view-now .top-back{color:#232038!important;background:rgba(35,32,56,.08)!important}
+/* folia 格名 scrim 芯片底 .78 */
+.app .folia-cell-title{background:rgba(5,8,12,.78);padding:3px 7px;border-radius:7px;
+  left:4px;right:4px;bottom:4px;color:#fff!important}
+/* stage-dim / 未唱 alpha 抬升（slant/mist/bravais） */
+.app.pack-slant.view-now .stage-dim-prev{color:rgba(44,42,78,.68)!important}
+.app.pack-slant.view-now .split-token{color:rgba(96,88,140,.72)!important}
+.app.pack-slant.view-now .split-token.key{color:rgba(28,26,52,.72)!important}
+.app.pack-slant.view-now .split-token.sung{color:rgba(28,26,52,.92)!important}
+.app.pack-slant.view-now .stage-foot{color:rgba(60,55,95,.72)!important}
+.app.pack-misthand.view-now .mist-ch{color:rgba(176,205,220,.80)!important;opacity:.74}
+.app.pack-misthand.view-now .mist-ch.sung,.app.pack-misthand.view-now .mist-ch.active{opacity:1}
+.app.pack-misthand.view-now .stage-dim-prev{color:rgba(170,255,222,.62)!important}
+.app.pack-misthand.view-now .stage-dim-next{color:rgba(190,220,230,.72)!important}
+.app.pack-misthand.view-now .stage-trans{color:rgba(200,255,235,.70)!important}
+.app.pack-bravais.view-now .tile-ch{color:rgba(240,244,242,.74)!important}
+.app.pack-bravais.view-now .tile-ch.sung{color:rgba(240,244,242,.96)!important}
+.app.pack-bravais.view-now .stage-dim,.app.pack-bravais.view-now .stage-trans{
+  color:rgba(240,244,242,.78)!important}
+.app .arch-slant-list li{color:rgba(240,244,242,.70)}
+/* sync-mark 深字、remote-check 边框 */
+.app .sync-mark.is-qq{color:#052e27}
+.app .sync-mark.is-netease{color:#330707}
+.app .remote-check{border:1.5px solid var(--ui-sub)!important}
+.app .remote-row.on .remote-check{border-color:transparent!important}
+.app.pack-misthand .remote-row.on .remote-check{background:#191a1e!important;color:#fff!important}
+/* 派生强调字色用于 top-stem / capsule-label */
+.app .top-stem{color:var(--accent-on-dark,#f0a6d8)!important}
+.app .capsule-label{color:var(--accent-on-dark,#f0a6d8)!important}
+.app.pack-misthand .capsule-label,.app.pack-misthand .top-stem,
+.app.pack-slant.view-now .top-stem{color:var(--accent-on-light,#7a2458)!important}
+/* cell-fallback 雾字白字、home-vertical 不透明 */
+.app.pack-misthand .cell-fallback b{color:#fff!important;text-shadow:0 2px 14px rgba(0,0,0,.45)}
+.app .home-vertical{opacity:1!important}
+/* brush/cam 卡底加深、艺人行抬升、竖屏避字区（挪右上，字区在中下） */
+.app .brush-card{background:rgba(10,14,24,.84)!important;top:calc(var(--sa-t) + 72px)}
+.app .cam-card{background:rgba(8,12,18,.86)!important;top:calc(var(--sa-t) + 72px);bottom:auto}
+.app .camspace-stage .cam-card{opacity:1}
+.app .brush-card-artist,.app .cam-card-artist{color:rgba(238,244,250,.90)!important}
+.app .brush-card-icons,.app .cam-card-icons{color:rgba(238,244,250,.90)!important}
+.app.is-landscape .brush-card{top:26cqh}
+.app.is-landscape .cam-card{top:auto;bottom:16cqh}
+/* free 外层运镜恒等（JS 同步置 none，双保险） */
+.app.pack-free.view-now .lyric-camera{transform:none!important}

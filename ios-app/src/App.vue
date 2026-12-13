@@ -87,34 +87,80 @@ function panelBack() {
   if (panel.value && panel.value !== 'drawer') openPanel('drawer')
   else closePanel()
 }
-/* 3.0.0 Folia 三态留白：墙 → 中央小播放器 → 全屏歌词舞台；舞台静止 2.5s 胶囊淡出只留进度细线，触摸即恢复 */
+/* 自动隐藏真隐藏（第二轮）：仅 playing&&current 时计时，播放页 3.5s /
+   主页 5s 后控件 opacity 0 + visibility hidden + pointer-events none
+   （CSS 见 style.css 末层），只留 progress-anchor 细线。面板/盲盒/
+   胶囊展开/弹窗打开或暂停时不隐藏且立即显形。pointerdown/wheel/
+   keydown 唤醒（节流 250ms 重排计时）；唤醒那次点击 suppress 舞台
+   隐藏 350ms，防 pointerdown 唤醒、click 又把控件藏回去的竞态——
+   尤其返回按钮位置：真隐藏时第一下只唤醒（点击落点是舞台），
+   第二下返回按钮已显形可正常点，不会循环藏掉。手动隐藏（单击
+   舞台）同样可被任意触摸/按键唤回，不再锁死。 */
 const chromeIdle = ref(false)
 let chromeIdleTimer = 0
-/** 3.2 单击舞台空白=控件显隐：手动隐藏后不被自动唤醒抢回，再单击才显示 */
 const chromeManualHidden = ref(false)
-function wakeChrome() {
-  if (chromeManualHidden.value) return
-  chromeIdle.value = false
-  clearTimeout(chromeIdleTimer)
-  if (!panel.value && custom.controlsAutoHide) {
-    chromeIdleTimer = window.setTimeout(() => { if (!panel.value && custom.controlsAutoHide) { chromeIdle.value = true; capsuleExpanded.value = false } }, 3000)
-  }
+let chromeSuppressStageHideUntil = 0
+let chromeLastPokeAt = 0
+function chromeCanAutoHide() {
+  return playing.value && !!current.value && custom.controlsAutoHide
+    && !panel.value && !blindOpen.value && !capsuleExpanded.value && !promptDialog.value
 }
-watch(view, () => { chromeManualHidden.value = false; wakeChrome(); startCameraLoop() })
+function scheduleChromeHide() {
+  clearTimeout(chromeIdleTimer)
+  if (!chromeCanAutoHide() || chromeManualHidden.value) return
+  chromeIdleTimer = window.setTimeout(() => {
+    if (chromeCanAutoHide() && !chromeManualHidden.value) chromeIdle.value = true
+  }, view.value === 'now' ? 3500 : 5000)
+}
+function wakeChrome() {
+  chromeManualHidden.value = false
+  chromeIdle.value = false
+  scheduleChromeHide()
+}
+/** 用户活动唤醒：隐藏中第一下只唤醒并 suppress 随后的舞台 click */
+function pokeChrome() {
+  const now = Date.now()
+  if (chromeIdle.value || chromeManualHidden.value) {
+    chromeSuppressStageHideUntil = now + 350
+    chromeLastPokeAt = now
+    wakeChrome()
+    return
+  }
+  if (now - chromeLastPokeAt < 250) return
+  chromeLastPokeAt = now
+  scheduleChromeHide()
+}
+window.addEventListener('pointerdown', pokeChrome, { passive: true })
+window.addEventListener('wheel', pokeChrome, { passive: true })
+window.addEventListener('keydown', pokeChrome)
+watch(view, () => { wakeChrome(); startCameraLoop() })
+watch([playing, current], () => {
+  // 暂停/无歌不隐藏：立即显形并停计时；恢复播放重新计时
+  if (!playing.value || !current.value) {
+    clearTimeout(chromeIdleTimer)
+    chromeManualHidden.value = false
+    chromeIdle.value = false
+  } else scheduleChromeHide()
+})
+watch(capsuleExpanded, (on) => { if (on) { clearTimeout(chromeIdleTimer); chromeIdle.value = false } else scheduleChromeHide() })
 function onStageBlankClick(e: MouseEvent) {
   const t = e.target as HTMLElement
   if (t.closest('button, input, a')) return
+  if (Date.now() < chromeSuppressStageHideUntil) return
   if (!chromeIdle.value && !chromeManualHidden.value) {
+    if (!playing.value || !current.value) return // 暂停不隐藏
     chromeManualHidden.value = true
     chromeIdle.value = true
     clearTimeout(chromeIdleTimer)
   } else {
-    chromeManualHidden.value = false
     wakeChrome()
   }
 }
 watch(progress, () => { if (!playing.value) startCameraLoop() })
-watch(panel, (v) => { wakeChrome(); if (!v) startCameraLoop() })
+watch(panel, (v) => {
+  if (v) { clearTimeout(chromeIdleTimer); chromeManualHidden.value = false; chromeIdle.value = false }
+  else { wakeChrome(); startCameraLoop() }
+})
 const menuSong = ref<Song | null>(null)
 const toast = ref('')
 /* 应用内弹窗（替代 window.prompt：安卓 WebView 不支持原生 prompt，
@@ -273,6 +319,9 @@ const activePlaylist = computed(
   () => playlists.value.find((p) => p.id === activePlaylistId.value) ?? playlists.value[0] ?? null,
 )
 const wallTracks = computed(() => activePlaylist.value?.tracks ?? [])
+/* 歌单曲目列表先渲 80 行，点「显示更多」再 +80（大歌单开面板不卡） */
+const trackListLimit = ref(80)
+watch(activePlaylistId, () => { trackListLimit.value = 80 })
 /* 每日音乐盲盒：全部歌单去重为抽盒池，揭晓自动播放 */
 const blindPoolSongs = computed<Song[]>(() => {
   const seen = new Set<string>(); const out: Song[] = []
@@ -306,6 +355,10 @@ const blindTracks = computed<BlindTrack[]>(() => {
   return src.map((t) => ({ id: t.id, title: t.title, artist: t.artist, coverUrl: t.coverUrl, album: t.album }))
 })
 const blindOpen = ref(false)
+watch(blindOpen, (on) => {
+  if (on) { clearTimeout(chromeIdleTimer); chromeManualHidden.value = false; chromeIdle.value = false }
+  else scheduleChromeHide()
+})
 /* 盲盒入口在主页左下小胶囊；每次打开 app 开屏后自动弹一次，
    当天已开过则弹已开揭晓态（BlindBox 内判定）。无取消按钮，点外面关。 */
 const blindOpenedToday = ref(false)
@@ -453,7 +506,8 @@ for (const el of [plainAudio, stemAudio]) {
     if (el !== audio) return
     // 节流：progress 一变整棵单文件组件重渲染（封面墙+逐字+ HUD），
     // timeupdate 原生约 4Hz 全量更新是播放页掉帧主因之一；0.2s 步进足够
-    if (Math.abs(el.currentTime - progress.value) >= 0.2 || el.ended) progress.value = el.currentTime
+    // 主页步进 0.5s（墙/胶囊不用逐帧），播放页 0.2s 保逐字
+    if (Math.abs(el.currentTime - progress.value) >= (view.value === 'home' ? 0.5 : 0.2) || el.ended) progress.value = el.currentTime
     if (Date.now() - lastPosSave > 5000 && current.value) {
       lastPosSave = Date.now()
       updatePositionState()
@@ -1358,7 +1412,10 @@ function resetWallHome() {
   wallHole.value = { ...foliaGeom.value.hole0 }
   wallPan.value = centeredWallPan(wallHole.value)
 }
+let wallFocusToken = 0
 function activateWallCell(cell: FoliaCell, fromRect?: DOMRect) {
+  if (stylePack.value !== 'rhythm') return
+  const token = ++wallFocusToken
   const g = foliaGeom.value
   const oldKey = focusCellKey.value
   const oldSong = foliaCells.value.find((c) => c.key === oldKey)?.song
@@ -1377,7 +1434,7 @@ function activateWallCell(cell: FoliaCell, fromRect?: DOMRect) {
   const targetPan = centeredWallPan(wallHole.value)
   // 两段式与桌面同口径：先原地挤开看得见，420ms 后镜头推中央
   wallSnapping.value = true
-  window.setTimeout(() => { wallPan.value = targetPan }, 420)
+  window.setTimeout(() => { if (token === wallFocusToken) wallPan.value = targetPan }, 420)
   if (fromRect) {
     focusCardOverride.value = { left: fromRect.left, top: fromRect.top, width: fromRect.width, height: fromRect.height }
     void nextTick(() => requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -1389,6 +1446,7 @@ function activateWallCell(cell: FoliaCell, fromRect?: DOMRect) {
   if (wallGhost.value && oldKey !== null) {
     const ghost = wallGhost.value
     void nextTick(() => {
+      if (token !== wallFocusToken) return
       const a = wallLayout.value.get(oldKey)
       const el = wallGhostEl.value
       if (!a || !el) { wallGhost.value = null; return }
@@ -1401,13 +1459,14 @@ function activateWallCell(cell: FoliaCell, fromRect?: DOMRect) {
       const dy = to.top + ((g.h / g.rows) / 100) * H / 2 - (ghost.rect.top + ghost.rect.height / 2)
       const sc = Math.max(0.1, to.width / ghost.rect.width)
       window.setTimeout(() => {
-        if (wallGhost.value === ghost) ghost.to = `translate(${dx}px, ${dy}px) scale(${sc})`
+        if (token === wallFocusToken && wallGhost.value === ghost) ghost.to = `translate(${dx}px, ${dy}px) scale(${sc})`
       }, 420)
-      window.setTimeout(() => { if (wallGhost.value === ghost) wallGhost.value = null }, 1360)
+      window.setTimeout(() => { if (token === wallFocusToken && wallGhost.value === ghost) wallGhost.value = null }, 1360)
     })
   }
 }
 function syncWallFocus() {
+  if (stylePack.value !== 'rhythm') return
   if (!foliaCells.value.length || !selected.value) return
   const cur = foliaCells.value.find((c) => c.key === focusCellKey.value)
   if (cur && cur.song.id === selected.value.id) return
@@ -1421,10 +1480,15 @@ function syncWallFocus() {
   if (focusCellKey.value === null) { focusCellKey.value = cell.key; return }
   activateWallCell(cell)
 }
-watch(() => selected.value?.id, () => { syncWallFocus() })
+watch(() => selected.value?.id, () => { if (stylePack.value === 'rhythm') syncWallFocus() })
+watch(stylePack, (pack) => {
+  ++wallFocusToken // 切包作废旧墙动画计时，防落到新包上
+  if (pack === 'rhythm') void nextTick(() => syncWallFocus())
+})
 watch(isLandscape, () => {
+  if (stylePack.value !== 'rhythm') return
   // 等 .app 的 force-* 类落定、容器尺寸翻转后再算居中 pan
-  void nextTick(() => { resetWallHome(); syncWallFocus() })
+  void nextTick(() => { if (stylePack.value === 'rhythm') { resetWallHome(); syncWallFocus() } })
 })
 const wallDragStyle = computed<Record<string, string>>(() => {
   const g = foliaGeom.value
@@ -1579,12 +1643,26 @@ function sampleAccent(url: string, token: number) {
       const lift = (v: number) => Math.round(Math.min(255, v * 1.25 + 36))
       const [lr, lg, lb] = [lift(r), lift(g), lift(b)]
       appEl.value?.style.setProperty('--cover-accent', `rgb(${lr},${lg},${lb})`)
-      /* 实心封面色底字色：按 WCAG 相对亮度对比度选深字/白字，
-         封面色偏暗时写死深字会糊（搜索/导入主按钮看不清） */
-      const lin = (v: number) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4) }
-      const lum = 0.2126 * lin(lr) + 0.7152 * lin(lg) + 0.0722 * lin(lb)
+      /* 选字纯黑白二选一：比较纯白/纯黑与封面色的 WCAG 对比度取高者，
+         不再用近黑 #10131a 凑（中亮度封面色上两边都糊）。 */
+      const lin = (v: number) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4) }
+      const lumOf = (r: number, g: number, b: number) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+      const lum = lumOf(lr, lg, lb)
       appEl.value?.style.setProperty('--cover-on-accent',
-        1.05 / (lum + 0.05) >= (lum + 0.05) / 0.056 ? '#ffffff' : '#10131a')
+        1.05 / (lum + 0.05) >= (lum + 0.05) / 0.05 ? '#ffffff' : '#000000')
+      /* 派生强调字色：深底用提亮版、浅底用压暗版（混到亮度达标为止），
+         top-stem/capsule-label 吃它，不再直接用封面色当字色。 */
+      const mixTo = (target: number, minLum: number, maxLum: number) => {
+        let f = 0
+        let rgb = [lr, lg, lb]
+        while (f < 0.85 && (lumOf(rgb[0]!, rgb[1]!, rgb[2]!) < minLum || lumOf(rgb[0]!, rgb[1]!, rgb[2]!) > maxLum)) {
+          f += 0.05
+          rgb = [lr, lg, lb].map((v) => Math.round(v + (target - v) * f))
+        }
+        return `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`
+      }
+      appEl.value?.style.setProperty('--accent-on-dark', mixTo(255, 0.32, 1))
+      appEl.value?.style.setProperty('--accent-on-light', mixTo(0, 0, 0.09))
     } catch { /* 画布被污染：保留风格包强调色 */ }
   }
   img.src = url
@@ -1704,6 +1782,15 @@ function cameraFrame(ts = 0) {
     return
   }
   const layer = camEl.value
+  if (stylePack.value === 'free') {
+    // free 内层 CamText 自带运镜，外层 lyric-camera 恒等，不叠双层位移
+    if (layer) { layer.style.setProperty('--line-p', p.toFixed(4)); layer.style.transform = 'none' }
+    if (bgEl.value) bgEl.value.style.transform = 'none'
+    if (echoEl.value) echoEl.value.style.transform = 'translate(-50%,-50%) scale(1.18)'
+    if (playing.value) camRaf = requestAnimationFrame(cameraFrame)
+    else camLastTs = 0
+    return
+  }
   if (layer) {
     layer.style.setProperty('--line-p', p.toFixed(4))
     const tilt = stylePack.value === 'slant' && !reduced
@@ -2148,7 +2235,7 @@ if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'ios') {
 let touchStart: { x: number; y: number; t: number } | null = null
 let suppressClickUntil = 0
 function onTouchStart(e: TouchEvent) {
-  wakeChrome()
+  pokeChrome()
   const t = e.touches[0]
   touchStart = t ? { x: t.clientX, y: t.clientY, t: Date.now() } : null
 }
@@ -2433,6 +2520,7 @@ async function importSelected() {
   importingSelected.value = true
   let ok = 0
   let firstId = ''
+  const imported: Playlist[] = []
   try {
     for (const [i, r] of chosen.entries()) {
       importProgress.value = `正在导入 ${i + 1}/${chosen.length}「${r.name}」…`
@@ -2441,13 +2529,20 @@ async function importSelected() {
           ? await fetchQqPlaylist(r.remoteId, cookies.qq)
           : await fetchNeteasePlaylist(r.remoteId, cookies.netease)
         if (!playlist.tracks.length) throw new Error('empty')
-        const exist = playlists.value.findIndex((p) => p.id === playlist.id)
-        if (exist >= 0) playlists.value.splice(exist, 1, playlist)
-        else playlists.value.unshift(playlist)
-        persistPlaylists() // 逐个落盘（IDB 为主），中途杀进程不丢已导入的
+        imported.push(playlist) // 先收集，全部拉完再一次性赋值+落盘
         if (!firstId) firstId = playlist.id
         ok++
       } catch { /* 单个失败跳过，最后汇总 */ }
+    }
+    if (imported.length) {
+      const next = [...playlists.value]
+      for (const playlist of imported) {
+        const exist = next.findIndex((p) => p.id === playlist.id)
+        if (exist >= 0) next.splice(exist, 1, playlist)
+        else next.unshift(playlist)
+      }
+      playlists.value = next
+      persistPlaylists() // 批量落盘一次，避免逐个全量序列化堵主线程
     }
     if (firstId) {
       activePlaylistId.value = firstId
@@ -2900,7 +2995,7 @@ onMounted(() => {
           </template>
           <template v-else-if="stylePack === 'rhythm'">
             <div class="brush-stage fogglass-stage">
-              <FogGlass :cover-url="current.coverUrl" :text="currentLine?.text ?? current.title"
+              <FogGlass :active="view === 'now' && !panel" :cover-url="current.coverUrl" :text="currentLine?.text ?? current.title"
                 :prev-text="prevLine?.text ?? ''" :progress="fogProgress" :seed="currentLineIndex" />
               <aside class="brush-card">
                 <img v-if="coverOk(current)" :src="current.coverUrl" alt="" draggable="false" @error="markCoverBroken(current)" />
@@ -2916,7 +3011,7 @@ onMounted(() => {
           </template>
           <template v-else-if="stylePack === 'free'">
             <div class="camspace-stage">
-              <CamText :text="currentLine?.text ?? current.title" :prev-text="prevLine?.text ?? ''"
+              <CamText :active="view === 'now' && !panel" :text="currentLine?.text ?? current.title" :prev-text="prevLine?.text ?? ''"
                 :next-text="nextLine?.text ?? ''" :progress="fogProgress" :index="currentLineIndex"
                 :cover-url="current.coverUrl" :song-key="current.id" />
               <aside class="cam-card">
@@ -3009,6 +3104,11 @@ onMounted(() => {
       </div>
     </Transition>
 
+    <!-- 控件真隐藏时只留这条细进度线 -->
+    <div v-if="current" class="progress-anchor" aria-hidden="true">
+      <i :style="{ transform: `scaleX(${progressPct / 100})` }" />
+    </div>
+
     <!-- 每日盲盒入口：主页左下不抢眼小胶囊（启动还会自动弹一次） -->
     <button v-if="view === 'home' && !panel" class="blind-entry" type="button"
       :class="{ 'above-capsule': !!current }"
@@ -3039,26 +3139,34 @@ onMounted(() => {
 
           <!-- 抽屉 -->
           <template v-if="panel === 'drawer'">
-            <div class="chips">
-              <button v-for="p in playlists" :key="p.id" class="chip"
-                :class="{ active: p.id === activePlaylist?.id }"
-                @click="activePlaylistId = p.id">{{ p.name }}</button>
-              <button class="chip dashed" @click="createPlaylist">＋ 新建歌单</button>
+            <div class="drawer-body">
+              <div class="chips-row">
+                <div class="chips">
+                  <button v-for="p in playlists" :key="p.id" class="chip"
+                    :class="{ active: p.id === activePlaylist?.id }"
+                    @click="activePlaylistId = p.id">{{ p.name }}</button>
+                </div>
+                <button class="chip dashed chip-new" @click="createPlaylist">＋ 新建</button>
+              </div>
+              <p v-if="activePlaylist" class="sheet-sub">{{ activePlaylist.name }} · {{ activePlaylist.tracks.length }} 首</p>
+              <div class="drawer-grid drawer-grid-main">
+                <button @click="openPanel('search')"><b>⌕</b><span>搜索原唱</span></button>
+                <button @click="openSync()"><b>⇅</b><span>同步歌单</span></button>
+                <button @click="loadDaily"><b>◐</b><span>{{ dailyLoading ? '拉取中…' : '每日推荐' }}</span></button>
+                <button @click="openPanel('styles')"><b>✦</b><span>风格包</span></button>
+              </div>
+              <details class="drawer-more">
+                <summary>更多</summary>
+                <div class="drawer-more-list">
+                  <button @click="openPanel('playlists')"><b>☰</b><span>歌单列表</span></button>
+                  <button @click="cyclePlayMode"><b>{{ PLAY_MODE_ICONS[playMode] }}</b><span>{{ PLAY_MODE_LABELS[playMode] }}</span></button>
+                  <button v-if="capsuleSong" @click="addSongToPlaylist(capsuleSong)"><b>♡</b><span>当前入歌单</span></button>
+                  <button @click="openPanel('stems')"><b>◍</b><span>人声/伴奏 · {{ stemLabel }}</span></button>
+                  <button @click="openPanel('custom')"><b>✎</b><span>自定义</span></button>
+                  <button @click="openPanel('settings')"><b>⚙</b><span>设置 / 登录</span></button>
+                </div>
+              </details>
             </div>
-            <p v-if="activePlaylist" class="sheet-sub">{{ activePlaylist.name }} · {{ activePlaylist.tracks.length }} 首</p>
-            <div class="drawer-grid">
-              <button @click="openPanel('search')"><b>⌕</b><span>搜索原唱</span></button>
-              <button @click="openSync()"><b>⇅</b><span>同步歌单</span></button>
-              <button @click="loadDaily"><b>◐</b><span>{{ dailyLoading ? '拉取中…' : '每日推荐' }}</span></button>
-              <button @click="openPanel('playlists')"><b>☰</b><span>歌单列表</span></button>
-              <button @click="openPanel('styles')"><b>✦</b><span>风格包</span></button>
-              <button @click="cyclePlayMode"><b>{{ PLAY_MODE_ICONS[playMode] }}</b><span>{{ PLAY_MODE_LABELS[playMode] }}</span></button>
-              <button v-if="capsuleSong" @click="addSongToPlaylist(capsuleSong)"><b>♡</b><span>当前入歌单</span></button>
-              <button @click="openPanel('stems')"><b>◍</b><span>人声/伴奏 · {{ stemLabel }}</span></button>
-              <button @click="openPanel('custom')"><b>✎</b><span>自定义</span></button>
-              <button @click="openPanel('settings')"><b>⚙</b><span>设置 / 登录</span></button>
-            </div>
-            <p class="hint">手势：主页左右滑换卡（不打断播放）· 播放页左右滑切歌 · 上滑进舞台 · 下滑逐层返回 · 长按封面/胶囊出歌曲菜单。</p>
           </template>
 
           <!-- 风格包：整套切换 -->
@@ -3085,7 +3193,7 @@ onMounted(() => {
             <button class="cta wide ghost-cta" @click="createPlaylist">＋ 新建歌单</button>
             <p class="sheet-sub" v-if="activePlaylist">「{{ activePlaylist.name }}」曲目 · 点行聚焦，圆钮播放，长按更多</p>
             <div class="track-list">
-              <div v-for="(song, i) in wallTracks" :key="song.id + i" class="track-row"
+              <div v-for="(song, i) in wallTracks.slice(0, trackListLimit)" :key="song.id + i" class="track-row"
                 :class="{ on: current?.id === song.id, focused: selected?.id === song.id }"
                 @touchstart.passive="pressStart($event, song)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
                 @mousedown="pressStart($event, song)" @mouseup="pressEnd" @mouseleave="pressEnd">
@@ -3101,6 +3209,8 @@ onMounted(() => {
                 </button>
               </div>
             </div>
+            <button v-if="wallTracks.length > trackListLimit" class="cta wide ghost-cta track-more"
+              @click="trackListLimit += 80">显示更多（还剩 {{ wallTracks.length - trackListLimit }} 首）</button>
           </template>
 
           <!-- 搜索 -->
@@ -3129,7 +3239,7 @@ onMounted(() => {
 
           <!-- 扫码/登录同步歌单：列表勾选导入 -->
           <template v-else-if="panel === 'sync'">
-            <div class="sync-hero"><span class="sync-bunny"><img :src="bunnyIcon" alt="" /></span>
+            <div v-if="!syncLoggedIn" class="sync-hero"><span class="sync-bunny"><img :src="bunnyIcon" alt="" /></span>
               <p class="sync-hero-hint">扫码登录本人会员，歌单自动同步</p></div>
             <div class="seg sync-seg">
               <button :class="{ active: syncPlatform === 'qq' }" @click="switchSyncPlatform('qq')"><i class="sync-mark is-qq">Q</i>QQ音乐</button>
@@ -3147,9 +3257,13 @@ onMounted(() => {
               <button class="cta wide ghost-cta" @click="openPanel('settings')">改用粘贴 Cookie 登录</button>
             </template>
             <template v-else>
-              <p v-if="syncProfile" class="hint sync-profile">
-                {{ syncProfile.nickname }} · {{ syncProfile.isVip
-                  ? `${syncProfile.vipLabel}，会员已生效` : '已登录（非会员）' }}</p>
+              <div class="row sync-account">
+                <span class="sync-profile">{{ syncProfile
+                  ? `${syncProfile.nickname} · ${syncProfile.isVip ? `${syncProfile.vipLabel}，会员已生效` : '已登录（非会员）'}`
+                  : '已登录' }}</span>
+                <button class="mini-cta ghost sync-logout" :disabled="importingSelected"
+                  @click="logoutSync">退出登录</button>
+              </div>
               <div class="row sync-head">
                 <span class="sheet-sub sync-sub">{{ remoteLoading ? '正在同步歌单列表…'
                   : `共 ${remoteList.length} 个歌单，已选 ${remoteSelected.size} 个` }}</span>
@@ -3169,6 +3283,7 @@ onMounted(() => {
                 <p v-else-if="!remoteLoading && !remoteList.length" class="hint">
                   还没有歌单列表，点「重新同步」；若登录态已过期，重新扫码登录。</p>
               </div>
+              <div class="sync-footer">
               <div class="row sync-actions">
                 <button class="cta ghost" :disabled="!remoteList.length"
                   @click="remoteSelected = new Set(remoteList.map(remoteKey))">全选</button>
@@ -3179,8 +3294,8 @@ onMounted(() => {
                   {{ importingSelected ? '导入中…' : `导入所选 ${remoteSelected.size} 个` }}
                 </button>
               </div>
-              <p v-if="importProgress" class="hint">{{ importProgress }}</p>
-              <button class="cta wide ghost-cta" :disabled="importingSelected" @click="logoutSync">退出登录，重新扫码</button>
+              <p v-if="importProgress" class="hint sync-progress">{{ importProgress }}</p>
+              </div>
             </template>
           </template>
 
@@ -3301,7 +3416,7 @@ onMounted(() => {
 <style scoped>
 /* ================= 2.0 减法骨架 ================= */
 .app {
-  --ink: #f4f6fa; --sub: rgba(244,246,250,.58); --accent: #f0a6d8;
+  --ink: #f4f6fa; --sub: rgba(244,246,250,.78); --accent: #f0a6d8;
   --serif: Georgia, 'Songti SC', 'STSong', serif;
   position: relative; height: 100%; overflow: hidden; color: var(--ink);
   transition:color .6s var(--ease);
@@ -3416,7 +3531,7 @@ onMounted(() => {
 .pack-slant .peek { clip-path: polygon(0 0, 100% 6%, 100% 100%, 0 94%); border-radius: 0; height: 210px; top: 34%; }
 
 /* ---- 雾面手写 misthand（浅雾） ---- */
-.pack-misthand { --ink: #191a1e; --sub: rgba(25,26,30,.55); --accent: #191a1e; }
+.pack-misthand { --ink: #191a1e; --sub: rgba(25,26,30,.72); --accent: #191a1e; }
 .pack-misthand .bg { filter: grayscale(1) blur(24px) brightness(1.5); opacity: .55; }
 .pack-misthand .bg-veil { background: linear-gradient(180deg, rgba(238,238,236,.72), rgba(226,227,224,.94) 60%, #e2e3e0); }
 .mist-vertical { position: absolute; right: 22px; top: 12%; margin: 0; writing-mode: vertical-rl;

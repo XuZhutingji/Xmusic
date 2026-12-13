@@ -28,7 +28,7 @@
  * 镜头速度；主字暖白衬线强柔光、海报式散布大小不一整组
  * 微倾斜；运镜推近约 1→1.7 倍后落幅定格/极慢推、滚转
  * 基准 -3°。配色黑 #060606/暖白 #fff8ec/古董金
- * #8a7147/#b08d57/米灰 #b3a58f，无蓝紫霓虹。不要白带子，
+ * #8a7147/#c4a066/米灰 #b3a58f，无蓝紫霓虹。不要白带子，
  * 米灰小块可以。
  *
  * v6（2026-12-12 用户看 v5：白带子飘过去不要、
@@ -105,7 +105,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 const cust = (): Record<string, number | boolean> =>
   (globalThis as unknown as { __xmusicCustom?: Record<string, number | boolean> }).__xmusicCustom ?? {}
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   text: string
   prevText?: string
   nextText?: string
@@ -113,7 +113,9 @@ const props = defineProps<{
   index: number
   coverUrl?: string
   songKey?: string
-}>()
+  /** 非激活（切到别的风格/页面）时停 rAF，不空转 */
+  active?: boolean
+}>(), { active: true })
 
 interface Node {
   key: string
@@ -138,13 +140,13 @@ interface Node {
 type RGB = [number, number, number]
 interface Palette { base: RGB; accent: RGB; light: RGB; block: RGB }
 const GOLD_PALETTE: Palette = {
-  base: [6, 6, 6], accent: [176, 141, 87], light: [232, 205, 158], block: [179, 165, 143],
+  base: [6, 6, 6], accent: [196, 160, 102], light: [242, 220, 180], block: [179, 165, 143],
 }
 const palCur: Palette = JSON.parse(JSON.stringify(GOLD_PALETTE)) as Palette
 let palTarget: Palette = JSON.parse(JSON.stringify(GOLD_PALETTE)) as Palette
 let palCssKey = ''
-let palAccentCss = '176,141,87'
-let palLightCss = '232,205,158'
+let palAccentCss = '196,160,102'
+let palLightCss = '242,220,180'
 function hslToRgb(h: number, s: number, l: number): RGB {
   const c = (1 - Math.abs(2 * l - 1)) * s
   const x = c * (1 - Math.abs(((h / 60) % 2) - 1))
@@ -175,8 +177,8 @@ function paletteFromCover(rgb: RGB): Palette {
   return {
     base: hslToRgb(h, Math.min(0.5, s) * 0.75, 0.045),
     // 金色相随封面偏移：封面色相的金调与古董金 65/35 混合
-    accent: mixRgb(hslToRgb(h, s, 0.52), GOLD_PALETTE.accent, 0.35),
-    light: mixRgb(hslToRgb(h, Math.min(0.5, s), 0.74), GOLD_PALETTE.light, 0.3),
+    accent: mixRgb(hslToRgb(h, s, 0.58), GOLD_PALETTE.accent, 0.35),
+    light: mixRgb(hslToRgb(h, Math.min(0.5, s), 0.8), GOLD_PALETTE.light, 0.3),
     block: mixRgb(hslToRgb(h, 0.22, 0.62), GOLD_PALETTE.block, 0.4),
   }
 }
@@ -263,6 +265,13 @@ function rand(seed: number) {
 /* 六向轮换（v6）：右/上/左/斜下左/下/原地推进。dirOf 给出本句
    阅读方向单位向量；簇中心沿各句方向累计（步长 118，推进句 74），
    镜头路径逐句拐弯，不再只往右。中心缓存，idx 任意正负可算。 */
+/* 竖屏连续因子 port：横屏/方屏 0，手机竖屏 ≈1，中间宽高比平滑过渡。
+   帧内连续量（unitY/字号/推近/滚转）用连续值；布局与缓存用分桶值，
+   避免拖拽改尺寸时每帧重排。 */
+const portRef = ref(0)
+let portBucket = 0
+const portOf = (w: number, h: number) =>
+  (w && h ? Math.max(0, Math.min(1, (1 - w / h) * 1.85)) : 0)
 const DIRS = [
   { x: 1, y: 0 }, { x: 0, y: -1 }, { x: -1, y: 0 },
   { x: -0.78, y: 0.62 }, { x: 0, y: 1 }, { x: 0.55, y: -0.35 },
@@ -276,18 +285,18 @@ function clusterCenter(idx: number): { x: number; y: number } {
   if (idx > 0) {
     const prev = clusterCenter(idx - 1)
     const d = dirOf(idx - 1)
-    const step = dirKindOf(idx - 1) === 5 ? 74 : 118
+    const step = dirKindOf(idx - 1) === 5 ? 74 - 14 * portBucket : 118 - 22 * portBucket
     c = { x: prev.x + d.x * step, y: prev.y + d.y * step }
   } else {
     const next = clusterCenter(idx + 1)
     const d = dirOf(idx)
-    const step = dirKindOf(idx) === 5 ? 74 : 118
+    const step = dirKindOf(idx) === 5 ? 74 - 14 * portBucket : 118 - 22 * portBucket
     c = { x: next.x - d.x * step, y: next.y - d.y * step }
   }
   centerCache.set(idx, c)
   return c
 }
-function layoutNodes(text: string, idx: number, offset: number): Node[] {
+function layoutNodes(text: string, idx: number, offset: number, port: number): Node[] {
   const chars = Array.from(text).filter((c) => c.trim())
   const n = chars.length
   if (!n) return []
@@ -307,20 +316,21 @@ function layoutNodes(text: string, idx: number, offset: number): Node[] {
     if (dir === 5) {
       // 原地推进：放射簇绕中心，镜头靠缩放隆起穿字，不横移
       const th = t * Math.PI * 2 - Math.PI / 2
-      u = Math.cos(th) * 27; v = Math.sin(th) * 19
+      u = Math.cos(th) * (27 - 6 * port); v = Math.sin(th) * (19 - 5 * port)
       size = 0.82 + (0.5 + 0.5 * Math.sin(th * 2)) * 0.3; depth = Math.sin(th) * 0.35
       rot = Math.max(-34, Math.min(34, Math.cos(th) * 30))
     } else if (dir === 1 || dir === 4) {
       // 竖排（上行/下行）：偶数主轴大字，奇数小字贴左右
-      if (i % 2 === 0) { u = (i / 2 - n / 4) * 14.5; v = 0; size = 1.18 }
-      else { u = ((i - 1) / 2 - n / 4) * 14.5 + 5.5; v = (i % 4 === 1 ? -12.5 : 12.5); size = 0.6; depth = -0.4 }
+      const step = 14.5 - 3 * port // 竖排步距 14.5→11.5
+      if (i % 2 === 0) { u = (i / 2 - n / 4) * step; v = 0; size = 1.18 }
+      else { u = ((i - 1) / 2 - n / 4) * step + 5.5 * step / 14.5; v = (i % 4 === 1 ? -1 : 1) * (12.5 - 3.5 * port); size = 0.6; depth = -0.4 }
     } else if (dir === 3) {
       // 斜下左阶梯：沿斜向排开，垂向波浪，大小中间隆起
-      u = (t - 0.5) * 86; v = Math.sin(t * Math.PI * 2) * 7
+      u = (t - 0.5) * (86 - 24 * port); v = Math.sin(t * Math.PI * 2) * 7 // 斜排跨度 86→62
       size = 0.88 + Math.sin(t * Math.PI) * 0.4; depth = (t - 0.5) * 0.7
     } else {
       // 横排（右行/左行）：沿向近大远小，镜头顺阅读方向飞
-      u = (t - 0.5) * 88; v = Math.sin(t * Math.PI) * -6; size = 1.22 - t * 0.45; depth = -t * 0.8
+      u = (t - 0.5) * (88 - 24 * port); v = Math.sin(t * Math.PI) * -6; size = 1.22 - t * 0.45; depth = -t * 0.8 // 横排跨度 88→64
     }
     return {
       key: `${idx}-${i}`, ch, offset, i, n,
@@ -336,10 +346,11 @@ function layoutNodes(text: string, idx: number, offset: number): Node[] {
    直接命中缓存，交接帧不做布局计算（FIFO 上限防涨） */
 const layoutCache = new Map<string, Node[]>()
 function cachedLayout(text: string, idx: number, offset: number): Node[] {
-  const key = `${idx}|${offset}|${text}`
+  const bucket = Math.round(portRef.value * 4) / 4
+  const key = `${idx}|${offset}|${bucket}|${text}`
   let hit = layoutCache.get(key)
   if (!hit) {
-    hit = layoutNodes(text, idx, offset)
+    hit = layoutNodes(text, idx, offset, bucket)
     layoutCache.set(key, hit)
     if (layoutCache.size > 24) layoutCache.delete(layoutCache.keys().next().value as string)
   }
@@ -411,6 +422,7 @@ let prevTarget: number | null = null
 let targetVelSmooth = 0
 let lastIndex = -999
 let lastT = 0
+let lastFrameAt = 0
 function spring(cur: number, v: number, target: number, omega: number, dt: number): [number, number] {
   // 子步半隐式积分，dt 大也不抖、不超调（临界阻尼）
   let x = cur
@@ -435,7 +447,7 @@ const smoother = (v: number) => { const x = clamp01(v); return x * x * x * (x * 
    后换句再跳。曲线按句号缓存，上一句期间下一句的已可算好。 */
 const curveCache = new Map<string, Array<{ x: number; y: number }>>()
 function focusCurve(idx: number, prev: Node[], cur: Node[], next: Node[]) {
-  const key = `${idx}|${prev[0]?.key ?? ''}|${cur[0]?.key ?? ''}|${next[0]?.key ?? ''}`
+  const key = `${idx}|${portBucket}|${prev[0]?.key ?? ''}|${cur[0]?.key ?? ''}|${next[0]?.key ?? ''}`
   let pts = curveCache.get(key)
   if (pts) return pts
   const clusters: Record<number, Node[]> = { [-1]: prev, 0: cur, 1: next }
@@ -502,7 +514,10 @@ function splinePoint(pts: Array<{ wx: number; wy: number }>, u: number) {
   return { x: cr(p0.wx, p1.wx, p2.wx, p3.wx), y: cr(p0.wy, p1.wy, p2.wy, p3.wy) }
 }
 function frame(now: number) {
+  if (!props.active) { raf = 0; return } // inactive 不续 rAF
   raf = requestAnimationFrame(frame)
+  if (now - lastFrameAt < 15.5) return // 60fps 节流：高刷屏隔帧，dt 仍按真实间隔累计
+  lastFrameAt = now
   const root = rootRef.value
   if (!root || document.hidden) return
   const dtMs = Math.min(50, now - (lastT || now))
@@ -512,6 +527,9 @@ function frame(now: number) {
   const W = viewW || root.clientWidth
   const H = viewH || root.clientHeight
   if (!W) return
+  const port = portRef.value
+  const unitX = W / 100
+  const unitY = H / 100 * (1 - 0.42 * port) // 竖屏纵向单位 *0.58，字簇不被高拉散
   if (props.index !== lastIndex) {
     if (lastIndex === -999) {
       const c = clusterCenter(props.index)
@@ -582,7 +600,7 @@ function frame(now: number) {
      推近包络周期连续——句首 0.78 猛推到 1.33（约 1.7 倍），
      中后段落幅定格/极慢推，句尾平滑收回，句界值与导数都接得上 */
   const camI = Math.pow(Math.max(0, Number(cust().cameraIntensity ?? 1) * Number(cust().animIntensity ?? 1)), 0.65) // 极端预设乘积开方收敛，默认1不变
-  const roll = preset.value.rollBase + preset.value.rollAmp * camI * Math.sin(Math.PI * dispGlobal)
+  const roll = (preset.value.rollBase + preset.value.rollAmp * camI * Math.sin(Math.PI * dispGlobal)) * (1 - 0.4 * port)
   const pushBump = dirKindOf(props.index) === 5 ? 0.18 * Math.sin(Math.PI * prog) ** 2 : 0
   const pFrac = ((phase % 1) + 1) % 1
   const pEnd = preset.value.pushEnd
@@ -590,7 +608,7 @@ function frame(now: number) {
   const pushEnv = pFrac < pEnd ? smoother((pFrac - 0.04) / (pEnd - 0.04))
     : pFrac < hEnd ? 1 + (pFrac - pEnd) * 0.06
       : (1 + (hEnd - pEnd) * 0.06) * (1 - smoother((pFrac - hEnd) / (1.06 - hEnd)))
-  const targetS = 0.78 + preset.value.pushAmp * camI * pushEnv + pushBump * camI
+  const targetS = 0.78 + (preset.value.pushAmp * pushEnv + pushBump) * camI * (1 - 0.32 * port)
   ;[cam.x, vel.x] = spring(cam.x, vel.x, fx, 4.4, dt)
   ;[cam.y, vel.y] = spring(cam.y, vel.y, fy, 4.4, dt)
   ;[cam.s, vel.s] = spring(cam.s, vel.s, targetS, 3.6, dt)
@@ -598,7 +616,7 @@ function frame(now: number) {
   if (dustRef.value) {
     const f = 0.16
     const sc = 1 + (cam.s - 1) * f
-    const dustT = `translate3d(${(-(cam.x - c.x) * f * W / 100).toFixed(1)}px, ${(-(cam.y - c.y) * f * H / 100).toFixed(1)}px, 0) scale(${sc.toFixed(3)}) rotate(${(cam.r * f).toFixed(2)}deg)`
+    const dustT = `translate3d(${(-(cam.x - c.x) * f * unitX).toFixed(1)}px, ${(-(cam.y - c.y) * f * unitY).toFixed(1)}px, 0) scale(${sc.toFixed(3)}) rotate(${(cam.r * f).toFixed(2)}deg)`
     if (dustT !== lastDustTransform) { lastDustTransform = dustT; dustRef.value.style.transform = dustT }
   }
   /* —— 黑金海报背景层 ——
@@ -606,8 +624,8 @@ function frame(now: number) {
      簇中心为锚、随镜头反向漂，层间错速就是纵深。全部只写
      transform/opacity（量化），不触发布局。 */
   const par = (f: number) => ({
-    x: W / 2 + (c.x - cam.x) * f * cam.s * W / 100,
-    y: H / 2 + (c.y - cam.y) * f * cam.s * H / 100,
+    x: W / 2 + (c.x - cam.x) * f * cam.s * unitX,
+    y: H / 2 + (c.y - cam.y) * f * cam.s * unitY,
   })
   const setLayer = (el: HTMLElement | null, key: string, x: number, y: number,
     rotDeg: number, scale: number, opacity: number) => {
@@ -656,7 +674,7 @@ function frame(now: number) {
       const slide = smoother((prog - 0.08 - i * 0.09) / 0.3)
       const bx = W * (0.14 + i * 0.34) + dirSign * (1 - slide) * W * 0.22
         + (i % 2 === 0 ? 1 : -1) * glitch * 16
-      const by = H * (i === 1 ? 0.8 : 0.16 + i * 0.05) + (cam.y - c.y) * 0.5
+      const by = H * (i === 1 ? 0.8 : 0.16 + i * 0.05) + (cam.y - c.y) * 0.5 * (1 - 0.42 * port)
       setLayer(el, `__block${i}`, bx, by, cam.r * 0.7 + (i - 1) * 2,
         0.85 + cam.s * 0.25, 0.5 * slide * (1 - smoother((prog - 0.88) / 0.12)))
     })
@@ -681,8 +699,8 @@ function frame(now: number) {
     const base = Math.min(W, H) * 0.5 * (0.55 + cam.s * 0.5) * (shape === 'diamond' ? 0.85 : 1)
     const fw = shape === 'rect' ? base * 1.25 : base
     const fh = shape === 'rect' ? base * 0.6 : base
-    const fx = W / 2 + (c.x - cam.x) * 0.7 * cam.s * W / 100
-    const fy = H / 2 + (c.y - cam.y) * 0.7 * cam.s * H / 100
+    const fx = W / 2 + (c.x - cam.x) * 0.7 * cam.s * unitX
+    const fy = H / 2 + (c.y - cam.y) * 0.7 * cam.s * unitY
     const fRot = (shape === 'diamond' ? 45 : shape === 'rect' ? -3 : 0)
       + prog * (shape === 'ring' || shape === 'orbit' ? 16 : 7) + cam.r * 0.5
     const fOp = 0.52 * smoother(phase / 0.18) * (1 - smoother((prog - 0.55) / 0.25)) * (1 - 0.35 * hNear)
@@ -696,15 +714,15 @@ function frame(now: number) {
     }
     // 下一句预览框：右上弱浮现，与当前框先后交接
     const nShape = nextShape.value
-    const nBase = Math.min(W, H) * 0.22 * (0.85 + 0.15 * smoother((prog - 0.45) / 0.3))
+    const nBase = Math.min(W, H) * 0.22 * (0.85 + 0.15 * smoother((prog - 0.45) / 0.3)) * (1 - 0.15 * port)
     const nOp = nextPreview.value
       ? 0.68 * smoother((prog - 0.4) / 0.3) * (1 - smoother((phase - 0.86) / 0.13)) * (1 - 0.35 * hNear)
       : 0
     setFx(nextFrameRef.value, '__nextframe',
       nShape === 'rect' ? nBase * 1.35 : nBase, nShape === 'rect' ? nBase * 0.62 : nBase,
-      W * 0.8, H * 0.3, (nShape === 'diamond' ? 45 : nShape === 'rect' ? -3 : 0) + prog * 5, nOp)
+      W * (0.8 - 0.1 * port), H * (0.3 - 0.05 * port), (nShape === 'diamond' ? 45 : nShape === 'rect' ? -3 : 0) + prog * 5, nOp)
   }
-  const basePx = Math.round(Math.min(H * 0.155, W * 0.1) * Number(cust().fontScale ?? 1) * 2) / 2
+  const basePx = Math.round(Math.min(H * 0.155, W * (0.1 - 0.018 * port)) * Number(cust().fontScale ?? 1) * 2) / 2
   const breathe = 1 + Math.sin(now / 950) * 0.14
   /* 红青色散随镜头速度 + 换行 glitch 切片幅度（句界峰值） */
   const camSpeed = Math.hypot(vel.x, vel.y)
@@ -764,8 +782,8 @@ function frame(now: number) {
     const sDist = (14 + rand(seed + 7) * 30) * scatter * preset.value.fx
     // glitch 切片：换行瞬间逐字横向错切（奇偶反向），随 hNear 衰减
     const slice = (nd.i % 2 === 0 ? 1 : -1) * hNear * (4 + rand(seed + 5) * 9)
-    const sx = W / 2 + (nd.wx - cam.x) * cam.s * W / 100 + nd.dx * breatheOff + Math.cos(sAng) * sDist + slice
-    const sy = H / 2 + (nd.wy - cam.y) * cam.s * H / 100 + nd.dy * breatheOff + Math.sin(sAng) * sDist * 0.72
+    const sx = W / 2 + (nd.wx - cam.x) * cam.s * unitX + nd.dx * breatheOff + Math.cos(sAng) * sDist + slice
+    const sy = H / 2 + (nd.wy - cam.y) * cam.s * unitY + nd.dy * breatheOff + Math.sin(sAng) * sDist * 0.72
     let opacity: number
     let blur: number
     if (rel < 0) {
@@ -773,7 +791,7 @@ function frame(now: number) {
       blur = Math.min(6, -rel * 9.5)
     } else {
       // 未唱字随距离退远；下一簇在 rel>0.75 后渐隐，句尾自然浮现
-      opacity = (0.3 + 0.3 * Math.exp(-rel * 3)) * smoother((1.45 - rel) / 0.7)
+      opacity = (0.55 + 0.3 * Math.exp(-rel * 3)) * smoother((1.45 - rel) / 0.7)
       blur = 0.5 + rel * 3.2
     }
     opacity = Math.max(opacity, glowG)
@@ -795,7 +813,7 @@ function frame(now: number) {
     const cg = Math.round(farG + (248 - farG) * mix)
     const cb = Math.round(farB + (236 - farB) * mix)
     // 描边→实心：未唱字半透明填充+细描边，临近焦点填满、描边退去
-    const fillA = rel <= 0 ? 1 : Math.round((0.3 + 0.7 * (1 - clamp01(rel / 0.3))) * 20) / 20
+    const fillA = rel <= 0 ? 1 : Math.round((0.55 + 0.45 * (1 - clamp01(rel / 0.3))) * 20) / 20
     const strokeW = (rel <= 0.02 ? 0 : Math.round(clamp01((rel - 0.02) / 0.18) * 8) / 5)
       + Math.round(kwFlash * 9) / 5
     /* v7 字簇透视摆动：近焦点字带 rotateX/Y 轻摆（父级 perspective），
@@ -812,7 +830,7 @@ function frame(now: number) {
     writeStyle(el, key, 'filter', blurQ > 0.12 ? `blur(${blurQ.toFixed(1)}px)` : 'none')
     writeStyle(el, key, 'color', `rgba(${cr},${cg},${cb},${fillA.toFixed(2)})`)
     writeStyle(el, key, 'webkitTextStroke', strokeW > 0.05
-      ? `${strokeW.toFixed(1)}px rgba(${palLightCss},${Math.min(0.95, 0.6 * (1 - fillA) + 0.12 + kwFlash * 0.55).toFixed(2)})` : '0px transparent')
+      ? `${strokeW.toFixed(1)}px rgba(${palLightCss},${Math.min(0.95, Math.max(0.78, 0.6 * (1 - fillA) + 0.12 + kwFlash * 0.55)).toFixed(2)})` : '0px transparent')
     const glow = Math.round(Math.min(1.9, glowG * breathe * Number(cust().glowIntensity ?? 1)) * 20) / 20
     const waveGlow = Math.round(wave * 20) / 20
     // 交接窗口辉光简化为单层阴影，省大半径重绘
@@ -875,15 +893,32 @@ watch(
   },
   { immediate: true },
 )
-onMounted(() => {
+function syncSize() {
   const root = rootRef.value
-  if (root) {
-    viewW = root.clientWidth
-    viewH = root.clientHeight
-    ro = new ResizeObserver(() => { viewW = root.clientWidth; viewH = root.clientHeight })
-    ro.observe(root)
+  if (!root) return
+  viewW = root.clientWidth
+  viewH = root.clientHeight
+  portRef.value = portOf(viewW, viewH)
+  const bucket = Math.round(portRef.value * 4) / 4
+  if (bucket !== portBucket) {
+    portBucket = bucket
+    layoutCache.clear(); curveCache.clear()
+    centerCache.clear(); centerCache.set(0, { x: 0, y: 0 })
   }
-  raf = requestAnimationFrame(frame)
+  /* 装饰短边缩放：横屏恒 1（原样），竖屏按短边/800 收 */
+  const u = 1 - portRef.value * (1 - Math.min(1, Math.min(viewW, viewH) / 800))
+  root.style.setProperty('--ct-u', u.toFixed(3))
+}
+watch(() => props.active, (a) => {
+  if (a && !raf) { lastT = 0; lastFrameAt = 0; raf = requestAnimationFrame(frame) }
+})
+onMounted(() => {
+  syncSize()
+  if (rootRef.value) {
+    ro = new ResizeObserver(syncSize)
+    ro.observe(rootRef.value)
+  }
+  if (props.active) raf = requestAnimationFrame(frame)
 })
 onBeforeUnmount(() => { cancelAnimationFrame(raf); ro?.disconnect() })
 </script>
@@ -892,9 +927,9 @@ onBeforeUnmount(() => { cancelAnimationFrame(raf); ro?.disconnect() })
   <div ref="rootRef" class="camtext" aria-hidden="true"
     :data-preset="presetIdx" :data-preset-name="preset.name">
     <img v-if="coverBack" class="ct-cover" :src="coverBack" alt="" draggable="false"
-      :style="{ opacity: coverFrontOn ? 0 : 0.55 }" />
+      :style="{ opacity: coverFrontOn ? 0 : 0.42 }" />
     <img v-if="coverFront" class="ct-cover" :src="coverFront" alt="" draggable="false"
-      :style="{ opacity: coverFrontOn ? 0.55 : 0 }" />
+      :style="{ opacity: coverFrontOn ? 0.42 : 0 }" />
     <div class="ct-poster-bg" />
     <div ref="wmRef" class="ct-watermark">{{ text }}</div>
     <div ref="draftRef" class="ct-draft">
@@ -904,21 +939,21 @@ onBeforeUnmount(() => { cancelAnimationFrame(raf); ro?.disconnect() })
       <b class="ct-cross" style="left:50%;top:12%" />
     </div>
     <div ref="flowerBackRef" class="ct-flower ct-flower-back">
-      <svg viewBox="0 0 200 200" fill="none" style="stroke:var(--ct-accent,#b08d57)" stroke-width="1.4">
+      <svg viewBox="0 0 200 200" fill="none" style="stroke:var(--ct-accent,#c4a066)" stroke-width="1.4">
         <g>
           <ellipse v-for="k in 6" :key="k" cx="100" cy="58" rx="21" ry="44"
             :transform="`rotate(${(k - 1) * 60} 100 100)`" />
-          <circle cx="100" cy="100" r="13" /><circle cx="100" cy="100" r="4" style="fill:var(--ct-accent,#b08d57)" />
+          <circle cx="100" cy="100" r="13" /><circle cx="100" cy="100" r="4" style="fill:var(--ct-accent,#c4a066)" />
           <path d="M100 113 C 92 148, 108 168, 100 196" />
           <path d="M100 152 C 76 146, 64 128, 62 112 C 82 116, 96 130, 100 152 Z" />
         </g>
       </svg>
-      <i class="ct-spark" style="left:-46px;top:18px" /><i class="ct-spark small" style="left:196px;top:130px" />
-      <u class="ct-dotcluster" style="left:170px;top:26px"><s v-for="k in 7" :key="k" /></u>
+      <i class="ct-spark" style="left:calc(-46px * var(--ct-u, 1));top:calc(18px * var(--ct-u, 1))" /><i class="ct-spark small" style="left:calc(196px * var(--ct-u, 1));top:calc(130px * var(--ct-u, 1))" />
+      <u class="ct-dotcluster" style="left:calc(170px * var(--ct-u, 1));top:calc(26px * var(--ct-u, 1))"><s v-for="k in 7" :key="k" /></u>
     </div>
     <div v-for="i in 3" :key="`block${i}`" :ref="(el) => { blockEls[i - 1] = el as HTMLElement | null }"
       class="ct-block" :class="`ct-block-${i}`" />
-    <svg class="ct-constel" viewBox="0 0 1280 800" preserveAspectRatio="none">
+    <svg class="ct-constel" viewBox="0 0 1280 800" preserveAspectRatio="xMidYMid slice">
       <polyline ref="constelPathRef" :points="constelLine" pathLength="100"
         fill="none" style="stroke:var(--ct-accent,#d8ba8a)" stroke-width="1.3" stroke-dasharray="100" stroke-dashoffset="100" opacity="0" />
       <circle v-for="(p, i) in CONSTEL_PTS" :key="i"
@@ -946,8 +981,8 @@ onBeforeUnmount(() => { cancelAnimationFrame(raf); ro?.disconnect() })
           <path d="M100 113 C 108 148, 92 168, 100 196" />
         </g>
       </svg>
-      <i class="ct-spark" style="left:188px;top:8px" /><i class="ct-spark small" style="left:-38px;top:148px" />
-      <u class="ct-dotcluster" style="left:-58px;top:44px"><s v-for="k in 7" :key="k" /></u>
+      <i class="ct-spark" style="left:calc(188px * var(--ct-u, 1));top:calc(8px * var(--ct-u, 1))" /><i class="ct-spark small" style="left:calc(-38px * var(--ct-u, 1));top:calc(148px * var(--ct-u, 1))" />
+      <u class="ct-dotcluster" style="left:calc(-58px * var(--ct-u, 1));top:calc(44px * var(--ct-u, 1))"><s v-for="k in 7" :key="k" /></u>
     </div>
     <div ref="dipRef" class="ct-dip" />
   </div>
@@ -956,14 +991,14 @@ onBeforeUnmount(() => { cancelAnimationFrame(raf); ro?.disconnect() })
 <style scoped>
 .camtext {
   position: absolute; inset: 0; overflow: hidden; pointer-events: none; perspective: 900px;
-  --ct-base: #060606; --ct-accent: #b08d57; --ct-light: #e8cd9e; --ct-block: #b3a58f;
+  --ct-base: #060606; --ct-accent: #c4a066; --ct-light: #f2dcb4; --ct-block: #b3a58f; --ct-u: 1;
   background: var(--ct-base);
 }
 /* 当前歌封面大面积模糊压暗作海报底图，双层交叉淡化换歌 */
 .ct-cover {
   position: absolute; inset: -9%; width: 118%; height: 118%; z-index: 0;
   object-fit: cover; opacity: 0; pointer-events: none;
-  filter: blur(min(88px, calc(var(--custom-bg-blur, 28px) * 1.86))) saturate(1.4) brightness(calc(var(--custom-bg-bright, .34) * 1.82));
+  filter: blur(min(88px, calc(var(--custom-bg-blur, 28px) * 1.86))) saturate(1.4) brightness(calc(min(var(--custom-bg-bright, .34) * 1.82, .62)));
   transform: scale(1.12);
   transition: opacity .9s ease;
 }
@@ -980,8 +1015,8 @@ onBeforeUnmount(() => { cancelAnimationFrame(raf); ro?.disconnect() })
   position: absolute; left: 0; top: 0; z-index: 1; opacity: 0;
   width: max-content; max-width: none; white-space: nowrap;
   font-family: var(--custom-font, "Noto Serif CJK SC", "Songti SC", "SimSun", serif);
-  font-size: calc(168px * var(--custom-font-scale, 1)); font-weight: var(--custom-char-weight, 900); letter-spacing: calc(.06em + var(--custom-letter-spacing, .02em)); line-height: 1.05;
-  color: transparent; -webkit-text-stroke: 1.5px color-mix(in srgb, var(--ct-accent) 55%, transparent);
+  font-size: calc(168px * var(--ct-u) * var(--custom-font-scale, 1)); font-weight: var(--custom-char-weight, 900); letter-spacing: calc(.06em + var(--custom-letter-spacing, .02em)); line-height: 1.05;
+  color: transparent; -webkit-text-stroke: calc(1.5px * var(--ct-u)) color-mix(in srgb, var(--ct-accent) 55%, transparent);
   will-change: transform, opacity;
 }
 /* 制图版式线：细框+网格+刻度+十字标记 */
@@ -1014,27 +1049,27 @@ onBeforeUnmount(() => { cancelAnimationFrame(raf); ro?.disconnect() })
 .ct-cross::before { left: 8px; top: 0; width: 1px; height: 17px; }
 .ct-cross::after { top: 8px; left: 0; height: 1px; width: 17px; }
 /* 暗金线描花 + 四角星芒 + 点簇 */
-.ct-flower { position: absolute; left: 0; top: 0; width: 210px; height: 210px; opacity: 0; will-change: transform, opacity; }
+.ct-flower { position: absolute; left: 0; top: 0; width: calc(210px * var(--ct-u)); height: calc(210px * var(--ct-u)); opacity: 0; will-change: transform, opacity; }
 .ct-flower svg { width: 100%; height: 100%; overflow: visible; }
 .ct-flower-back { z-index: 2; }
 .ct-flower-front { z-index: 30; }
 .ct-spark {
-  position: absolute; width: 26px; height: 26px; background: var(--ct-light);
+  position: absolute; width: calc(26px * var(--ct-u)); height: calc(26px * var(--ct-u)); background: var(--ct-light);
   clip-path: polygon(50% 0, 61% 39%, 100% 50%, 61% 61%, 50% 100%, 39% 61%, 0 50%, 39% 39%);
   filter: drop-shadow(0 0 7px color-mix(in srgb, var(--ct-light) 80%, transparent));
 }
-.ct-spark.small { width: 15px; height: 15px; }
-.ct-dotcluster { position: absolute; display: grid; grid-template-columns: repeat(4, 9px); gap: 5px; }
-.ct-dotcluster s { width: 3.5px; height: 3.5px; border-radius: 50%; background: color-mix(in srgb, var(--ct-light) 85%, transparent); }
+.ct-spark.small { width: calc(15px * var(--ct-u)); height: calc(15px * var(--ct-u)); }
+.ct-dotcluster { position: absolute; display: grid; grid-template-columns: repeat(4, calc(9px * var(--ct-u))); gap: calc(5px * var(--ct-u)); }
+.ct-dotcluster s { width: calc(3.5px * var(--ct-u)); height: calc(3.5px * var(--ct-u)); border-radius: 50%; background: color-mix(in srgb, var(--ct-light) 85%, transparent); }
 /* 米灰色块：小块滑入错位，不是横贯白带 */
 .ct-block {
   position: absolute; left: 0; top: 0; z-index: 2; opacity: 0;
   background: linear-gradient(135deg, color-mix(in srgb, var(--ct-block) 85%, transparent), color-mix(in srgb, var(--ct-accent) 55%, transparent));
   will-change: transform, opacity;
 }
-.ct-block-1 { width: 148px; height: 54px; }
-.ct-block-2 { width: 210px; height: 40px; }
-.ct-block-3 { width: 104px; height: 76px; }
+.ct-block-1 { width: calc(148px * var(--ct-u)); height: calc(54px * var(--ct-u)); }
+.ct-block-2 { width: calc(210px * var(--ct-u)); height: calc(40px * var(--ct-u)); }
+.ct-block-3 { width: calc(104px * var(--ct-u)); height: calc(76px * var(--ct-u)); }
 /* 星图连线 */
 .ct-constel { position: absolute; inset: 0; z-index: 3; width: 100%; height: 100%; }
 .ct-constel polyline { filter: drop-shadow(0 0 5px color-mix(in srgb, var(--ct-accent) 85%, transparent)); }
@@ -1073,7 +1108,7 @@ onBeforeUnmount(() => { cancelAnimationFrame(raf); ro?.disconnect() })
 .ct-nextframe span {
   max-width: 72%; text-align: center; color: rgba(255, 248, 236, .88);
   /* 框靠 transform scale 缩小，字号按比例放大补偿 */
-  font-size: calc(36px * var(--custom-font-scale, 1)); letter-spacing: calc(.18em + var(--custom-letter-spacing, .02em)); line-height: 1.7;
+  font-size: calc(36px * var(--ct-u) * var(--custom-font-scale, 1)); letter-spacing: calc(.18em + var(--custom-letter-spacing, .02em)); line-height: 1.7;
   font-family: var(--custom-font, "Noto Serif CJK SC", "Songti SC", "SimSun", serif);
 }
 .ct-diamond span { transform: rotate(-45deg); }
