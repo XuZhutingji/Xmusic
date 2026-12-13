@@ -990,13 +990,16 @@ onBeforeUnmount(() => { cancelAnimationFrame(raf); ro?.disconnect() })
 
 <style scoped>
 .camtext {
-  position: absolute; inset: 0; overflow: hidden; pointer-events: none; perspective: 900px;
+  position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none;
+  overflow: hidden; pointer-events: none; perspective: 900px;
   --ct-base: #060606; --ct-accent: #c4a066; --ct-light: #f2dcb4; --ct-block: #b3a58f; --ct-u: 1;
   background: var(--ct-base);
 }
 /* 当前歌封面大面积模糊压暗作海报底图，双层交叉淡化换歌 */
 .ct-cover {
-  position: absolute; inset: -9%; width: 118%; height: 118%; z-index: 0;
+  /* max-width/height 必须 none：全局 img{max-width:100%} 会把 118% 钳回
+     100%，left:-9% 后右边约 9% 没有封面、露出深色海报底竖条 */
+  position: absolute; inset: -9%; width: 118%; height: 118%; max-width: none; max-height: none; z-index: 0;
   object-fit: cover; opacity: 0; pointer-events: none;
   filter: blur(min(88px, calc(var(--custom-bg-blur, 28px) * 1.86))) saturate(1.4) brightness(calc(min(var(--custom-bg-bright, .34) * 1.82, .62)));
   transform: scale(1.12);

@@ -15,7 +15,7 @@ import type { Cookies, LyricsLine, Playlist, Song } from './services/types'
 import { STYLE_PACKS, migrateStylePackId, type StylePackId } from './stylePacks'
 import { classifyGenreMood, genreMoodStyle } from './genreMood'
 import FogGlass from './FogGlass.vue'
-import { encodeWav, ensureModelUrl, getCachedStems, putCachedStems, separateWithMdx } from './services/mdx'
+import { encodeWavAsync, ensureDownloadedModelUrl, ensureModelUrl, getCachedStems, isAbortError, putCachedStems, separateWithMdx } from './services/mdx'
 import CamText from './CamText.vue'
 import CustomSettingsPanel from './components/CustomSettingsPanel.vue'
 import BlindBox, { type BlindTrack } from './components/BlindBox.vue'
@@ -65,7 +65,11 @@ const splashOn = ref(true); setTimeout(()=>{splashOn.value=false},1600)
 const panel = ref<Panel>('')
 /** 面板统一开关：打开/关闭都清掉长按计时，防止长按菜单在关面板后又自己弹出来（关不掉感） */
 function openPanel(next: Panel) { clearTimeout(pressTimer); capsuleExpanded.value = false; chromeManualHidden.value = false; chromeIdle.value = false; panel.value = next; if (next === 'stems') void maybeModelSeparate() }
-function closePanel() { clearTimeout(pressTimer); panel.value = ''; menuSong.value = null; chromeManualHidden.value = false; wakeChrome() }
+function closePanel() { clearTimeout(pressTimer); notifySepBackground(); panel.value = ''; menuSong.value = null; chromeManualHidden.value = false; wakeChrome() }
+/** 分离进行中离开面板：不卡返回、后台继续，完成后自动切换；想停回面板点取消 */
+function notifySepBackground() {
+  if (panel.value === 'stems' && modelSepBusy.value) showToast('分离在后台继续，完成后自动切换；回人声/伴奏可取消')
+}
 /* 底部进度胶囊：默认只露 时间—进度—时间，触摸展开控制层，4s 无操作自动收回 */
 const capsuleExpanded = ref(false)
 let capsuleTimer = 0
@@ -84,7 +88,7 @@ function togglePanelFab() {
 }
 /** 面板内返回逐层：子面板→抽屉→关面板，永不一步跳没 */
 function panelBack() {
-  if (panel.value && panel.value !== 'drawer') openPanel('drawer')
+  if (panel.value && panel.value !== 'drawer') { notifySepBackground(); openPanel('drawer') }
   else closePanel()
 }
 /* 自动隐藏真隐藏（第二轮）：仅 playing&&current 时计时，播放页 3.5s /
@@ -322,6 +326,63 @@ const wallTracks = computed(() => activePlaylist.value?.tracks ?? [])
 /* 歌单曲目列表先渲 80 行，点「显示更多」再 +80（大歌单开面板不卡） */
 const trackListLimit = ref(80)
 watch(activePlaylistId, () => { trackListLimit.value = 80 })
+/* 歌单内找歌（导入大歌单后不用一首首翻）：输入即过滤当前歌单
+   （歌名/歌手/专辑，忽略大小写、空格与标点），歌单行同时标注
+   「含 N 首匹配」方便跨歌单找；定位按钮一键滚到正在播放那行。
+   归一化检索串按歌曲 id 缓存，大歌单逐键输入不重复拼串。 */
+const plFilter = ref('')
+const plFlashIdx = ref(-1)
+let plFlashTimer = 0
+const normFind = (v: string) => v.toLowerCase().replace(/[\s\-_·・.,，。'"“”‘’()（）\[\]【】/\\|]+/g, '')
+const plQuery = computed(() => normFind(plFilter.value))
+const findHayCache = new Map<string, string>()
+function songMatches(song: Song, q: string): boolean {
+  if (!q) return true
+  let hay = findHayCache.get(song.id)
+  if (!hay) {
+    hay = normFind(`${song.title}${song.artist}${song.album ?? ''}`)
+    if (findHayCache.size > 4000) findHayCache.clear()
+    findHayCache.set(song.id, hay)
+  }
+  return hay.includes(q)
+}
+const filteredTracks = computed(() => wallTracks.value
+  .map((song, idx) => ({ song, idx }))
+  .filter(({ song }) => songMatches(song, plQuery.value)))
+/** 歌单行过滤：歌单名命中或含匹配曲目才显示，matches 供行内标注 */
+const visiblePlaylists = computed(() => playlists.value
+  .map((pl) => ({
+    pl,
+    matches: plQuery.value ? pl.tracks.filter((t) => songMatches(t, plQuery.value)).length : 0,
+  }))
+  .filter(({ pl, matches }) => !plQuery.value || matches > 0 || normFind(pl.name).includes(plQuery.value)))
+watch(plFilter, () => { trackListLimit.value = 80 })
+watch(panel, (v) => { if (v !== 'playlists') { plFilter.value = ''; plFlashIdx.value = -1 } })
+/** 滚到曲目行并闪一下（定位当前播放 / 回车跳首个匹配共用） */
+async function scrollToTrackRow(idx: number) {
+  trackListLimit.value = Math.max(trackListLimit.value, idx + 40)
+  await nextTick()
+  document.getElementById(`pl-track-${idx}`)
+    ?.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' })
+  plFlashIdx.value = idx
+  window.clearTimeout(plFlashTimer)
+  plFlashTimer = window.setTimeout(() => { plFlashIdx.value = -1 }, 1600)
+}
+/** 定位当前播放：不在当前歌单就先切到它所在的歌单，再滚过去 */
+async function locateCurrentTrack() {
+  const cur = current.value
+  if (!cur) { showToast('还没有正在播放的歌曲'); return }
+  let idx = wallTracks.value.findIndex((t) => t.id === cur.id)
+  if (idx < 0) {
+    const owner = playlists.value.find((pl) => pl.tracks.some((t) => t.id === cur.id))
+    if (!owner) { showToast('正在播放的歌不在歌单里（搜索 / 盲盒来源）'); return }
+    activePlaylistId.value = owner.id
+    idx = owner.tracks.findIndex((t) => t.id === cur.id)
+    await nextTick() // 等 activePlaylistId 的 watch 重置完渲染上限再扩
+  }
+  plFilter.value = ''
+  await scrollToTrackRow(idx)
+}
 /* 每日音乐盲盒：全部歌单去重为抽盒池，揭晓自动播放 */
 const blindPoolSongs = computed<Song[]>(() => {
   const seen = new Set<string>(); const out: Song[] = []
@@ -402,7 +463,7 @@ const peekPrev = computed(() => wallTracks.value.length > 1
   ? wallTracks.value[(selectedIdx.value - 1 + wallTracks.value.length) % wallTracks.value.length] : null)
 const peekNext = computed(() => wallTracks.value.length > 1
   ? wallTracks.value[(selectedIdx.value + 1) % wallTracks.value.length] : null)
-/** 主页「接下来」横条：焦点之后顺排（回绕），点小封面只聚焦不播放 */
+/** 主页「接下来」横条：焦点之后顺排（回绕），点按或横滑松手只聚焦不播放 */
 const queueStrip = computed(() => {
   const list = wallTracks.value
   if (list.length < 2) return []
@@ -849,11 +910,12 @@ async function runSyncStemSource(opts: { quiet?: boolean; forcePlain?: boolean }
 }
 
 /* ---------- 模型分离（默认主路径，声道法仅临时预览） ----------
-   UVR MDX-Net 本地推理（onnxruntime-web WASM，音频不出本机）：
-   打开分离面板/拖滑杆即自动下载模型（首次约64MB，存 IndexedDB）
-   并整首分离，进度显示在面板；完成自动切干净双轨。
-   手机 WASM 推理比桌面慢（整首可能数分钟），期间声道法预览先听着，
-   面板如实标注；双轨按歌曲缓存 IndexedDB，重复播放免重算。 */
+   UVR MDX-Net 本地推理（onnxruntime-web，音频不出本机）：模型随
+   App 出厂自带（约64MB 随包），打开面板/拖滑杆即整首分离，
+   用户侧不下载。分离不阻塞 UI：推理走 Worker、主线程分片 yield，
+   关闭/返回面板后台继续，面板内可取消（干净退出、不切双轨）。
+   手机推理比桌面慢（整首可能数分钟），期间声道法预览先听着；
+   双轨按歌曲缓存 IndexedDB，重复播放免重算。 */
 const modelSepStatus = ref('')
 const modelSepProgress = ref(0)
 const modelSepBusy = ref(false)
@@ -863,6 +925,7 @@ let modelVocGain: GainNode | null = null
 let modelInstGain: GainNode | null = null
 let modelStemsFor = ''
 let modelSepToken = 0
+let modelSepAbort: AbortController | null = null
 let modelSyncTimer = 0
 function modelStemsReady(): boolean {
   return Boolean(modelVocEl && modelInstEl && current.value && modelStemsFor === current.value.id)
@@ -912,27 +975,27 @@ async function maybeModelSeparate() {
   if (!track || !currentRemoteUrl || modelSepBusy.value) return
   if (modelStemsFor === track.id && modelVocEl) return
   const token = ++modelSepToken
+  const abort = new AbortController()
+  modelSepAbort = abort
+  const { signal } = abort
   const isCurrent = () => token === modelSepToken && current.value?.id === track.id
   modelSepBusy.value = true; modelSepProgress.value = 0
   try {
     const cached = await getCachedStems(track.id)
-    if (!isCurrent()) return
+    if (!isCurrent() || signal.aborted) return
     if (cached) {
       modelSepStatus.value = await applyModelStems(track.id, cached.vocals, cached.instrumental)
         ? '已载入缓存的模型分离（干净双轨）' : '模型双轨载入失败，暂用声道法预览'
       return
     }
-    modelSepStatus.value = '准备分离模型（首次下载约 64MB，之后本地运行）…'
-    const modelUrl = await ensureModelUrl((received, total) => {
-      if (!isCurrent()) return
-      modelSepProgress.value = total > 0 ? received / total : 0
-      modelSepStatus.value = `下载分离模型 ${(received / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`
-    })
-    if (!isCurrent()) return
+    // 模型出厂自带：直接取包内资源，不下载、不等网络
+    modelSepStatus.value = '载入自带分离模型…'
+    const modelUrl = await ensureModelUrl(undefined, signal)
+    if (!isCurrent() || signal.aborted) return
     modelSepStatus.value = '载入整首音频…'
     const blobUrl = await ensureStemBlob(currentRemoteUrl)
-    const data = await (await fetch(blobUrl)).arrayBuffer()
-    if (!isCurrent()) return
+    const data = await (await fetch(blobUrl, { signal })).arrayBuffer()
+    if (!isCurrent() || signal.aborted) return
     const ctx = new OfflineAudioContext(2, 44100, 44100)
     const decoded = await ctx.decodeAudioData(data)
     const frames = Math.ceil(decoded.duration * 44100)
@@ -940,7 +1003,7 @@ async function maybeModelSeparate() {
     const source = offline.createBufferSource(); source.buffer = decoded
     source.connect(offline.destination); source.start()
     const rendered = await offline.startRendering()
-    if (!isCurrent()) return
+    if (!isCurrent() || signal.aborted) return
     const left = rendered.getChannelData(0).slice()
     const right = (rendered.numberOfChannels > 1 ? rendered.getChannelData(1) : rendered.getChannelData(0)).slice()
     modelSepStatus.value = '本地模型分离中（音频不出本机，手机上需等一会儿）…'
@@ -948,19 +1011,44 @@ async function maybeModelSeparate() {
       if (!isCurrent()) return
       modelSepProgress.value = ratio
       modelSepStatus.value = `本地模型分离中 ${Math.round(ratio * 100)}%（完成前为声道法临时预览）`
+    }, {
+      signal,
+      // 仅包内模型损坏/缺失时才走旧下载路径兜底，正常永不触发
+      fallbackModelUrl: () => ensureDownloadedModelUrl((received, total) => {
+        if (!isCurrent()) return
+        modelSepProgress.value = total > 0 ? received / total : 0
+        modelSepStatus.value = `自带模型不可用，兜底下载 ${(received / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`
+      }, signal),
     })
-    const vocals = encodeWav(result.vocals[0], result.vocals[1])
-    const instrumental = encodeWav(result.instrumental[0], result.instrumental[1])
+    if (!isCurrent() || signal.aborted) return
+    modelSepStatus.value = '分离完成，正在生成双轨…'
+    const vocals = await encodeWavAsync(result.vocals[0], result.vocals[1], result.sampleRate, signal)
+    const instrumental = await encodeWavAsync(result.instrumental[0], result.instrumental[1], result.sampleRate, signal)
     await putCachedStems(track.id, vocals, instrumental)
-    if (!isCurrent()) return
+    if (!isCurrent() || signal.aborted) return
     modelSepProgress.value = 1
-    modelSepStatus.value = await applyModelStems(track.id, vocals, instrumental)
+    const applied = await applyModelStems(track.id, vocals, instrumental)
+    modelSepStatus.value = applied
       ? '模型分离完成（干净双轨），拖动滑杆调比例' : '模型分离完成并缓存，双轨载入失败暂用声道法'
+    if (panel.value !== 'stems') showToast(applied ? '模型分离完成，已切换干净双轨' : '模型分离完成并缓存')
   } catch (e) {
-    if (isCurrent()) modelSepStatus.value = `模型分离失败：${e instanceof Error ? e.message : String(e)}（暂用声道法预览）`
+    if (isAbortError(e) || signal.aborted) {
+      // 干净取消：不切双轨、不缓存半成品，当前播放（原曲/声道法）不受影响
+      if (isCurrent()) { modelSepStatus.value = '已取消分离，继续当前播放'; modelSepProgress.value = 0 }
+    } else if (isCurrent()) {
+      modelSepStatus.value = `模型分离失败：${e instanceof Error ? e.message : String(e)}（暂用声道法预览）`
+      if (panel.value !== 'stems') showToast('模型分离失败，暂用声道法预览')
+    }
   } finally {
-    if (token === modelSepToken) modelSepBusy.value = false
+    if (token === modelSepToken) { modelSepBusy.value = false; modelSepAbort = null }
   }
+}
+
+/** 取消分离：立即发信号，当前推理块结束后干净退出；UI/播放全程不受影响 */
+function cancelModelSeparate() {
+  if (!modelSepBusy.value || !modelSepAbort) return
+  modelSepStatus.value = '正在取消分离…'
+  modelSepAbort.abort()
 }
 
 function setStemBalance(v: number, immediate = false) {
@@ -1831,7 +1919,7 @@ async function loadAndPlay(song: Song, opts: { force?: boolean; skipDirect?: boo
   ++stemReloadToken // 作废上一首未完成的分离切换，防它切到新歌头上
   currentRemoteUrl = ''
   plainAudio.pause(); stemAudio.pause()
-  modelSepToken += 1; clearModelStems(); modelSepStatus.value = ''; modelSepBusy.value = false
+  modelSepToken += 1; modelSepAbort?.abort(); modelSepAbort = null; clearModelStems(); modelSepStatus.value = ''; modelSepBusy.value = false
   if (stemBalance.value !== 0) window.setTimeout(() => void maybeModelSeparate(), 800)
   loadingTrack.value = true
   lyrics.value = []
@@ -2005,6 +2093,59 @@ function focusStep(dir: 1 | -1) {
   if (list.length < 2) return
   const i = selectedIdx.value >= 0 ? selectedIdx.value : 0
   selected.value = list[(i + dir + list.length) % list.length]
+}
+/* 「接下来」横条：横滑预览、松手且惯性停稳后自动聚焦滑到左缘的那首，
+   不再必须点按；语义同点按聚焦，不打断正在播的歌。吸附点=每格左缘
+   （CSS scroll-snap），滑过半格才算滑到下一格，轻蹭/滑回原位不误切。
+   聚焦后横条按新焦点重排（焦点之后的歌），滚动位归零免得停在半截。 */
+const queueRowEl = ref<HTMLElement | null>(null)
+let queueTouching = false
+let queueUserScrolled = false
+let queueStartLeft = 0
+let queueSettleTimer = 0
+let queueResetting = false
+function queueScheduleSettle() {
+  window.clearTimeout(queueSettleTimer)
+  queueSettleTimer = window.setTimeout(queueSettle, 170)
+}
+function onQueueTouchStart() {
+  queueTouching = true
+  queueUserScrolled = false
+  queueStartLeft = queueRowEl.value?.scrollLeft ?? 0
+  window.clearTimeout(queueSettleTimer)
+}
+function onQueueScroll() {
+  const el = queueRowEl.value
+  if (!el || queueResetting) return
+  if (Math.abs(el.scrollLeft - queueStartLeft) > 6) queueUserScrolled = true
+  // 按住不松手只预览不切换；松手后惯性/吸附滚动每帧续命计时，停稳才判定
+  if (!queueTouching && queueUserScrolled) queueScheduleSettle()
+}
+function onQueueRelease() {
+  queueTouching = false
+  if (queueUserScrolled) queueScheduleSettle()
+}
+function queueSettle() {
+  const el = queueRowEl.value
+  if (!el || queueTouching || !queueUserScrolled) return
+  queueUserScrolled = false
+  const items = el.children
+  if (items.length < 2) return
+  const step = (items[1] as HTMLElement).offsetLeft - (items[0] as HTMLElement).offsetLeft
+  if (step <= 0) return
+  const idx = Math.round(el.scrollLeft / step)
+  const target = queueStrip.value[idx]
+  if (idx < 1 || !target || target.id === selected.value?.id) {
+    queueStartLeft = el.scrollLeft // 没滑到下一格：重新标定，免得下次小滑误判
+    return
+  }
+  queueResetting = true
+  focusSong(target)
+  void nextTick(() => {
+    if (queueRowEl.value) queueRowEl.value.scrollLeft = 0
+    queueStartLeft = 0
+    window.setTimeout(() => { queueResetting = false }, 90)
+  })
 }
 function next(auto = false) {
   if (!auto) unlockAudio()
@@ -2252,7 +2393,8 @@ function onTouchEnd(e: TouchEvent) {
   const ax = Math.abs(dx); const ay = Math.abs(dy)
   if (Math.max(ax, ay) < 56) return
   const target = e.target as HTMLElement
-  if (target.closest('input, textarea, .sheet-mask')) return
+  // 「接下来」横条的横滑归它自己（松手聚焦滑到的歌），不触发整页左右滑切焦点
+  if (target.closest('input, textarea, .sheet-mask, .queue-strip')) return
   suppressClickUntil = Date.now() + 350
   if (ax > ay * 1.4) {
     if (view.value === 'home') focusStep(dx < 0 ? 1 : -1)
@@ -2868,13 +3010,13 @@ onMounted(() => {
         </div>
 
         <div class="card-stage">
-          <button v-if="peekPrev" class="side-card side-l" :aria-label="`聚焦 ${peekPrev.title}`"
+          <button v-if="peekPrev" :key="'side-l-' + peekPrev.id" class="side-card side-l" :aria-label="`聚焦 ${peekPrev.title}`"
             @click="focusSong(peekPrev)">
             <img v-if="coverOk(peekPrev)" class="cover-fill" :src="peekPrev.coverUrl" alt=""
               draggable="false" @error="markCoverBroken(peekPrev)" />
             <span v-else class="cell-fallback big"><b>{{ initial(peekPrev) }}</b></span>
           </button>
-          <button v-if="peekNext" class="side-card side-r" :aria-label="`聚焦 ${peekNext.title}`"
+          <button v-if="peekNext" :key="'side-r-' + peekNext.id" class="side-card side-r" :aria-label="`聚焦 ${peekNext.title}`"
             @click="focusSong(peekNext)">
             <img v-if="coverOk(peekNext)" class="cover-fill" :src="peekNext.coverUrl" alt=""
               draggable="false" @error="markCoverBroken(peekNext)" />
@@ -2927,10 +3069,12 @@ onMounted(() => {
               @click="cyclePlayMode">{{ PLAY_MODE_ICONS[playMode] }}</button>
           </div>
 
-          <!-- 接下来：横向小封面条填下半屏，点按聚焦（不打断播放） -->
+          <!-- 接下来：横向小封面条填下半屏，点按或横滑松手聚焦（不打断播放） -->
           <div v-if="queueStrip.length" class="queue-strip">
             <p class="queue-label">接下来</p>
-            <div class="queue-row">
+            <div ref="queueRowEl" class="queue-row" @scroll.passive="onQueueScroll"
+              @touchstart.passive="onQueueTouchStart" @touchend.passive="onQueueRelease"
+              @touchcancel.passive="onQueueRelease">
               <button v-for="s in queueStrip" :key="s.id" class="queue-item"
                 :class="{ playing: current?.id === s.id }" :aria-label="`聚焦 ${s.title}`"
                 @click="focusSong(s)">
@@ -3180,25 +3324,45 @@ onMounted(() => {
             <p class="hint">一套风格同时决定主界面与播放界面，一键整套切换；按钮位置与点击方式全套一致。</p>
           </template>
 
-          <!-- 歌单列表 -->
+          <!-- 歌单列表：顶部找歌（过滤当前歌单 + 跨歌单标注匹配）+ 定位正在播放 -->
           <template v-else-if="panel === 'playlists'">
-            <div v-for="p in playlists" :key="p.id" class="pl-row" :class="{ active: p.id === activePlaylist?.id }">
+            <div class="pl-find">
+              <div class="pl-find-field">
+                <span class="pl-find-ico" aria-hidden="true">⌕</span>
+                <input v-model="plFilter" class="pl-find-input" type="search" enterkeyhint="search"
+                  autocomplete="off" autocapitalize="off" placeholder="在歌单里找歌：歌名 / 歌手 / 专辑"
+                  aria-label="在歌单里找歌"
+                  @keyup.enter="filteredTracks.length && scrollToTrackRow(filteredTracks[0]!.idx)"
+                  @keyup.esc="plFilter = ''" />
+                <button v-if="plFilter" class="pl-find-clear" aria-label="清除搜索" @click="plFilter = ''">✕</button>
+              </div>
+              <button class="pl-locate" :disabled="!current" @click="locateCurrentTrack">
+                <span aria-hidden="true">◎</span>定位播放</button>
+            </div>
+            <div v-for="{ pl: p, matches } in visiblePlaylists" :key="p.id" class="pl-row"
+              :class="{ active: p.id === activePlaylist?.id }">
               <button class="pl-main" @click="activePlaylistId = p.id">
                 <span class="pl-cover" :style="p.coverUrl ? { backgroundImage: `url(&quot;${p.coverUrl}&quot;)` } : {}" />
-                <span class="pl-meta"><b>{{ p.name }}</b><small>{{ p.tracks.length }} 首</small></span>
+                <span class="pl-meta"><b>{{ p.name }}</b>
+                  <small>{{ p.tracks.length }} 首<template v-if="plQuery && matches"> · 含 {{ matches }} 首匹配</template></small></span>
               </button>
               <button class="mini-cta ghost" @click="renamePlaylist(p.id, p.name)">改名</button>
               <button class="mini-cta ghost" @click="deletePlaylist(p.id, p.name)">删除</button>
             </div>
+            <p v-if="plQuery && !visiblePlaylists.length" class="hint pl-empty">
+              没有歌单含「{{ plFilter.trim() }}」，换个关键词试试。</p>
             <button class="cta wide ghost-cta" @click="createPlaylist">＋ 新建歌单</button>
-            <p class="sheet-sub" v-if="activePlaylist">「{{ activePlaylist.name }}」曲目 · 点行聚焦，圆钮播放，长按更多</p>
+            <p class="sheet-sub" v-if="activePlaylist">{{ plQuery
+              ? `在「${activePlaylist.name}」找到 ${filteredTracks.length} 首`
+              : `「${activePlaylist.name}」${wallTracks.length} 首 · 点行聚焦，圆钮播放，长按更多` }}</p>
             <div class="track-list">
-              <div v-for="(song, i) in wallTracks.slice(0, trackListLimit)" :key="song.id + i" class="track-row"
-                :class="{ on: current?.id === song.id, focused: selected?.id === song.id }"
+              <div v-for="{ song, idx } in filteredTracks.slice(0, trackListLimit)" :key="song.id + idx"
+                :id="`pl-track-${idx}`" class="track-row"
+                :class="{ on: current?.id === song.id, focused: selected?.id === song.id, flash: plFlashIdx === idx }"
                 @touchstart.passive="pressStart($event, song)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
                 @mousedown="pressStart($event, song)" @mouseup="pressEnd" @mouseleave="pressEnd">
                 <button class="track-main" @click="focusSong(song); closePanel()">
-                  <span class="track-idx">{{ pad(i + 1) }}</span>
+                  <span class="track-idx">{{ pad(idx + 1) }}</span>
                   <span class="track-cover" :style="coverStyle(song)" />
                   <span class="track-meta"><b>{{ song.title }}</b><small>{{ song.artist }}</small></span>
                   <span v-if="current?.id === song.id && playing" class="track-bars"><i /><i /><i /></span>
@@ -3209,8 +3373,12 @@ onMounted(() => {
                 </button>
               </div>
             </div>
-            <button v-if="wallTracks.length > trackListLimit" class="cta wide ghost-cta track-more"
-              @click="trackListLimit += 80">显示更多（还剩 {{ wallTracks.length - trackListLimit }} 首）</button>
+            <p v-if="plQuery && activePlaylist && !filteredTracks.length" class="hint pl-empty">
+              「{{ activePlaylist.name }}」里没有匹配的歌<template v-if="visiblePlaylists.some(({ matches }) => matches)">，
+              点上方标注匹配的歌单切换过去看</template>。
+              <button class="pl-empty-clear" @click="plFilter = ''">清除搜索</button></p>
+            <button v-if="filteredTracks.length > trackListLimit" class="cta wide ghost-cta track-more"
+              @click="trackListLimit += 80">显示更多（还剩 {{ filteredTracks.length - trackListLimit }} 首）</button>
           </template>
 
           <!-- 搜索 -->
@@ -3345,7 +3513,8 @@ onMounted(() => {
             <p class="stem-now">当前：{{ stemLabel }}{{ stemLoading ? ' · 载入分离音频中…' : '' }}</p>
             <p v-if="modelSepStatus" class="hint">{{ modelSepStatus }}</p>
             <div v-if="modelSepBusy" class="stem-progress"><i :style="{ width: `${Math.round(modelSepProgress * 100)}%` }"></i></div>
-            <p class="hint">默认模型分离（UVR MDX-Net 本地推理，音频不出本机）：打开面板即自动下载模型（首次约 64MB）并整首分离，完成后是干净双轨、去人声/去伴奏无残留；手机上分离需等一会儿，期间滑杆是声道法临时预览（会有残留），完成自动切换。结果按歌曲缓存。</p>
+            <button v-if="modelSepBusy" class="mini-cta ghost" @click="cancelModelSeparate">取消分离</button>
+            <p class="hint">默认模型分离（UVR MDX-Net 本地推理，音频不出本机）：模型随 App 自带、不需下载，打开面板即整首分离，完成后是干净双轨、去人声/去伴奏无残留；手机上分离需等一会儿，期间滑杆是声道法临时预览（会有残留），关闭面板后台继续、完成自动切换，也可点上方取消。结果按歌曲缓存。</p>
           </template>
 
           <!-- 长按歌曲菜单 -->
@@ -5248,6 +5417,41 @@ onMounted(() => {
 .app.view-home .queue-artist{font-size:10.5px;line-height:1.3;color:var(--sub);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
+/* p1 斜切 / p2 雾字主页切歌放慢丝滑：原中央卡 .48s 前冲缓动、歌名区
+   .30s、侧卡瞬间换图，读起来又快又跳。只这两套拉长到 .8s 级并换更匀
+   的缓动，侧卡按歌 remount（模板 :key）淡入滑入，背景 crossfade 同步
+   拉长；只动 transform/opacity。展开进舞台的 transition 不动（520ms
+   定时切换），fill 用 backwards 免得动画结束后压住 :active/expanding。 */
+.app.view-home.pack-slant .carousel .central-card,
+.app.view-home.pack-misthand .carousel .central-card{
+  animation:cardInSlow .82s cubic-bezier(.25,.72,.24,1) backwards}
+@keyframes cardInSlow{from{opacity:0;transform:translateY(24px) scale(.945)}}
+.app.view-home.pack-slant .card-meta,
+.app.view-home.pack-misthand .card-meta{
+  animation:metaInSlow .68s cubic-bezier(.25,.72,.24,1) .09s backwards}
+@keyframes metaInSlow{from{opacity:0;transform:translateY(14px)}}
+.app.view-home.pack-slant .side-l,.app.view-home.pack-misthand .side-l{
+  animation:sideInL .78s cubic-bezier(.25,.72,.24,1) backwards}
+.app.view-home.pack-slant .side-r,.app.view-home.pack-misthand .side-r{
+  animation:sideInR .78s cubic-bezier(.25,.72,.24,1) backwards}
+@keyframes sideInL{from{opacity:0;transform:translate(-94%,-50%) scale(.82)}
+  to{opacity:.68;transform:translate(-74%,-50%) scale(.88)}}
+@keyframes sideInR{from{opacity:0;transform:translate(94%,-50%) scale(.82)}
+  to{opacity:.68;transform:translate(74%,-50%) scale(.88)}}
+.app.view-home.pack-slant .bg-layer,.app.view-home.pack-misthand .bg-layer{
+  transition:opacity .88s cubic-bezier(.25,.72,.24,1)}
+/* 「接下来」横滑吸附：每格左缘为吸附点（scroll-padding 对齐左内边距
+   22px），松手停稳后 JS 聚焦滑到左缘的那首；proximity 不强制吸附，
+   滑到尾部够不着左缘的格子也能预览、不会被拽回。 */
+.app.view-home .queue-row{scroll-snap-type:x proximity;scroll-padding-left:22px}
+.app.view-home .queue-item{scroll-snap-align:start}
+@media (prefers-reduced-motion:reduce){
+  .app.view-home.pack-slant .carousel .central-card,
+  .app.view-home.pack-misthand .carousel .central-card,
+  .app.view-home.pack-slant .card-meta,.app.view-home.pack-misthand .card-meta,
+  .app.view-home.pack-slant .side-card,.app.view-home.pack-misthand .side-card{animation:none}
+}
+
 /* ---- slant 斜切舞台：左置标题 + 斜纹背景（封面本身不斜切） ---- */
 .app.view-home.pack-slant .carousel::before{content:'';position:absolute;inset:0;pointer-events:none;
   background:repeating-linear-gradient(115deg,transparent 0 46px,rgba(255,255,255,.045) 46px 47px)}
@@ -5619,9 +5823,16 @@ onMounted(() => {
 .app.pack-free.view-now .now-glow,
 .app.pack-rhythm.view-now .stage-nolyric,.app.pack-free.view-now .stage-nolyric{display:none!important}
 .app.pack-free.view-now .stage{margin:0;border:0;border-radius:0;background:none;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}
+/* 全屏铺满（竖/横屏）：必须显式清掉旧巨字版式留下的 max-width:90vw
+   （rhythm）与 .stage>* 的 max-width:100% 上限，否则 lyric-camera 被
+   钳在 90vw 左对齐，右边露出约 10% 深绿 stage 底色竖条；强转横屏时
+   vw 还是物理竖屏宽，缺口更大。height/margin 同理锁死。 */
 .app.pack-rhythm.view-now .lyric-camera,.app.pack-free.view-now .lyric-camera{
-  position:absolute;inset:0;width:100%;max-height:none;background:none!important;border:0!important;
+  position:absolute;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;
+  background:none!important;border:0!important;
   box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;padding:0!important}
+.app.pack-rhythm.view-now .stage,.app.pack-free.view-now .stage{margin:0;align-self:stretch}
+.brush-stage,.camspace-stage{width:100%;height:100%;max-width:none;max-height:none}
 /* 对角手写亮雾底：封面全幅模糊亮上暗下 */
 .app.pack-rhythm.view-now .bg-layer.front{opacity:.96}
 .app.pack-rhythm.view-now .bg-veil{background:linear-gradient(180deg,rgba(246,248,252,.36),rgba(220,228,240,.10) 34%,rgba(24,30,44,.36) 78%,rgba(10,14,24,.64))!important}

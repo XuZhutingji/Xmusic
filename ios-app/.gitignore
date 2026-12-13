@@ -1,5 +1,8 @@
 node_modules/
 dist/
+# 分离模型约64MB不入仓：构建时由 scripts/ensure-assets.cjs 下载校验后随包
+src/assets/models/*.onnx
+src/assets/models/*.onnx.part
 ios/App/Pods/
 ios/App/App/public/
 ios/App/App/capacitor.config.json

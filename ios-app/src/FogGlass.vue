@@ -746,9 +746,13 @@ onMounted(() => {
   resize()
   loadCover(props.coverUrl)
   let resizeTimer = 0
-  ro = new ResizeObserver(() => {
+  ro = new ResizeObserver((entries) => {
     window.clearTimeout(resizeTimer)
-    resizeTimer = window.setTimeout(resize, 120)
+    // 横竖屏翻转立即重栅格：等 120ms 防抖会让旧宽高比的雾面被 CSS
+    // 拉伸、构图怪一截；同方向的小幅尺寸变化才防抖省重渲染
+    const r = entries[0]?.contentRect
+    if (r && W && H && (r.width > r.height) !== (W > H)) resize()
+    else resizeTimer = window.setTimeout(resize, 120)
   })
   if (canvasRef.value?.parentElement) ro.observe(canvasRef.value.parentElement)
   if (props.active) raf = requestAnimationFrame(frame)
@@ -773,6 +777,8 @@ watch(() => props.coverUrl, (u) => loadCover(u))
   inset: 0;
   width: 100%;
   height: 100%;
+  max-width: none;
+  max-height: none;
   display: block;
   pointer-events: none;
 }
