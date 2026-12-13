@@ -243,8 +243,9 @@ function partialOverlap(a: string, b: string): number {
   return grams.filter((g) => target.includes(g)).length / grams.length
 }
 
-/** 搜索相关性打分：标题/歌手与关键词的贴合程度（含部分关键词），免费源优先 */
-function relevance(song: UnionSong, keyword: string): number {
+/** 搜索相关性打分（导出供测试，与桌面 relevanceScore 同口径）：
+ *  标题/歌手与关键词的贴合程度（含部分关键词）+ 平台自身名次，免费源优先 */
+export function relevanceScore(song: UnionSong, keyword: string): number {
   const kw = normTitle(keyword)
   const title = normTitle(song.title)
   const artist = normArtist(song.artist)
@@ -260,6 +261,10 @@ function relevance(song: UnionSong, keyword: string): number {
   // 部分歌手名：「周杰」→「周杰伦」
   else if (artist && kwArtist.length >= 2 && artist.includes(kwArtist)) score += 18
   else if (artist) score += Math.round(partialOverlap(keyword, song.artist) * 10)
+  // 平台名次陡衰减（与桌面同步）：第 1 名 +18、第 2 名 +16……第 10 名后归零。
+  // rank 在 searchAll 里按各平台自身结果顺序填好，此前打分没用它，
+  // 部分关键词时平台认定的高相关原唱会被一堆同分结果淹没到 limit 之外。
+  if (typeof song.rank === 'number') score += Math.max(0, 18 - song.rank * 2)
   if (song.album) score += 6
   if (song.coverUrl) score += 2
   if (song.isPaid) score -= 6
@@ -469,7 +474,7 @@ function collectOriginals(pool: UnionSong[], kw: string, limit: number, relaxed:
   }
   // 原唱判定用各平台自身名次，判定后再按相关性排序
   return filterOriginalArtists(candidates, originalHints)
-    .sort((a, b) => relevance(b, kw) - relevance(a, kw))
+    .sort((a, b) => relevanceScore(b, kw) - relevanceScore(a, kw))
     .slice(0, Math.max(limit * 2, 24))
 }
 

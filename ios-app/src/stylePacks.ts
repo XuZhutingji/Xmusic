@@ -6,8 +6,8 @@ export interface StylePackDef { id: StylePackId; name: string; hint: string }
 export const STYLE_PACKS: StylePackDef[] = [
   { id: 'slant', name: '斜切舞台', hint: '巨字压顶+对角封面带+编号索引 / 同斜面拆词叠压' },
   { id: 'misthand', name: '雾字跳动', hint: '拍立得+竖排歌手+横线本歌单 / 竖排逐字弹跳' },
-  { id: 'rhythm', name: '律动海报', hint: '拼贴墙+中央膨胀小播放器 / 沉浸巨字按曲风变形态' },
-  { id: 'free', name: '雾中展柜', hint: '环形封面墙+取景框展柜 / 辉光巨字' },
+  { id: 'rhythm', name: '律动海报', hint: '拼贴墙+中央膨胀小播放器 / 对角手写大字+悬浮封面卡' },
+  { id: 'free', name: '雾中展柜', hint: '环形封面墙+取景框展柜 / 运镜海报空间' },
   { id: 'bravais', name: '无界拼贴', hint: '整面磁贴墙+中央膨胀格 / 拼贴溶解巨字' },
 ]
 export function isStylePackId(v: string | null): v is StylePackId {

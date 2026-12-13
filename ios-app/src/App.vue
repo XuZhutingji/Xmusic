@@ -7,12 +7,19 @@ import { fetchAudioBlobUrl } from './services/http'
 import { getLyrics, invalidatePlayUrl, resolvePlayUrlDetailed } from './services/player'
 import { fetchNeteaseDaily, fetchNeteasePlaylist, fetchQqPlaylist } from './services/sources'
 import {
-  fetchRemotePlaylists, pollQrLogin, startQrLogin,
-  type QrSession, type RemotePlaylist,
+  fetchAccountProfile, fetchRemotePlaylists, pollQrLogin, startQrLogin,
+  type AccountProfile, type QrSession, type RemotePlaylist,
 } from './services/sync'
+import { loadPlaylistsFromIdb, savePlaylistsToIdb } from './services/storage'
 import type { Cookies, LyricsLine, Playlist, Song } from './services/types'
 import { STYLE_PACKS, migrateStylePackId, type StylePackId } from './stylePacks'
 import { classifyGenreMood, genreMoodStyle } from './genreMood'
+import FogGlass from './FogGlass.vue'
+import { encodeWav, ensureModelUrl, getCachedStems, putCachedStems, separateWithMdx } from './services/mdx'
+import CamText from './CamText.vue'
+import CustomSettingsPanel from './components/CustomSettingsPanel.vue'
+import BlindBox, { type BlindTrack } from './components/BlindBox.vue'
+import { custom, initCustomSettings } from './customSettings'
 
 /* ============================================================
    Xmusic 移动端新 UI（与桌面同设计语言，三端同步）
@@ -53,11 +60,11 @@ const duration = ref(0)
 const progressPct = computed(() => (duration.value > 0 ? Math.min(100, (progress.value / duration.value) * 100) : 0))
 const lyrics = ref<LyricsLine[]>([])
 const view = ref<'home' | 'now'>('home')
-type Panel = '' | 'drawer' | 'styles' | 'playlists' | 'search' | 'sync' | 'settings' | 'songmenu' | 'stems'
+type Panel = '' | 'drawer' | 'styles' | 'playlists' | 'search' | 'sync' | 'settings' | 'songmenu' | 'stems' | 'custom'
 const splashOn = ref(true); setTimeout(()=>{splashOn.value=false},1600)
 const panel = ref<Panel>('')
 /** 面板统一开关：打开/关闭都清掉长按计时，防止长按菜单在关面板后又自己弹出来（关不掉感） */
-function openPanel(next: Panel) { clearTimeout(pressTimer); capsuleExpanded.value = false; panel.value = next }
+function openPanel(next: Panel) { clearTimeout(pressTimer); capsuleExpanded.value = false; panel.value = next; if (next === 'stems') void maybeModelSeparate() }
 function closePanel() { clearTimeout(pressTimer); panel.value = ''; menuSong.value = null }
 /* 底部进度胶囊：默认只露 时间—进度—时间，触摸展开控制层，4s 无操作自动收回 */
 const capsuleExpanded = ref(false)
@@ -87,8 +94,8 @@ function wakeChrome() {
   if (chromeManualHidden.value) return
   chromeIdle.value = false
   clearTimeout(chromeIdleTimer)
-  if (view.value === 'now' && !panel.value) {
-    chromeIdleTimer = window.setTimeout(() => { if (view.value === 'now' && !panel.value) { chromeIdle.value = true; capsuleExpanded.value = false } }, 2500)
+  if (!panel.value && custom.controlsAutoHide) {
+    chromeIdleTimer = window.setTimeout(() => { if (!panel.value && custom.controlsAutoHide) { chromeIdle.value = true; capsuleExpanded.value = false } }, 3000)
   }
 }
 watch(view, () => { chromeManualHidden.value = false; wakeChrome(); startCameraLoop() })
@@ -247,6 +254,30 @@ const activePlaylist = computed(
   () => playlists.value.find((p) => p.id === activePlaylistId.value) ?? playlists.value[0] ?? null,
 )
 const wallTracks = computed(() => activePlaylist.value?.tracks ?? [])
+/* 每日音乐盲盒：全部歌单去重为抽盒池，揭晓自动播放 */
+const blindTracks = computed<BlindTrack[]>(() => {
+  const seen = new Set<string>(); const out: BlindTrack[] = []
+  for (const pl of playlists.value) for (const t of pl.tracks) {
+    if (seen.has(t.id)) continue; seen.add(t.id)
+    out.push({ id: t.id, title: t.title, artist: t.artist, coverUrl: t.coverUrl, album: t.album })
+  }
+  return out
+})
+const blindOpen = ref(false)
+/* 盲盒入口在主页左下小胶囊；每次打开 app 开屏后自动弹一次，
+   当天已开过则弹已开揭晓态（BlindBox 内判定）。无取消按钮，点外面关。 */
+const blindOpenedToday = ref(false)
+function refreshBlindOpened() {
+  const d = new Date()
+  const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
+  try { blindOpenedToday.value = localStorage.getItem('xmusic-blindbox-opened') === key } catch { /* 忽略 */ }
+}
+refreshBlindOpened()
+function playBlind(t: BlindTrack) {
+  const all = playlists.value.flatMap((pl) => pl.tracks)
+  const song = all.find((x) => x.id === t.id)
+  if (song) void playSong(song, all)
+}
 /** 封面墙格子：真实封面 + 雾面星点填充格（不露空框），至少 20 格 */
 const wallCells = computed(() => {
   // 横屏墙铺满：8 列 × 4 行；竖屏 4 列 × 5 行
@@ -277,7 +308,38 @@ const capsuleSong = computed(() => current.value ?? selected.value)
 const capsuleLabel = computed(() => !current.value ? '轻点播放'
   : loadingTrack.value ? '载入中' : playing.value ? '正在播放' : '已暂停')
 
-watch(playlists, (v) => save('xmusic.playlists', v), { deep: true })
+/* 歌单落盘：IndexedDB 为主（配额大），localStorage 兜底+留时间戳标记。
+   防抖 400ms 合并连续变更，避免大歌单全量序列化堵主线程（导入卡/白屏）。
+   localStorage 写失败（超配额）不再等于丢数据，IDB 那份才是准的。 */
+let playlistsSaveTimer = 0
+let playlistsHydrated = false
+function persistPlaylists() {
+  const savedAt = Date.now()
+  void savePlaylistsToIdb(playlists.value, savedAt)
+  save('xmusic.playlists', playlists.value)
+  save('xmusic.playlists.savedAt', savedAt)
+}
+watch(playlists, () => {
+  if (!playlistsHydrated) return // 水合完成前不落盘，免得旧 LS 数据盖掉 IDB 新数据
+  window.clearTimeout(playlistsSaveTimer)
+  playlistsSaveTimer = window.setTimeout(persistPlaylists, 400)
+}, { deep: true })
+/** 启动水合：IDB 与 LS 谁新用谁；IDB 还没有就把 LS 旧数据迁过去 */
+async function hydratePlaylists() {
+  try {
+    const fromIdb = await loadPlaylistsFromIdb()
+    const lsSavedAt = load<number>('xmusic.playlists.savedAt', 0)
+    if (fromIdb && fromIdb.savedAt >= lsSavedAt) {
+      playlists.value = fromIdb.playlists
+      if (!playlists.value.some((p) => p.id === activePlaylistId.value)) {
+        activePlaylistId.value = playlists.value[0]?.id ?? ''
+      }
+    } else if (playlists.value.length) {
+      await savePlaylistsToIdb(playlists.value, lsSavedAt || Date.now())
+    }
+  } catch { /* IDB 不可用时继续用 LS 那份，不阻断启动 */ }
+  playlistsHydrated = true
+}
 watch([queue, queueIndex], () => {
   if (queue.value.length) save('xmusic.lastQueue', { queue: queue.value.slice(0, 200), index: queueIndex.value, pos: pendingResumeSec || progress.value })
 }, { deep: false })
@@ -413,6 +475,15 @@ function applyStemGains() {
   const raw = stemBalance.value / 100
   const m = Math.sign(raw) * Math.pow(Math.abs(raw), 0.7)
   const t = stemCtx.currentTime
+  if (modelStemsReady()) {
+    // 模型双轨就绪：干净双轨增益，声道法三路全关（不再残留）
+    stemOrigGain?.gain.setTargetAtTime(0, t, 0.03)
+    stemMidGain?.gain.setTargetAtTime(0, t, 0.03)
+    stemSideGain?.gain.setTargetAtTime(0, t, 0.03)
+    modelVocGain?.gain.setTargetAtTime(raw >= 0 ? 1 : 1 + raw, t, 0.03)
+    modelInstGain?.gain.setTargetAtTime(raw <= 0 ? 1 : 1 - raw, t, 0.03)
+    return
+  }
   stemOrigGain?.gain.setTargetAtTime(Math.pow(1 - Math.abs(m), 1.2), t, 0.03)
   stemMidGain?.gain.setTargetAtTime(m > 0 ? Math.min(1.25, m * 1.2) : 0, t, 0.03)
   // 侧边信号天然弱一截，伴奏侧多补偿，拖到 -100 不至于小声到像没声
@@ -668,12 +739,128 @@ async function runSyncStemSource(opts: { quiet?: boolean; forcePlain?: boolean }
     }
   }
 }
+
+/* ---------- 模型分离（默认主路径，声道法仅临时预览） ----------
+   UVR MDX-Net 本地推理（onnxruntime-web WASM，音频不出本机）：
+   打开分离面板/拖滑杆即自动下载模型（首次约64MB，存 IndexedDB）
+   并整首分离，进度显示在面板；完成自动切干净双轨。
+   手机 WASM 推理比桌面慢（整首可能数分钟），期间声道法预览先听着，
+   面板如实标注；双轨按歌曲缓存 IndexedDB，重复播放免重算。 */
+const modelSepStatus = ref('')
+const modelSepProgress = ref(0)
+const modelSepBusy = ref(false)
+let modelVocEl: HTMLAudioElement | null = null
+let modelInstEl: HTMLAudioElement | null = null
+let modelVocGain: GainNode | null = null
+let modelInstGain: GainNode | null = null
+let modelStemsFor = ''
+let modelSepToken = 0
+let modelSyncTimer = 0
+function modelStemsReady(): boolean {
+  return Boolean(modelVocEl && modelInstEl && current.value && modelStemsFor === current.value.id)
+}
+function syncModelStems() {
+  if (!modelVocEl || !modelInstEl) return
+  const main = audio === stemAudio ? stemAudio : plainAudio
+  for (const el of [modelVocEl, modelInstEl]) {
+    if (Math.abs(el.currentTime - main.currentTime) > 0.15) {
+      try { el.currentTime = main.currentTime } catch { /* 未就绪 */ }
+    }
+    const shouldPlay = !main.paused && audio === stemAudio && !document.hidden
+    if (shouldPlay && el.paused) { resumeStemCtx(); void el.play().catch(() => undefined) }
+    if (!shouldPlay && !el.paused) el.pause()
+  }
+}
+function clearModelStems() {
+  window.clearInterval(modelSyncTimer)
+  for (const el of [modelVocEl, modelInstEl]) {
+    if (el) { el.pause(); const src = el.src; el.removeAttribute('src'); el.load(); if (src.startsWith('blob:')) URL.revokeObjectURL(src) }
+  }
+  modelVocEl = modelInstEl = null
+  modelVocGain = modelInstGain = null
+  modelStemsFor = ''
+}
+async function applyModelStems(trackId: string, vocals: ArrayBuffer, instrumental: ArrayBuffer): Promise<boolean> {
+  if (!(await ensureStemCtxRunning()) || !stemCtx || !stemMaster) return false
+  clearModelStems()
+  const mk = (buf: ArrayBuffer) => {
+    const el = new Audio(URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })))
+    el.preload = 'auto'
+    const src = stemCtx!.createMediaElementSource(el)
+    const gain = stemCtx!.createGain(); gain.gain.value = 0
+    src.connect(gain); gain.connect(stemMaster!)
+    return { el, gain }
+  }
+  const v = mk(vocals); const i = mk(instrumental)
+  modelVocEl = v.el; modelInstEl = i.el; modelVocGain = v.gain; modelInstGain = i.gain
+  modelStemsFor = trackId
+  applyStemGains()
+  syncModelStems()
+  modelSyncTimer = window.setInterval(syncModelStems, 250)
+  return true
+}
+async function maybeModelSeparate() {
+  const track = current.value
+  if (!track || !currentRemoteUrl || modelSepBusy.value) return
+  if (modelStemsFor === track.id && modelVocEl) return
+  const token = ++modelSepToken
+  const isCurrent = () => token === modelSepToken && current.value?.id === track.id
+  modelSepBusy.value = true; modelSepProgress.value = 0
+  try {
+    const cached = await getCachedStems(track.id)
+    if (!isCurrent()) return
+    if (cached) {
+      modelSepStatus.value = await applyModelStems(track.id, cached.vocals, cached.instrumental)
+        ? '已载入缓存的模型分离（干净双轨）' : '模型双轨载入失败，暂用声道法预览'
+      return
+    }
+    modelSepStatus.value = '准备分离模型（首次下载约 64MB，之后本地运行）…'
+    const modelUrl = await ensureModelUrl((received, total) => {
+      if (!isCurrent()) return
+      modelSepProgress.value = total > 0 ? received / total : 0
+      modelSepStatus.value = `下载分离模型 ${(received / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`
+    })
+    if (!isCurrent()) return
+    modelSepStatus.value = '载入整首音频…'
+    const blobUrl = await ensureStemBlob(currentRemoteUrl)
+    const data = await (await fetch(blobUrl)).arrayBuffer()
+    if (!isCurrent()) return
+    const ctx = new OfflineAudioContext(2, 44100, 44100)
+    const decoded = await ctx.decodeAudioData(data)
+    const frames = Math.ceil(decoded.duration * 44100)
+    const offline = new OfflineAudioContext(2, frames, 44100)
+    const source = offline.createBufferSource(); source.buffer = decoded
+    source.connect(offline.destination); source.start()
+    const rendered = await offline.startRendering()
+    if (!isCurrent()) return
+    const left = rendered.getChannelData(0).slice()
+    const right = (rendered.numberOfChannels > 1 ? rendered.getChannelData(1) : rendered.getChannelData(0)).slice()
+    modelSepStatus.value = '本地模型分离中（音频不出本机，手机上需等一会儿）…'
+    const result = await separateWithMdx(modelUrl, left, right, (ratio) => {
+      if (!isCurrent()) return
+      modelSepProgress.value = ratio
+      modelSepStatus.value = `本地模型分离中 ${Math.round(ratio * 100)}%（完成前为声道法临时预览）`
+    })
+    const vocals = encodeWav(result.vocals[0], result.vocals[1])
+    const instrumental = encodeWav(result.instrumental[0], result.instrumental[1])
+    await putCachedStems(track.id, vocals, instrumental)
+    if (!isCurrent()) return
+    modelSepProgress.value = 1
+    modelSepStatus.value = await applyModelStems(track.id, vocals, instrumental)
+      ? '模型分离完成（干净双轨），拖动滑杆调比例' : '模型分离完成并缓存，双轨载入失败暂用声道法'
+  } catch (e) {
+    if (isCurrent()) modelSepStatus.value = `模型分离失败：${e instanceof Error ? e.message : String(e)}（暂用声道法预览）`
+  } finally {
+    if (token === modelSepToken) modelSepBusy.value = false
+  }
+}
+
 function setStemBalance(v: number, immediate = false) {
   stemBalance.value = Math.max(-100, Math.min(100, Math.round(v)))
   if (stemBalance.value === 0) stemBgSuspended = false
   if (stemBalance.value !== 0 && !currentRemoteUrl && immediate) showToast('已记住比例，播放歌曲后分离自动生效')
   save('xmusic.stemBalance', stemBalance.value)
-  if (stemBalance.value !== 0) ensureStemGraph()
+  if (stemBalance.value !== 0) { ensureStemGraph(); void maybeModelSeparate() }
   applyStemGains() // 已在 blob 上时拖动即时听见比例变化
   window.clearTimeout(stemReloadTimer)
   if (immediate || stemBalance.value !== 0 || stemSyncInflight) {
@@ -698,6 +885,12 @@ const currentLineIndex = computed(() => {
 const currentLine = computed(() => lyrics.value[currentLineIndex.value] ?? null)
 const nextLine = computed(() => lyrics.value[currentLineIndex.value + 1] ?? null)
 const prevLine = computed(() => lyrics.value[currentLineIndex.value - 1] ?? null)
+const fogProgress = computed(() => {
+  if (!currentLine.value) return 0
+  const start = currentLine.value.timeMs
+  const end = nextLine.value?.timeMs ?? start + 4000
+  return Math.max(0, Math.min(1, (progress.value * 1000 - start) / Math.max(600, end - start)))
+})
 const splitTokens = computed(() => {
   const text = currentLine.value?.text ?? current.value?.title ?? ''
   return text.split(/\s+/).filter(Boolean).length > 1
@@ -730,25 +923,24 @@ const selectedMoodStyle = computed(() => genreMoodStyle(selectedMood.value))
    整面墙铺满：竖屏 4×7、横屏 8×4，直角黑缝；以焦点歌为中心取
    窗口（歌多时邻歌都在墙上，歌少时循环填满不露空框）。每格带
    距中心距离档位，邻格压暗、远格更暗，中央格由小播放器盖住膨胀。 */
-const foliaCells = computed(() => {
-  const cols = isLandscape.value ? 8 : 4
-  const rows = isLandscape.value ? 4 : 7
-  const total = cols * rows
+interface FoliaCell { key: number; song: Song; col: number; row: number; dim: number; index: number }
+/* 2026-12-12 用户：封面太密 → 格子放大密度降约 1/4-1/3（横屏 14→11 列、
+   竖屏 8→6 列），中央卡 hole 相应收为 3×2 / 2×2 保持比例协调 */
+const foliaGeom = computed(() => isLandscape.value
+  ? { cols: 11, rows: 6, left: -27, top: -30, w: 154, h: 150, holeC: 3, holeR: 2, hole0: { col: 4, row: 2 } }
+  : { cols: 6, rows: 11, left: -34, top: -51, w: 168, h: 176, holeC: 2, holeR: 2, hole0: { col: 2, row: 5 } })
+const foliaCells = computed<FoliaCell[]>(() => {
+  const { cols, rows } = foliaGeom.value
   const list = wallTracks.value
   if (!list.length) return []
-  const focus = selectedIdx.value >= 0 ? selectedIdx.value : 0
-  const start = focus - Math.floor(total / 2)
   const cx = (cols - 1) / 2
   const cy = (rows - 1) / 2
-  return Array.from({ length: total }, (_, i) => {
-    const song = list[(((start + i) % list.length) + list.length) % list.length]
+  return Array.from({ length: cols * rows }, (_, i) => {
+    const index = (i + Math.floor(i / cols) * 2) % list.length
     const dist = Math.hypot((i % cols) - cx, Math.floor(i / cols) - cy)
     return {
-      key: `folia-${i}-${song.id}`,
-      song,
-      // 0=贴中央（最亮）… 3=墙角（最暗）
-      dim: dist < 1.6 ? 0 : dist < 2.6 ? 1 : dist < 3.6 ? 2 : 3,
-      on: song.id === selected.value?.id,
+      key: i, song: list[index]!, col: i % cols, row: Math.floor(i / cols),
+      dim: dist < 1.6 ? 0 : dist < 2.6 ? 1 : dist < 3.6 ? 2 : 3, index,
     }
   })
 })
@@ -851,6 +1043,416 @@ const charStyles = computed(() => lyricChars.value.map((_, i) => ({
   // rhythm 逐字间隔随曲风（说唱快、伤感慢）
   animationDelay: `${i * (stylePack.value === 'rhythm' ? currentMood.value.charDelay : CHAR_DELAY[stylePack.value])}ms`,
 })))
+/* 漂浮拼合（手机，与桌面 floatjoin 同口径）：连续汉字每 2 字一组共享
+   散布偏移防压字，拉丁逐字；入场从散布飞回拼合，唱到只点亮不飞。 */
+const floatStyles = computed(() => lyricChars.value.map((ch, i) => {
+  const chars = lyricChars.value
+  const units = Math.max(1, chars.reduce((a, c) => a + (/[\u4e00-\u9fff]/.test(c) ? 1 : 0.55), 0))
+  const damp = Math.min(1, 8 / units)
+  const isCjk = /[\u4e00-\u9fff]/.test(ch)
+  const g = isCjk ? Math.floor(i / 2) : i
+  const seed = currentLineIndex.value * 131 + g * 17
+  const jx = isCjk ? (seedRand(seed + 5) - 0.5) * 0.22 : 0
+  const jy = isCjk ? (seedRand(seed + 6) - 0.5) * 0.22 : 0
+  return {
+    '--fx': `${(((seedRand(seed) - 0.5) * 1.7 + jx) * damp).toFixed(3)}em`,
+    '--fy': `${(((seedRand(seed + 1) - 0.5) * 2 + jy) * damp).toFixed(3)}em`,
+    '--fr': `${((seedRand(seed + 2) - 0.5) * 26 * damp).toFixed(1)}deg`,
+    '--i': String(i),
+    animationDelay: `${i * 22}ms`,
+  } as Record<string, string>
+}))
+/* ===== 第三套 对角手写（手机，与桌面 brushdiag 同形态）=====
+   当前句词块散布右上、旧句左下锚点、右侧悬浮封面卡、底部小字幕。 */
+type MChar = { ch: string; index: number; state: 'sung' | 'current' | 'unsung' }
+function mCharsOf(text: string, prog: number): MChar[] {
+  const chars = Array.from(text)
+  const lit = Math.min(1, Math.max(0, prog)) * chars.length
+  const cur = Math.floor(lit)
+  return chars.map((ch, i) => ({
+    ch: ch === ' ' ? '\u00a0' : ch, index: i,
+    state: i < cur ? 'sung' as const : i === cur && lit < chars.length ? 'current' as const : 'unsung' as const,
+  }))
+}
+const lineProg = computed(() => {
+  if (!currentLine.value) return 0
+  const start = currentLine.value.timeMs
+  const end = nextLine.value?.timeMs ?? start + 4000
+  return Math.max(0, Math.min(1, (progress.value * 1000 - start) / Math.max(600, end - start)))
+})
+const brushBlocks = computed(() => {
+  const chars = mCharsOf(currentLine.value?.text ?? current.value?.title ?? '', lineProg.value)
+  const blocks: { key: number; drop: string; gap: string; chars: (MChar & { scale: string; rot: string; drop: string })[] }[] = []
+  let i = 0
+  while (i < chars.length) {
+    const ch = chars[i].ch
+    let j = i + 1
+    if (/[\u3400-\u9fff]/.test(ch)) {
+      if (j < chars.length && /[\u3400-\u9fff]/.test(chars[j].ch)) j += 1
+    } else if (/[A-Za-z0-9]/.test(ch)) {
+      while (j < chars.length && /[A-Za-z0-9'’-]/.test(chars[j].ch)) j += 1
+    }
+    const seed = seedRand(currentLineIndex.value * 61 + blocks.length * 37)
+    const seed2 = seedRand(currentLineIndex.value * 43 + blocks.length * 53)
+    blocks.push({
+      key: i,
+      drop: `${((seed - 0.5) * 0.34).toFixed(2)}em`,
+      gap: `${(0.04 + seed2 * 0.2).toFixed(2)}em`,
+      chars: chars.slice(i, j).map((c) => {
+        const cs = seedRand(currentLineIndex.value * 73 + c.index * 29)
+        return { ...c, scale: (0.9 + cs * 0.24).toFixed(2), rot: `${((cs - 0.5) * 6).toFixed(1)}deg`, drop: `${((cs - 0.5) * 0.16).toFixed(2)}em` }
+      }),
+    })
+    i = j
+    while (i < chars.length && chars[i].ch === '\u00a0') i += 1
+  }
+  return blocks
+})
+
+/* ===== 第四套 运镜海报（手机，与桌面 camspace 同形态）=====
+   字簇散布世界坐标（横排/竖排/对角/散点逐句变），相机整首推进横移
+   斜移轻滚转，Catmull-Rom 穿字簇中心句间不停，四层视差。 */
+function camClusterPos(i: number) {
+  return {
+    x: i * 86,
+    y: Math.sin(i * 2.3 + 0.6) * 14,
+    rot: [-4, 3, -9, 6][((i % 4) + 4) % 4],
+    stretch: [1, 1.14, 0.9, 1.06][((i % 4) + 4) % 4],
+  }
+}
+function camGroupsOf(text: string, prog: number) {
+  const chars = mCharsOf(text, prog)
+  const tokens: { chars: MChar[]; units: number }[] = []
+  let i = 0
+  while (i < chars.length) {
+    const ch = chars[i].ch
+    let j = i + 1
+    if (/[\u3400-\u9fff]/.test(ch)) {
+      while (j < chars.length && /[\u3400-\u9fff]/.test(chars[j].ch) && j - i < 3) j += 1
+    } else if (/[A-Za-z0-9]/.test(ch)) {
+      while (j < chars.length && /[A-Za-z0-9'’-]/.test(chars[j].ch)) j += 1
+    }
+    const slice = chars.slice(i, j)
+    tokens.push({ chars: slice, units: slice.reduce((a, c) => a + (/[\u3400-\u9fff]/.test(c.ch) ? 1 : 0.55), 0) })
+    i = j
+    while (i < chars.length && chars[i].ch === '\u00a0') i += 1
+  }
+  if (!tokens.length) return []
+  const groups: { chars: MChar[]; units: number }[] = []
+  const totalUnits = tokens.reduce((a, t) => a + t.units, 0)
+  const per = Math.ceil(tokens.length / Math.min(4, Math.max(2, Math.ceil(totalUnits / 3.4))))
+  for (let k = 0; k < tokens.length; k += per) {
+    const part = tokens.slice(k, k + per)
+    groups.push({ chars: part.flatMap((t) => t.chars), units: part.reduce((a, t) => a + t.units, 0) })
+  }
+  const keyAt = groups.reduce((best, g, gi) => (g.units > groups[best].units ? gi : best), 0)
+  return groups.map((g, gi) => ({
+    key: gi, chars: g.chars,
+    kind: gi === keyAt ? 'key' : gi % 2 ? 'sub' : 'mid',
+    size: gi === keyAt
+      ? `clamp(60px, min(40cqh, ${(128 / Math.max(g.units, 1)).toFixed(1)}cqw), 340px)`
+      : undefined,
+  }))
+}
+const camClusters = computed(() => {
+  const out: { idx: number; offset: number; groups: ReturnType<typeof camGroupsOf>; style: Record<string, string> }[] = []
+  for (const offset of [-1, 0, 1]) {
+    const idx = currentLineIndex.value + offset
+    const line = idx >= 0 && idx < lyrics.value.length ? lyrics.value[idx] : null
+    const text = line?.text ?? (offset === 0 ? current.value?.title ?? '' : '')
+    if (!text) continue
+    const pos = camClusterPos(Math.max(idx, 0))
+    const lp = lineProg.value
+    const opacity = offset === 0 ? 1
+      : offset < 0 ? Math.max(0, 0.55 * (1 - lp / 0.3))
+      : lp > 0.82 ? ((lp - 0.82) / 0.18) * 0.9 : 0
+    out.push({
+      idx, offset,
+      groups: camGroupsOf(text, offset === 0 ? lineProg.value : offset < 0 ? 1 : 0),
+      style: {
+        left: `calc(50% + ${pos.x}cqw)`,
+        top: `calc(50% + ${pos.y}cqh)`,
+        transform: `translate(-50%,-50%) rotate(${pos.rot}deg) scaleY(${pos.stretch})`,
+        opacity: opacity.toFixed(3),
+      },
+    })
+  }
+  return out
+})
+let camSmoothM: { x: number; y: number; s: number; r: number } | null = null
+const camWorldEl = ref<HTMLElement | null>(null)
+const camDecorEl = ref<HTMLElement | null>(null)
+const camFgEl = ref<HTMLElement | null>(null)
+
+/* ===== 主页拖墙（手机触摸，与桌面同规格）=====
+   用户抓住封面墙画面自由拖动平移：墙面铺得超出四边（竖屏
+   175%×186%、横屏 175%×175%），1:1 跟手、无自动放大；松手
+   惯性滑行衰减停在拖到的位置，不回弹原位；边缘橡皮筋阻尼，
+   只回弹到边界内不露空白。中央展开砖拖动中淡出、松手恢复。
+   6px 阈值区分点击/拖动，拖完抑制误触。 */
+const wallPan = ref({ x: 0, y: 0 })
+const wallDrag = ref({ active: false })
+/* ===== 主页封面墙网格求解（手机，与桌面同口径，2026-12-12 错位重做）=====
+ * 中央大卡占确定整格区域（hole 3×2），每张封面分配到确定格位，
+ * 占用集保证不重叠；点哪张哪张边移边长大到中央、邻居链式挤开、
+ * 旧大卡缩小挤到外围（残影 FLIP），落定严丝合缝、缝隙统一 2px。
+ * 拖墙自由平移停住保留，点击镜头把 hole 推回画面中央。 */
+const focusCellKey = ref<number | null>(null)
+const wallHole = ref({ ...foliaGeom.value.hole0 })
+const wallSnapping = ref(false)
+let wallSnapTimer = 0
+const wallGhost = ref<{ song: Song; rect: { left: number; top: number; width: number; height: number }; to?: string } | null>(null)
+const focusCardOverride = ref<{ left: number; top: number; width: number; height: number } | null>(null)
+const wallGhostEl = ref<HTMLElement | null>(null)
+const foliaCentralEl = ref<HTMLElement | null>(null)
+const wallLayout = computed(() => {
+  const g = foliaGeom.value
+  const hole = wallHole.value
+  const out = new Map<number, { col: number; row: number; delay: number }>()
+  const occ = new Set<string>()
+  for (let x = hole.col; x < hole.col + g.holeC; x++)
+    for (let y = hole.row; y < hole.row + g.holeR; y++) occ.add(`${x},${y}`)
+  const hcx = hole.col + g.holeC / 2
+  const hcy = hole.row + g.holeR / 2
+  const pool = foliaCells.value.filter((c) => c.key !== focusCellKey.value)
+    .sort((a, b) => Math.hypot(a.col + .5 - hcx, a.row + .5 - hcy) - Math.hypot(b.col + .5 - hcx, b.row + .5 - hcy))
+  for (const t of pool) {
+    const vx = t.col + .5 - hcx
+    const vy = t.row + .5 - hcy
+    const norm = Math.hypot(vx, vy) || 1
+    let best: { score: number; x: number; y: number } | null = null
+    for (let x = -4; x < g.cols + 4; x++) {
+      for (let y = -4; y < g.rows + 4; y++) {
+        if (occ.has(`${x},${y}`)) continue
+        const d = Math.hypot(x - t.col, y - t.row)
+        const outward = ((x - t.col) * vx + (y - t.row) * vy) / norm
+        const inside = x >= 0 && x < g.cols && y >= 0 && y < g.rows
+        const score = d - 0.42 * outward + (inside ? 0 : 5)
+        if (!best || score < best.score) best = { score, x, y }
+      }
+    }
+    const b = best!
+    out.set(t.key, { col: b.x, row: b.y, delay: Math.round(Math.min(150, Math.max(0, (Math.hypot(t.col + .5 - hcx, t.row + .5 - hcy) - 1) * 34))) })
+    occ.add(`${b.x},${b.y}`)
+  }
+  return out
+})
+function foliaCellStyle(cell: FoliaCell): Record<string, string> {
+  const g = foliaGeom.value
+  const a = wallLayout.value.get(cell.key)
+  const isFocus = cell.key === focusCellKey.value
+  return {
+    left: `${(cell.col / g.cols) * 100}%`,
+    top: `${(cell.row / g.rows) * 100}%`,
+    width: `${100 / g.cols}%`,
+    height: `${100 / g.rows}%`,
+    transform: `translate(${a ? (a.col - cell.col) * 100 : 0}%, ${a ? (a.row - cell.row) * 100 : 0}%)`,
+    '--sq-delay': `${a?.delay ?? 0}ms`,
+    zIndex: isFocus ? '0' : '1',
+    opacity: isFocus ? '0' : '1',
+    pointerEvents: isFocus ? 'none' : 'auto',
+  }
+}
+const foliaCentralStyle = computed<Record<string, string>>(() => {
+  const ov = focusCardOverride.value
+  if (ov) {
+    return {
+      left: `${ov.left}px`, top: `${ov.top}px`,
+      width: `${ov.width}px`, height: `${ov.height}px`,
+      transition: 'none',
+    }
+  }
+  const g = foliaGeom.value
+  const left = g.left + wallHole.value.col * (g.w / g.cols)
+  const top = g.top + wallHole.value.row * (g.h / g.rows)
+  return {
+    left: `calc(${left}cqw + ${wallPan.value.x}px)`,
+    top: `calc(${top}cqh + ${wallPan.value.y}px)`,
+    width: `${g.holeC * (g.w / g.cols)}cqw`,
+    height: `${g.holeR * (g.h / g.rows)}cqh`,
+    transition: wallSnapping.value
+      ? 'left 880ms cubic-bezier(.22,1.14,.36,1),top 880ms cubic-bezier(.22,1.14,.36,1),width 880ms cubic-bezier(.22,1.14,.36,1),height 880ms cubic-bezier(.22,1.14,.36,1),transform .48s cubic-bezier(.22,1,.36,1),opacity .38s ease'
+      : 'transform .48s cubic-bezier(.22,1,.36,1),opacity .38s ease',
+  }
+})
+function wallBounds() {
+  const g = foliaGeom.value
+  const W = appEl.value?.clientWidth || window.innerWidth
+  const H = appEl.value?.clientHeight || window.innerHeight
+  return {
+    minX: (-(g.left + g.w - 100) / 100) * W, maxX: (-g.left / 100) * W,
+    minY: (-(g.top + g.h - 100) / 100) * H, maxY: (-g.top / 100) * H,
+  }
+}
+const clampWallPan = (x: number, y: number) => {
+  const b = wallBounds()
+  return { x: Math.max(b.minX, Math.min(b.maxX, x)), y: Math.max(b.minY, Math.min(b.maxY, y)) }
+}
+/** 把指定 hole 推到画面中心（x 50%、y 47%）所需的 pan，点击落位与初始/切方向重置共用 */
+function centeredWallPan(hole: { col: number; row: number }) {
+  const g = foliaGeom.value
+  const W = appEl.value?.clientWidth || window.innerWidth
+  const H = appEl.value?.clientHeight || window.innerHeight
+  const cx = g.left + (hole.col + g.holeC / 2) * (g.w / g.cols)
+  const cy = g.top + (hole.row + g.holeR / 2) * (g.h / g.rows)
+  return clampWallPan(((50 - cx) / 100) * W, ((47 - cy) / 100) * H)
+}
+/** 初始/切横竖屏：hole 回当前方向的初始格、pan 推到居中（旧版 pan=0，
+    横屏冷启动 hole 还停在竖屏格、中央卡整个在画面外） */
+function resetWallHome() {
+  focusCellKey.value = null
+  wallHole.value = { ...foliaGeom.value.hole0 }
+  wallPan.value = centeredWallPan(wallHole.value)
+}
+function activateWallCell(cell: FoliaCell, fromRect?: DOMRect) {
+  const g = foliaGeom.value
+  const oldKey = focusCellKey.value
+  const oldSong = foliaCells.value.find((c) => c.key === oldKey)?.song
+  const cardEl = foliaCentralEl.value
+  if (oldKey !== null && oldKey !== cell.key && oldSong && cardEl) {
+    const r = cardEl.getBoundingClientRect()
+    wallGhost.value = { song: oldSong, rect: { left: r.left, top: r.top, width: r.width, height: r.height } }
+  }
+  focusCellKey.value = cell.key
+  wallHole.value = {
+    col: Math.max(0, Math.min(g.cols - g.holeC, Math.round(cell.col + .5 - g.holeC / 2))),
+    row: Math.max(0, Math.min(g.rows - g.holeR, Math.round(cell.row + .5 - g.holeR / 2))),
+  }
+  const W = appEl.value?.clientWidth || window.innerWidth
+  const H = appEl.value?.clientHeight || window.innerHeight
+  const targetPan = centeredWallPan(wallHole.value)
+  // 两段式与桌面同口径：先原地挤开看得见，420ms 后镜头推中央
+  wallSnapping.value = true
+  window.setTimeout(() => { wallPan.value = targetPan }, 420)
+  if (fromRect) {
+    focusCardOverride.value = { left: fromRect.left, top: fromRect.top, width: fromRect.width, height: fromRect.height }
+    void nextTick(() => requestAnimationFrame(() => requestAnimationFrame(() => {
+      focusCardOverride.value = null
+    })))
+  }
+  window.clearTimeout(wallSnapTimer)
+  wallSnapTimer = window.setTimeout(() => { wallSnapping.value = false }, 1340)
+  if (wallGhost.value && oldKey !== null) {
+    const ghost = wallGhost.value
+    void nextTick(() => {
+      const a = wallLayout.value.get(oldKey)
+      const el = wallGhostEl.value
+      if (!a || !el) { wallGhost.value = null; return }
+      const to = {
+        left: ((g.left + a.col * (g.w / g.cols)) / 100) * W + targetPan.x,
+        top: ((g.top + a.row * (g.h / g.rows)) / 100) * H + targetPan.y,
+        width: ((g.w / g.cols) / 100) * W,
+      }
+      const dx = to.left + to.width / 2 - (ghost.rect.left + ghost.rect.width / 2)
+      const dy = to.top + ((g.h / g.rows) / 100) * H / 2 - (ghost.rect.top + ghost.rect.height / 2)
+      const sc = Math.max(0.1, to.width / ghost.rect.width)
+      window.setTimeout(() => {
+        if (wallGhost.value === ghost) ghost.to = `translate(${dx}px, ${dy}px) scale(${sc})`
+      }, 420)
+      window.setTimeout(() => { if (wallGhost.value === ghost) wallGhost.value = null }, 1360)
+    })
+  }
+}
+function syncWallFocus() {
+  if (!foliaCells.value.length || !selected.value) return
+  const cur = foliaCells.value.find((c) => c.key === focusCellKey.value)
+  if (cur && cur.song.id === selected.value.id) return
+  const g = foliaGeom.value
+  const hcx = wallHole.value.col + g.holeC / 2
+  const hcy = wallHole.value.row + g.holeR / 2
+  const cands = foliaCells.value.filter((c) => c.song.id === selected.value!.id)
+  if (!cands.length) return
+  const cell = cands.reduce((best, c) =>
+    Math.hypot(c.col + .5 - hcx, c.row + .5 - hcy) < Math.hypot(best.col + .5 - hcx, best.row + .5 - hcy) ? c : best)
+  if (focusCellKey.value === null) { focusCellKey.value = cell.key; return }
+  activateWallCell(cell)
+}
+watch(() => selected.value?.id, () => { syncWallFocus() })
+watch(isLandscape, () => {
+  // 等 .app 的 force-* 类落定、容器尺寸翻转后再算居中 pan
+  void nextTick(() => { resetWallHome(); syncWallFocus() })
+})
+const wallDragStyle = computed<Record<string, string>>(() => {
+  const g = foliaGeom.value
+  return {
+    left: `${g.left}%`, top: `${g.top}%`, width: `${g.w}%`, height: `${g.h}%`,
+    transform: `translate(${wallPan.value.x}px, ${wallPan.value.y}px)`,
+    transition: wallSnapping.value
+      ? 'transform 880ms cubic-bezier(.22,1.14,.36,1),opacity 500ms cubic-bezier(.4,0,.2,1),filter 500ms cubic-bezier(.4,0,.2,1)'
+      : 'opacity 500ms cubic-bezier(.4,0,.2,1),filter 500ms cubic-bezier(.4,0,.2,1)',
+  }
+})
+const rubber = (v: number, lo: number, hi: number) =>
+  v < lo ? lo + (v - lo) * 0.32 : v > hi ? hi + (v - hi) * 0.32 : v
+let wallDragFrom: { x: number; y: number; id: number } | null = null
+let wallDragMoved = false
+let panFrom = { x: 0, y: 0 }
+let panSamples: Array<{ t: number; x: number; y: number }> = []
+let panRaf = 0
+function stopPanInertia() { if (panRaf) cancelAnimationFrame(panRaf); panRaf = 0 }
+function startPanInertia(vx: number, vy: number) {
+  stopPanInertia()
+  let last = performance.now()
+  const tick = (now: number) => {
+    const dt = Math.min(50, now - last) / 1000; last = now
+    const b = wallBounds()
+    let { x, y } = wallPan.value
+    x += vx * dt; y += vy * dt
+    if (x < b.minX) vx += (b.minX - x) * 14 * dt
+    if (x > b.maxX) vx += (b.maxX - x) * 14 * dt
+    if (y < b.minY) vy += (b.minY - y) * 14 * dt
+    if (y > b.maxY) vy += (b.maxY - y) * 14 * dt
+    const decay = Math.exp(-2.6 * dt); vx *= decay; vy *= decay
+    wallPan.value = { x, y }
+    if (Math.hypot(vx, vy) < 6 && x >= b.minX - 0.5 && x <= b.maxX + 0.5 && y >= b.minY - 0.5 && y <= b.maxY + 0.5) {
+      wallPan.value = clampWallPan(x, y)
+      panRaf = 0; return
+    }
+    panRaf = requestAnimationFrame(tick)
+  }
+  panRaf = requestAnimationFrame(tick)
+}
+function wallPointerDown(e: PointerEvent) {
+  if ((e.target as HTMLElement).closest('button:not(.folia-cell)')) return
+  wallDragFrom = { x: e.clientX, y: e.clientY, id: e.pointerId }
+  wallDragMoved = false
+  stopPanInertia()
+  panFrom = { ...wallPan.value }
+  panSamples = [{ t: performance.now(), x: e.clientX, y: e.clientY }]
+}
+function wallPointerMove(e: PointerEvent) {
+  if (!wallDragFrom || e.pointerId !== wallDragFrom.id) return
+  let dx = e.clientX - wallDragFrom.x
+  let dy = e.clientY - wallDragFrom.y
+  if (forceLandscape.value) { const raw = dx; dx = dy; dy = -raw }
+  else if (forcePortrait.value) { const raw = dx; dx = -dy; dy = raw }
+  if (Math.hypot(dx, dy) > 5) wallDragMoved = true
+  if (!wallDragMoved) return
+  const b = wallBounds()
+  wallPan.value = { x: rubber(panFrom.x + dx, b.minX, b.maxX), y: rubber(panFrom.y + dy, b.minY, b.maxY) }
+  wallDrag.value = { active: true }
+  panSamples.push({ t: performance.now(), x: e.clientX, y: e.clientY })
+  if (panSamples.length > 6) panSamples.shift()
+  wakeChrome()
+}
+function wallPointerUp(e: PointerEvent) {
+  if (!wallDragFrom || e.pointerId !== wallDragFrom.id) return
+  wallDragFrom = null
+  if (wallDragMoved) suppressClickUntil = Date.now() + 350
+  wallDrag.value = { active: false }
+  if (wallDragMoved && panSamples.length >= 2) {
+    const a = panSamples[0]!, b = panSamples[panSamples.length - 1]!
+    const dt = Math.max(16, b.t - a.t) / 1000
+    const cap = (v: number) => Math.max(-1400, Math.min(1400, v))
+    // 强制横/竖屏时速度轴与画面轴互换，与 move 同口径
+    let vx = cap((b.x - a.x) / dt), vy = cap((b.y - a.y) / dt)
+    if (forceLandscape.value) { const raw = vx; vx = vy; vy = -raw }
+    else if (forcePortrait.value) { const raw = vx; vx = -vy; vy = raw }
+    startPanInertia(vx, vy)
+  }
+  wallDragMoved = false
+}
+
 const tokenStyles = computed(() => splitTokens.value.map((_, i) => ({
   '--rot': `${i % 2 ? 3 : -4}deg`, '--ty': `${(i % 3) * 8}px`,
   ...charVariantStyle(i, splitTokens.value.length),
@@ -886,11 +1488,7 @@ function cameraTarget(pack: StylePackId, p: number) {
   switch (pack) {
     case 'slant': return { x: -18 + 36 * p, y: 12 - 24 * p, s: 1.0 + 0.08 * p, r: -1.6 + 2.6 * p }
     case 'misthand': return { x: 8 - 16 * p, y: 16 - 32 * p, s: 0.99 + 0.05 * p, r: 0.6 - 1.2 * p }
-    case 'rhythm': {
-      // 运镜幅度随曲风强度：伤感几乎静止推近，说唱/摇滚大幅摇移
-      const k = 0.3 + currentMood.value.intensity
-      return { x: (-12 + 24 * p) * k, y: (6 - 12 * p) * k, s: 1.01 + (0.05 * Math.sin(p * Math.PI * 4) + 0.04 * p) * k, r: (-0.9 + 1.8 * p) * k }
-    }
+    case 'rhythm': return { x: 0, y: 0, s: 1, r: 0 } // 对角手写：画面静止，动效在词块入场
     default: return { x: -8 + 16 * p, y: 12 - 24 * p, s: 0.98 + 0.12 * p, r: -0.5 + 1 * p }
   }
 }
@@ -977,6 +1575,73 @@ function cameraFrame(ts = 0) {
   cam.s += (t.s - cam.s) * k; cam.r += (t.r - cam.r) * k
   // 只写运镜层自身：旧版把 7 个 CSS 变量写在根 .app 上，WebKit 每帧
   // 对整棵子树做样式失效/重算（封面墙、面板全陪跑），是掉帧主因
+  if (stylePack.value === 'free' && camWorldEl.value) {
+    // 运镜海报 v2：镜头跟歌词节奏（Folia 机制：焦点按逐字开唱时刻插值、
+    // 0.5 阻尼向簇心收、首尾停住；句尾 18% 才推进下一簇，无全局漂移）
+    const idx = Math.max(0, camLineIdx)
+    const focusOf = (ci: number, text: string, pr: number) => {
+      const pos = camClusterPos(ci)
+      const groups = Math.max(1, camGroupsOf(text, 0).length)
+      const frac = Math.min(1, Math.max(0, pr))
+      return {
+        x: pos.x + (frac - 0.5) * 40 * 0.72,
+        y: pos.y + (frac * (groups - 1) - (groups - 1) / 2) * 17 * 0.72,
+        r: Math.max(-2, Math.min(2, -pos.rot * 0.32)),
+      }
+    }
+    const curText = lyrics.value[idx]?.text ?? current.value?.title ?? ''
+    const cur = focusOf(idx, curText, p)
+    // 27 秒式取景飞行：句首拉远露整句→句中推近当前词→句尾回落推进
+    const ss = (v: number) => { const x = Math.min(1, Math.max(0, v)); return x * x * (3 - 2 * x) }
+    const push = p < 0.14 ? 0.92 + 0.08 * ss(p / 0.14)
+      : p < 0.52 ? 1.0 + 0.24 * ss((p - 0.14) / 0.38)
+      : p < 0.82 ? 1.24 - 0.05 * ss((p - 0.52) / 0.3)
+      : 1.19 - 0.27 * ss((p - 0.82) / 0.18)
+    let pose = { ...cur, s: push }
+    const nextLine = lyrics.value[idx + 1]
+    if (nextLine && p >= 0.82) {
+      const t = (p - 0.82) / 0.18
+      const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2
+      const nxt = focusOf(idx + 1, nextLine.text, 0)
+      pose = {
+        x: cur.x + (nxt.x - cur.x) * e,
+        y: cur.y + (nxt.y - cur.y) * e,
+        s: push + (0.92 - push) * e,
+        r: cur.r + (nxt.r - cur.r) * e,
+      }
+    }
+    // 位姿临界阻尼平滑（τ=110ms），丝滑无抖
+    if (!camSmoothM || Math.abs(pose.x - camSmoothM.x) > 40) camSmoothM = { ...pose }
+    else {
+      const kk = 1 - Math.exp(-dt / 110)
+      camSmoothM = {
+        x: camSmoothM.x + (pose.x - camSmoothM.x) * kk,
+        y: camSmoothM.y + (pose.y - camSmoothM.y) * kk,
+        s: camSmoothM.s + (pose.s - camSmoothM.s) * kk,
+        r: camSmoothM.r + (pose.r - camSmoothM.r) * kk,
+      }
+    }
+    pose = camSmoothM
+    const W = appEl.value?.clientWidth || window.innerWidth
+    const H = appEl.value?.clientHeight || window.innerHeight
+    const px = (pose.x * W) / 100
+    const py = (pose.y * H) / 100
+    const rad = (pose.r * Math.PI) / 180
+    const layerT = (f: number) => {
+      const sc = 1 + (pose.s - 1) * f
+      const tx = -sc * (px * f * Math.cos(rad) - py * f * Math.sin(rad))
+      const ty = -sc * (px * f * Math.sin(rad) + py * f * Math.cos(rad))
+      return `translate3d(${tx.toFixed(1)}px,${ty.toFixed(1)}px,0) scale(${sc.toFixed(4)}) rotate(${(pose.r * f).toFixed(3)}deg)`
+    }
+    if (camEl.value) camEl.value.style.transform = 'none'
+    camWorldEl.value.style.transform = layerT(1)
+    if (camDecorEl.value) camDecorEl.value.style.transform = layerT(0.6)
+    if (camFgEl.value) camFgEl.value.style.transform = layerT(1.4)
+    if (bgEl.value) bgEl.value.style.transform = `translate3d(${(-px * 0.3).toFixed(1)}px,${(-py * 0.3).toFixed(1)}px,0) scale(1.18)`
+    if (playing.value) camRaf = requestAnimationFrame(cameraFrame)
+    else camLastTs = 0
+    return
+  }
   const layer = camEl.value
   if (layer) {
     layer.style.setProperty('--line-p', p.toFixed(4))
@@ -1018,6 +1683,8 @@ async function loadAndPlay(song: Song, opts: { force?: boolean; skipDirect?: boo
   ++stemReloadToken // 作废上一首未完成的分离切换，防它切到新歌头上
   currentRemoteUrl = ''
   plainAudio.pause(); stemAudio.pause()
+  modelSepToken += 1; clearModelStems(); modelSepStatus.value = ''; modelSepBusy.value = false
+  if (stemBalance.value !== 0) window.setTimeout(() => void maybeModelSeparate(), 800)
   loadingTrack.value = true
   lyrics.value = []
   progress.value = 0
@@ -1161,9 +1828,12 @@ function tapCentral() {
   enterStage()
 }
 /** 卡点击=聚焦（只换中央卡，不播放）；播放永远走显式圆钮 */
-function focusSong(song: Song | null) {
-  if (!song || song.id === selected.value?.id) return
-  selected.value = song
+function focusSong(song: Song | null, cell?: FoliaCell, event?: MouseEvent) {
+  if (!song) return
+  if (cell && cell.key !== focusCellKey.value) {
+    activateWallCell(cell, event ? (event.currentTarget as HTMLElement).getBoundingClientRect() : undefined)
+  }
+  if (song.id !== selected.value?.id) selected.value = song
 }
 /** 中央卡圆钮：没播这首→只播不跳（留在主页）；正在播这首→暂停/继续 */
 function playSelected() {
@@ -1508,6 +2178,11 @@ async function doSearch() {
     searching.value = false
   }
 }
+function openCurrentSongMenu() {
+  if (!current.value) return
+  menuSong.value = current.value
+  openPanel('songmenu')
+}
 function addToLibrary(song: Song) {
   let lib = playlists.value.find((p) => p.id === 'local:library')
   if (!lib) {
@@ -1536,6 +2211,7 @@ const importingSelected = ref(false)
 const importProgress = ref('')
 const syncError = ref('')
 const syncLoggedIn = computed(() => !!cookies[syncPlatform.value])
+const syncProfile = ref<AccountProfile | null>(null)
 const remoteKey = (r: RemotePlaylist) => `${r.platform}:${r.remoteId}`
 const alreadyImported = (r: RemotePlaylist) => playlists.value.some((p) => p.id === remoteKey(r))
 
@@ -1632,6 +2308,10 @@ async function loadRemoteList() {
   const token = ++remoteLoadToken
   remoteLoading.value = true
   syncError.value = ''
+  // 会员状态与歌单列表并行拉（失败不阻断同步，界面只少一行状态）
+  void fetchAccountProfile(platform, cookies[platform]).then((prof) => {
+    if (token === remoteLoadToken && syncPlatform.value === platform) syncProfile.value = prof
+  })
   remoteList.value = []
   remoteSelected.value = new Set()
   try {
@@ -1656,6 +2336,7 @@ function logoutSync() {
   remoteList.value = []
   remoteSelected.value = new Set()
   syncError.value = ''
+  syncProfile.value = null
   void startQr()
 }
 function saveCookieAndSync() {
@@ -1702,7 +2383,7 @@ async function importSelected() {
         const exist = playlists.value.findIndex((p) => p.id === playlist.id)
         if (exist >= 0) playlists.value.splice(exist, 1, playlist)
         else playlists.value.unshift(playlist)
-        save('xmusic.playlists', playlists.value) // 逐个落盘，中途杀进程不丢已导入的
+        persistPlaylists() // 逐个落盘（IDB 为主），中途杀进程不丢已导入的
         if (!firstId) firstId = playlist.id
         ok++
       } catch { /* 单个失败跳过，最后汇总 */ }
@@ -1811,7 +2492,15 @@ function coverStyle(song: Song) {
 function initial(song: Song) { return (song.title || '♪').slice(0, 1) }
 function pad(n: number) { return String(n).padStart(2, '0') }
 
+/* 自定义预设整套切换：忧郁雾感→第三套雾面 / 黑金海报→第四套运镜 */
+function onCustomPresetPack(e: Event) {
+  const id = (e as CustomEvent<string>).detail as StylePackId
+  if (id && id !== stylePack.value) setStylePack(id)
+}
 onMounted(() => {
+  initCustomSettings()
+  window.addEventListener('xmusic-custom-preset-pack', onCustomPresetPack)
+  void hydratePlaylists()
   syncViewportOrientation()
   lockScreenOrientation(orientationPref.value)
   if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'ios') {
@@ -1820,6 +2509,20 @@ onMounted(() => {
       .catch(() => undefined)
   }
   if (wallTracks.value.length && !selected.value) selected.value = wallTracks.value[0]
+  /* 等歌单水合完再弹，避免池子为空落到演示数据被冻结成当日盲盒；
+     最多等约 6 秒，超时照常弹演示兜底 */
+  let blindWait = 0
+  const tryBlindAuto = () => {
+    if (!playlistsHydrated && blindWait < 20) {
+      blindWait++
+      setTimeout(tryBlindAuto, 300)
+      return
+    }
+    blindOpen.value = true
+  }
+  setTimeout(tryBlindAuto, 1900)
+  resetWallHome()
+  syncWallFocus()
   for (const el of [plainAudio, stemAudio]) { el.style.display = 'none'; document.body.appendChild(el) }
   if (current.value) { duration.value = current.value.durationSec; progress.value = pendingResumeSec }
   // 截图扫码要切到 QQ/网易云 App 确认，期间 WebView 定时器被系统冻结；
@@ -1863,7 +2566,7 @@ onMounted(() => {
 
 <template>
   <div v-if="splashOn" class="splash" :class="{ 'force-landscape': forceLandscape, 'force-portrait': forcePortrait }"><img :src="bunnyIcon" alt=""/><p>XMUSIC</p></div>
-  <div ref="appEl" class="app" :class="[`pack-${stylePack}`, `view-${view}`, `state-${homeState}`, { 'chrome-idle': chromeIdle, contracting, 'is-landscape': isLandscape, 'force-landscape': forceLandscape, 'force-portrait': forcePortrait }]"
+  <div ref="appEl" class="app" :class="[`pack-${stylePack}`, `view-${view}`, `state-${homeState}`, { 'chrome-idle': chromeIdle, contracting, 'wall-dragging': wallDrag.active, 'is-landscape': isLandscape, 'force-landscape': forceLandscape, 'force-portrait': forcePortrait }]"
     @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @touchcancel.passive="pressEnd" @click.capture="onClickCapture">
     <!-- 背景层：封面取色双层 crossfade（新层解码成功才翻面，旧层垫底淡出，不黑闪） -->
     <div ref="bgEl" class="bg-stack" aria-hidden="true">
@@ -1930,13 +2633,18 @@ onMounted(() => {
            点小格只聚焦、圆钮播放、展开钮/双击进舞台，与其它套一致。
            横屏墙更宽（8×4）。序号在格顶、歌名在格底，互不压。 -->
       <section v-else-if="selected && stylePack === 'rhythm'" class="folia-home"
-        :class="[`genre-${selectedMood.id}`, { expanding }]" :style="selectedMoodStyle">
-        <div class="folia-wall" aria-label="封面拼贴墙，点格聚焦">
+        :class="[`genre-${selectedMood.id}`, { expanding, 'wall-dragging': wallDrag.active }]" :style="selectedMoodStyle"
+        @pointerdown="wallPointerDown" @pointermove="wallPointerMove"
+        @pointerup="wallPointerUp" @pointercancel="wallPointerUp">
+        <div class="folia-wall" :style="wallDragStyle" aria-label="封面拼贴墙，点格聚焦，拖动整墙">
           <button v-for="cell in foliaCells" :key="cell.key" class="folia-cell"
-            :class="[`dim-${cell.dim}`, { on: cell.on }]"
+            :class="[`dim-${cell.dim}`, { on: cell.key === focusCellKey }]"
+            :style="foliaCellStyle(cell)"
+            :data-key="cell.key"
+            :data-cell="wallLayout.get(cell.key) ? `${wallLayout.get(cell.key)!.col},${wallLayout.get(cell.key)!.row}` : ''"
             :aria-label="`聚焦 ${cell.song.title}`"
-            @click="focusSong(cell.song)"
-            @dblclick="focusSong(cell.song); tapCentral()">
+            @click="focusSong(cell.song, cell, $event)"
+            @dblclick="focusSong(cell.song, cell, $event); tapCentral()">
             <img v-if="coverOk(cell.song)" class="cover-fill" :src="cell.song.coverUrl" alt=""
               draggable="false" @error="markCoverBroken(cell.song)" />
             <span v-else class="cell-fallback"><b>{{ initial(cell.song) }}</b></span>
@@ -1944,8 +2652,14 @@ onMounted(() => {
           </button>
         </div>
 
-        <div class="folia-central" :key="selected.id"
-          @dblclick="tapCentral"
+        <div v-if="wallGhost" ref="wallGhostEl" class="wall-ghost" aria-hidden="true"
+          :style="{ left: `${wallGhost.rect.left}px`, top: `${wallGhost.rect.top}px`, width: `${wallGhost.rect.width}px`, height: `${wallGhost.rect.height}px`, transform: wallGhost.to || 'none', opacity: wallGhost.to ? 0 : 1 }">
+          <img v-if="coverOk(wallGhost.song)" class="cover-fill" :src="wallGhost.song.coverUrl" alt="" draggable="false" />
+          <span v-else class="cell-fallback"><b>{{ initial(wallGhost.song) }}</b></span>
+        </div>
+        <div class="folia-central" ref="foliaCentralEl" :style="foliaCentralStyle"
+          :data-hole="`${wallHole.col},${wallHole.row}`"
+          @click="tapCentral"
           @touchstart.passive="pressStart($event, selected)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
           @mousedown="pressStart($event, selected)" @mouseup="pressEnd" @mouseleave="pressEnd">
           <img v-if="coverOk(selected)" class="cover-fill" :src="selected.coverUrl" alt=""
@@ -2099,17 +2813,12 @@ onMounted(() => {
           <img v-if="coverOk(current)" :src="current.coverUrl" alt="" />
           <p>{{ current.title }}<small>{{ current.artist }}</small></p>
         </div>
-        <div v-if="stylePack === 'free'" class="arch-free-head" aria-hidden="true">
-          <img v-if="coverOk(current)" :src="current.coverUrl" alt="" />
-          <p>{{ current.title }} · {{ current.artist }}</p>
-        </div>
-        <div v-if="stylePack === 'rhythm'" class="arch-rhythm-cell" aria-hidden="true" />
         <p v-if="stylePack === 'misthand'" class="mist-vertical now-vertical">{{ current.artist }}</p>
         <ol v-if="stylePack === 'slant'" class="arch-slant-list" aria-hidden="true">
           <li class="is-past">{{ prevLine?.text ?? '' }}</li>
           <li class="is-next">{{ nextLine?.text ?? '' }}</li>
         </ol>
-        <p class="stage-dim" :class="{ 'mist-dim': stylePack === 'misthand' }">{{ prevLine?.text ?? '' }}</p>
+        <p class="stage-dim stage-dim-prev" :class="{ 'mist-dim': stylePack === 'misthand' }">{{ prevLine?.text ?? '' }}</p>
 
         <!-- 运镜层：整句随行进度推/摇/斜移（--cam-* 由 rAF 逐帧写），四套方向不同 -->
         <div ref="camEl" class="lyric-camera" :class="`variant-${lineVariant}`">
@@ -2124,21 +2833,41 @@ onMounted(() => {
             <div class="mist-lyric" :key="currentLineIndex">
               <span v-for="(ch, i) in lyricChars" :key="i" class="mist-ch cam-ch"
                 :class="{ sung: !currentLine || i < activeCharIndex, active: i === activeCharIndex && playing }"
-                :style="charStyles[i]">{{ ch }}</span>
+                :style="floatStyles[i]">{{ ch === ' ' ? '\u00a0' : ch }}</span>
             </div>
           </template>
           <template v-else-if="stylePack === 'rhythm'">
-            <div class="rhythm-lyric" :key="currentLineIndex">
-              <span v-for="(ch, i) in lyricChars" :key="i" class="lyr-ch cam-ch"
-                :class="{ sung: !currentLine || i < activeCharIndex, active: i === activeCharIndex && playing }"
-                :style="charStyles[i]">{{ ch === ' ' ? '\u00a0' : ch }}</span>
+            <div class="brush-stage fogglass-stage">
+              <FogGlass :cover-url="current.coverUrl" :text="currentLine?.text ?? current.title"
+                :prev-text="prevLine?.text ?? ''" :progress="fogProgress" :seed="currentLineIndex" />
+              <aside class="brush-card">
+                <img v-if="coverOk(current)" :src="current.coverUrl" alt="" draggable="false" @error="markCoverBroken(current)" />
+                <span v-else class="cell-fallback"><b>{{ initial(current) }}</b></span>
+                <p class="brush-card-title">{{ current.title }}</p>
+                <p class="brush-card-artist">{{ current.artist }}</p>
+                <p class="brush-card-icons"><button type="button" aria-label="加入我的收藏" @click.stop="current && addToLibrary(current)">♡</button><button type="button" aria-label="横竖屏切换" @click.stop="setOrientation(isLandscape ? 'portrait' : 'landscape')">⤢</button><button type="button" aria-label="歌曲菜单" @click.stop="openCurrentSongMenu">···</button></p>
+              </aside>
+              <div class="brush-sub" aria-hidden="true">
+                <p>{{ current.title }} · {{ current.artist }}</p>
+              </div>
             </div>
           </template>
           <template v-else-if="stylePack === 'free'">
-            <div class="card-lyric" :key="currentLineIndex">
-              <span v-for="(ch, i) in lyricChars" :key="i" class="card-ch cam-ch"
-                :class="{ sung: !currentLine || i < activeCharIndex, active: i === activeCharIndex && playing }"
-                :style="charStyles[i]">{{ ch === ' ' ? '\u00a0' : ch }}</span>
+            <div class="camspace-stage">
+              <CamText :text="currentLine?.text ?? current.title" :prev-text="prevLine?.text ?? ''"
+                :next-text="nextLine?.text ?? ''" :progress="fogProgress" :index="currentLineIndex"
+                :cover-url="current.coverUrl" :song-key="current.id" />
+              <aside class="cam-card">
+                <button type="button" class="cam-card-x" aria-label="收回封面墙" @click.stop="exitStage">×</button>
+                <img v-if="coverOk(current)" :src="current.coverUrl" alt="" draggable="false" @error="markCoverBroken(current)" />
+                <span v-else class="cell-fallback"><b>{{ initial(current) }}</b></span>
+                <p class="cam-card-icons"><button type="button" aria-label="加入我的收藏" @click.stop="current && addToLibrary(current)">♡</button><button type="button" aria-label="横竖屏切换" @click.stop="setOrientation(isLandscape ? 'portrait' : 'landscape')">⤢</button><button type="button" aria-label="歌曲菜单" @click.stop="openCurrentSongMenu">···</button></p>
+                <p class="cam-card-title">{{ current.title }}</p>
+                <p class="cam-card-artist">{{ current.artist }}</p>
+              </aside>
+              <div class="cam-next" aria-hidden="true">
+                <span class="cam-seg"><i :style="{ width: `${progressPct}%` }" /></span>
+              </div>
             </div>
           </template>
           <template v-else>
@@ -2151,7 +2880,10 @@ onMounted(() => {
         </div>
 
         <p v-if="currentLine?.translation" class="stage-trans" :class="{ 'mist-dim': stylePack === 'misthand' }">{{ currentLine.translation }}</p>
-        <p class="stage-dim" :class="{ 'mist-dim': stylePack === 'misthand' }">{{ nextLine?.text ?? '' }}</p>
+        <p class="stage-dim stage-dim-next" :class="{ 'mist-dim': stylePack === 'misthand' }">{{ nextLine?.text ?? '' }}</p>
+        <div v-if="stylePack === 'slant'" class="stage-foot" aria-hidden="true">
+          <p>{{ current.title }} · {{ current.artist }}</p>
+        </div>
         <p v-if="!lyrics.length" class="stage-nolyric">{{ loadingTrack ? '载入中…' : `${current.title} · ${current.artist}` }}</p>
       </div>
       <div v-else class="stage stage-empty">
@@ -2215,6 +2947,13 @@ onMounted(() => {
       </div>
     </Transition>
 
+    <!-- 每日盲盒入口：主页左下不抢眼小胶囊（启动还会自动弹一次） -->
+    <button v-if="view === 'home' && !panel" class="blind-entry" type="button"
+      :aria-label="blindOpenedToday ? '查看今日已开盲盒' : '开启今日盲盒'"
+      @click="blindOpen = true">
+      <i aria-hidden="true">?</i>盲盒<em v-if="!blindOpenedToday" aria-hidden="true" />
+    </button>
+
     <!-- ===== 控件③右下圆钮：开面板 ⇄ 同位变 × ===== -->
     <button class="fab" :class="{ open: !!panel }"
       :aria-label="panel ? '关闭面板' : '打开面板'" :aria-expanded="!!panel"
@@ -2231,7 +2970,7 @@ onMounted(() => {
             <div class="sheet-grab" aria-hidden="true" />
             <div class="sheet-head">
               <button v-if="panel !== 'drawer'" class="icon-btn sheet-back" aria-label="返回上一层" @click="panelBack">‹</button>
-              <span>{{ { drawer: '我的音乐', styles: '风格包', playlists: '歌单', search: '搜索原唱', sync: '同步歌单', settings: '设置', songmenu: '歌曲', stems: '人声 / 伴奏' }[panel] }}</span>
+              <span>{{ { drawer: '我的音乐', styles: '风格包', playlists: '歌单', search: '搜索原唱', sync: '同步歌单', settings: '设置', songmenu: '歌曲', stems: '人声 / 伴奏', custom: '自定义' }[panel] }}</span>
             </div>
           </div>
 
@@ -2253,6 +2992,7 @@ onMounted(() => {
               <button @click="cyclePlayMode"><b>{{ PLAY_MODE_ICONS[playMode] }}</b><span>{{ PLAY_MODE_LABELS[playMode] }}</span></button>
               <button v-if="capsuleSong" @click="addSongToPlaylist(capsuleSong)"><b>♡</b><span>当前入歌单</span></button>
               <button @click="openPanel('stems')"><b>◍</b><span>人声/伴奏 · {{ stemLabel }}</span></button>
+              <button @click="openPanel('custom')"><b>✎</b><span>自定义</span></button>
               <button @click="openPanel('settings')"><b>⚙</b><span>设置 / 登录</span></button>
             </div>
             <p class="hint">手势：主页左右滑换卡（不打断播放）· 播放页左右滑切歌 · 上滑进舞台 · 下滑逐层返回 · 长按封面/胶囊出歌曲菜单。</p>
@@ -2326,23 +3066,27 @@ onMounted(() => {
 
           <!-- 扫码/登录同步歌单：列表勾选导入 -->
           <template v-else-if="panel === 'sync'">
-            <div class="seg">
-              <button :class="{ active: syncPlatform === 'qq' }" @click="switchSyncPlatform('qq')">QQ音乐</button>
-              <button :class="{ active: syncPlatform === 'netease' }" @click="switchSyncPlatform('netease')">网易云</button>
+            <div class="sync-hero"><span class="sync-bunny"><img :src="bunnyIcon" alt="" /></span>
+              <p class="sync-hero-hint">扫码登录本人会员，歌单自动同步</p></div>
+            <div class="seg sync-seg">
+              <button :class="{ active: syncPlatform === 'qq' }" @click="switchSyncPlatform('qq')"><i class="sync-mark is-qq">Q</i>QQ音乐</button>
+              <button :class="{ active: syncPlatform === 'netease' }" @click="switchSyncPlatform('netease')"><i class="sync-mark is-netease">云</i>网易云</button>
             </div>
             <template v-if="!syncLoggedIn">
-              <div class="qr-box">
+              <div class="qr-box" :class="`is-${syncPlatform}`">
+                <div class="qr-frame"><i class="qr-corner tl" /><i class="qr-corner tr" /><i class="qr-corner bl" /><i class="qr-corner br" />
                 <img v-if="qrImage" class="qr-img" :src="qrImage" alt="登录二维码" />
-                <p v-else class="qr-placeholder">{{ qrBusy ? '获取中…' : '二维码未就绪' }}</p>
+                <p v-else class="qr-placeholder">{{ qrBusy ? '获取中…' : '扫码登录' }}</p></div>
                 <p class="qr-msg">{{ qrMsg }}</p>
                 <button class="cta ghost" :disabled="qrBusy" @click="startQr()">刷新二维码</button>
               </div>
-              <p class="hint">用{{ syncPlatform === 'qq' ? '手机 QQ' : '网易云 App' }}扫码登录本人账号：
-                可用另一台设备扫，或截图后在 App「扫一扫」里识别相册图片。
-                登录后自动同步你的歌单列表，勾选要导入的即可。也可以在设置里粘贴本人 Cookie 登录。</p>
+              <p class="hint">用{{ syncPlatform === 'qq' ? '手机 QQ' : '网易云 App' }}扫码，或截图后在 App 里识别相册。登录后自动同步歌单。</p>
               <button class="cta wide ghost-cta" @click="openPanel('settings')">改用粘贴 Cookie 登录</button>
             </template>
             <template v-else>
+              <p v-if="syncProfile" class="hint sync-profile">
+                {{ syncProfile.nickname }} · {{ syncProfile.isVip
+                  ? `${syncProfile.vipLabel}，会员已生效` : '已登录（非会员）' }}</p>
               <div class="row sync-head">
                 <span class="sheet-sub sync-sub">{{ remoteLoading ? '正在同步歌单列表…'
                   : `共 ${remoteList.length} 个歌单，已选 ${remoteSelected.size} 个` }}</span>
@@ -2375,6 +3119,11 @@ onMounted(() => {
               <p v-if="importProgress" class="hint">{{ importProgress }}</p>
               <button class="cta wide ghost-cta" :disabled="importingSelected" @click="logoutSync">退出登录，重新扫码</button>
             </template>
+          </template>
+
+          <!-- 自定义：预设+分栏细调，面板浮在播放页上实时预览 -->
+          <template v-else-if="panel === 'custom'">
+            <CustomSettingsPanel />
           </template>
 
           <!-- 设置：屏幕方向 + Cookie -->
@@ -2415,7 +3164,9 @@ onMounted(() => {
               <span>人声</span>
             </div>
             <p class="stem-now">当前：{{ stemLabel }}{{ stemLoading ? ' · 载入分离音频中…' : '' }}</p>
-            <p class="hint">拖动自由控制人声与伴奏比例：往左去人声只留伴奏，往右去伴奏只留人声，中间为原曲。首次开启会把整首歌载入本机再分离（几秒），之后拖动即时生效；声道法对居中的人声最明显，单声道歌曲分离效果有限。</p>
+            <p v-if="modelSepStatus" class="hint">{{ modelSepStatus }}</p>
+            <div v-if="modelSepBusy" class="stem-progress"><i :style="{ width: `${Math.round(modelSepProgress * 100)}%` }"></i></div>
+            <p class="hint">默认模型分离（UVR MDX-Net 本地推理，音频不出本机）：打开面板即自动下载模型（首次约 64MB）并整首分离，完成后是干净双轨、去人声/去伴奏无残留；手机上分离需等一会儿，期间滑杆是声道法临时预览（会有残留），完成自动切换。结果按歌曲缓存。</p>
           </template>
 
           <!-- 长按歌曲菜单 -->
@@ -2473,6 +3224,11 @@ onMounted(() => {
       </div>
     </Transition>
 
+    <Transition name="bb-fade">
+      <BlindBox v-if="blindOpen" :tracks="blindTracks" :ambient-cover="current?.coverUrl || ''"
+        :lyric-line="currentLine?.text || ''"
+        @play="playBlind" @close="blindOpen = false; refreshBlindOpened()" />
+    </Transition>
     <Transition name="toast"><div v-if="packFlash" class="toast pack-toast">风格包 · {{ packFlash }}</div></Transition>
     <Transition name="toast"><div v-if="toast" class="toast">{{ toast }}</div></Transition>
   </div>
@@ -2488,7 +3244,7 @@ onMounted(() => {
 }
 .bg {
   position: absolute; inset: -70px; background-size: cover; background-position: center;
-  filter: blur(24px) saturate(1.25); opacity: .5;
+  filter: blur(calc(var(--custom-bg-blur, 28px) * 0.86)) brightness(calc(var(--custom-bg-bright, .34) / .34)) saturate(1.25); opacity: .5;
   transition:opacity .9s var(--ease);
 }
 .bg-veil { position: absolute; inset: 0; transition:opacity .3s ease;
@@ -4060,6 +4816,17 @@ onMounted(() => {
 .pack-misthand .fab{background:rgba(255,255,255,.6);border-color:rgba(25,26,30,.14)}
 .pack-misthand .fab.open{background:#191a1e;color:#fff}
 .chrome-idle .fab:not(.open){opacity:0;pointer-events:none;transform:translateY(10px)}
+/* 每日盲盒入口：主页左下幽灵小胶囊，不抢画面；未开时一颗小点 */
+.blind-entry{position:absolute;z-index:70;left:16px;bottom:calc(var(--sa-b) + 30px);
+  display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 13px 0 9px;border-radius:999px;
+  border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.03);color:rgba(244,246,250,.82);
+  font-size:11px;letter-spacing:.14em;cursor:pointer;
+  transition:opacity var(--m-unfold) var(--ease-out),background .35s,border-color .35s,transform .35s var(--ease-out)}
+.blind-entry i{font-style:normal;display:grid;place-items:center;width:17px;height:17px;border-radius:6px;
+  border:1px solid rgba(240,166,216,.55);color:#f0a6d8;font-size:10px;line-height:1}
+.blind-entry em{width:5px;height:5px;border-radius:50%;background:#e879c6;box-shadow:0 0 8px rgba(232,121,198,.5)}
+.blind-entry:active{transform:scale(.96)}
+.chrome-idle .blind-entry{opacity:0;pointer-events:none;transform:translateY(10px)}
 
 /* ---- 面板：从右下圆钮长出来 ---- */
 .sheet-mask{z-index:60;background:rgba(4,6,10,.48);transition:opacity var(--m-unfold) var(--ease-out)}
@@ -4372,15 +5139,13 @@ onMounted(() => {
    ================================================================ */
 /* ---- 主页拼贴墙 ---- */
 .folia-home{position:absolute;inset:0;z-index:1;overflow:clip;background:#000;color:#fff}
-.folia-wall{position:absolute;inset:0;display:grid;gap:2px;padding:2px;background:#000;
-  grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:repeat(7,minmax(0,1fr));
-  transition:opacity var(--m-show) var(--ease-out),transform var(--m-show) var(--ease-out)}
-.folia-cell{position:relative;min-width:0;min-height:0;overflow:hidden;border-radius:0;padding:0;text-align:left;
-  background:#14161c;transition:transform var(--m-fast) var(--ease-out)}
-.folia-cell:active{transform:scale(.965)}
-.folia-cell .cover-fill,.folia-cell .cell-fallback{position:absolute;inset:0;width:100%;height:100%}
+.folia-wall{position:absolute;background:#000}
+.folia-cell{position:absolute;overflow:hidden;border-radius:0;padding:0;text-align:left;
+  background:transparent;transition:transform 880ms cubic-bezier(.22,1.14,.36,1),opacity 420ms ease;
+  transition-delay:var(--sq-delay,0ms);will-change:transform}
+.folia-cell .cover-fill,.folia-cell .cell-fallback{position:absolute;inset:1px;width:calc(100% - 2px);height:calc(100% - 2px)}
 /* 邻格压暗：距中心越远黑罩越厚（静态 opacity，不逐帧重栅格） */
-.folia-cell::after{content:'';position:absolute;inset:0;background:#000;pointer-events:none}
+.folia-cell::after{content:'';position:absolute;inset:1px;background:#000;pointer-events:none}
 .folia-cell.dim-0::after{opacity:.18}
 .folia-cell.dim-1::after{opacity:.38}
 .folia-cell.dim-2::after{opacity:.56}
@@ -4394,9 +5159,8 @@ onMounted(() => {
 .folia-home::after{content:'';position:absolute;inset:0;z-index:1;pointer-events:none;
   background:#000;opacity:calc(var(--genre-veil,.6)*.32)}
 /* ---- 中央膨胀格 = 小播放器 ---- */
-.folia-central{position:absolute;left:50%;top:48%;z-index:2;
-  width:min(72cqw,52cqh,340px);aspect-ratio:1;overflow:hidden;border-radius:6px;
-  transform:translate(-50%,-50%);cursor:pointer;background:#14161c;
+.folia-central{position:absolute;z-index:2;outline:2px solid rgba(255,255,255,.92);
+  overflow:hidden;border-radius:6px;cursor:pointer;background:#14161c;
   outline:1.5px solid color-mix(in srgb,var(--cover-accent) 78%,var(--genre-accent,#ffb37a));
   outline-offset:0;
   box-shadow:0 34px 90px rgba(0,0,0,.72),
@@ -4404,7 +5168,7 @@ onMounted(() => {
     0 0 90px color-mix(in srgb,var(--genre-accent,#ffb37a) 26%,transparent);
   animation:foliaIn var(--m-show) var(--ease-out) backwards;
   transition:transform var(--m-show) var(--ease-out),opacity var(--m-show) var(--ease-out)}
-@keyframes foliaIn{from{opacity:0;transform:translate(-50%,-50%) scale(.86)}}
+@keyframes foliaIn{from{opacity:0;transform:scale(.86)}}
 .folia-central .cover-fill,.folia-central .cell-fallback{
   position:absolute;inset:0;width:100%;height:100%;
   filter:brightness(1.06) saturate(1.12)}
@@ -4447,8 +5211,14 @@ onMounted(() => {
   background:var(--genre-accent,#ffb37a);transform-origin:0 50%;
   transition:transform var(--m-move) linear}
 /* 展开进舞台：中央格放大溶解、墙退后（同一空间连续，只 transform/opacity） */
-.folia-home.expanding .folia-central{transform:translate(-50%,-50%) scale(1.38);opacity:0}
-.folia-home.expanding .folia-wall{opacity:.22;transform:scale(1.045)}
+/* 展开：整墙变暗淡出到近黑约0.5秒→歌词页淡入推近，不共享元素放大 */
+.folia-home.expanding .folia-central{transform:scale(.985);opacity:.1}
+.folia-home.expanding .folia-wall{opacity:.06;filter:brightness(.32) saturate(.6)}
+.folia-wall{transition:opacity 500ms cubic-bezier(.4,0,.2,1),filter 500ms cubic-bezier(.4,0,.2,1)}
+.app.pack-rhythm.view-now .stage{animation:stageWallIn 560ms cubic-bezier(.22,1,.36,1) both}
+@keyframes stageWallIn{from{opacity:0;transform:scale(1.08)}to{opacity:1;transform:scale(1)}}
+.now.contracting .stage{animation:stageWallOut 380ms cubic-bezier(.4,0,.2,1) both}
+@keyframes stageWallOut{from{opacity:1;transform:scale(1)}to{opacity:0;transform:scale(.985)}}
 /* 主页顶栏压在墙上：白字+暗影保可读；底部胶囊让位给中央格细进度 */
 .app.view-home.pack-rhythm .top-capsule{color:#fff;text-shadow:0 1px 10px rgba(0,0,0,.85)}
 .app.view-home.pack-rhythm .top-pl{color:rgba(255,255,255,.82)}
@@ -4510,8 +5280,7 @@ onMounted(() => {
   transform:translateX(calc(-50% - 36px)) translateY(14px)}
 
 /* ---- 横屏：墙更宽（8×4），中央格居中 ---- */
-.app.is-landscape .folia-wall{grid-template-columns:repeat(8,minmax(0,1fr));grid-template-rows:repeat(4,minmax(0,1fr))}
-.app.is-landscape .folia-central{top:50%;width:min(62cqh,36cqw,300px)}
+
 .app.is-landscape .folia-meta{left:12px;right:12px;bottom:10px}
 .app.is-landscape .folia-title{font-size:19px}
 .app.is-landscape .folia-artist{font-size:12px;margin-top:2px}
@@ -4580,4 +5349,343 @@ onMounted(() => {
 .app.pack-misthand.view-now .mist-ch.sung,.app.pack-misthand.view-now .mist-ch.active{transform:none}
 .app.pack-rhythm.view-now .rhythm-lyric .lyr-ch{text-shadow:2px 0 rgba(255,60,80,.55),-2px 0 rgba(60,200,255,.55),0 0 34px rgba(255,255,255,.4)}
 .app.pack-rhythm.view-now .stage-trans{font-size:13px;letter-spacing:.14em;opacity:.75}
+
+/* ===== 2026-12-12 手机三套对齐桌面最终形态（墨迹残影/漂浮拼合/巨字发光）=====
+   此前手机 slant 是斜切横幅、misthand 是亮雾竖排，与桌面三套对不上（用户说手机怪）。
+   本块覆盖为同明暗同构图：浅雾深墨 / 深绿星雾薄荷衬线 / 深底巨字色散。 */
+/* 一 墨迹残影：浅雾底、深墨衬线大字自由落位、上一行残影、底部三行 */
+.app.pack-slant.view-now .stage{background:radial-gradient(80% 62% at 32% 24%,rgba(244,242,248,.96),rgba(222,218,234,.92) 55%,rgba(198,192,218,.94));justify-content:center;padding:12vh 8vw 18vh;color:#232038}
+.app.pack-slant.view-now .arch-slant-banner,.app.pack-slant.view-now .arch-slant-list,.app.pack-slant.view-now .slant-rule,.app.pack-slant.view-now .lyric-echo,.app.pack-slant.view-now .particles{display:none!important}
+.app.pack-slant.view-now .now-glow{opacity:.5;filter:blur(30px) saturate(.85) brightness(1.28)}
+.app.pack-slant.view-now .split{justify-content:flex-start;text-align:left;max-width:86vw}
+.app.pack-slant.view-now .split-token{font-family:var(--serif);font-style:normal;font-weight:700;color:rgba(96,88,140,.5);text-shadow:none;font-size:calc(var(--lyr-size,15vw)*.92);line-height:1.08;transform:translateY(calc(var(--ty,0px)*.6)) rotate(calc(var(--rot,0deg)*.35))}
+.app.pack-slant.view-now .split-token.key{font-size:calc(var(--lyr-size,15vw)*.92);color:rgba(28,26,52,.5)}
+.app.pack-slant.view-now .split-token.sung{color:rgba(28,26,52,.82)}
+.app.pack-slant.view-now .stage-dim-prev{position:absolute;left:8vw;top:11vh;width:auto;max-width:74vw;text-align:left;font-family:var(--serif);font-size:clamp(20px,5.6vw,28px);font-weight:500;color:rgba(44,42,78,.42);white-space:nowrap;overflow:hidden}
+.app.pack-slant.view-now .stage-dim-next{display:none}
+.app.pack-slant.view-now .stage-trans{display:none}
+/* 二 漂浮拼合：深绿星雾、薄荷衬线斜体、入场散布飞回、上一行右侧竖列、下一行半拼预告 */
+.app.pack-misthand.view-now .stage{background:radial-gradient(75% 85% at 50% 42%,rgba(10,38,32,.55),rgba(2,10,9,.96) 82%);color:#d9fff0;justify-content:center;padding:14vh 9vw 18vh}
+.app.pack-misthand.view-now .now-glow{opacity:.34;filter:blur(30px) saturate(.7) brightness(.4) hue-rotate(18deg)}
+.app.pack-misthand.view-now .mist-vertical{display:none}
+.app.pack-misthand.view-now .mist-lyric{display:flex;flex-wrap:wrap;justify-content:center;align-content:center;max-width:86vw;line-height:1.42}
+.app.pack-misthand.view-now .mist-ch{font-family:var(--serif);font-style:italic;font-weight:600;font-size:calc(var(--lyr-size,13vw)*.8);color:rgba(176,205,220,.62);opacity:.55;writing-mode:horizontal-tb;animation:mistFloatIn .72s cubic-bezier(.45,0,.2,1) backwards;transition:opacity .45s,color .4s,text-shadow .4s;transform:none}
+@keyframes mistFloatIn{from{transform:translate(var(--fx,0),var(--fy,0)) rotate(var(--fr,0deg)) scale(.72)}to{transform:none}}
+.app.pack-misthand.view-now .mist-ch.sung{color:#c9ffe9;opacity:.92;text-shadow:0 0 22px rgba(140,255,210,.5),0 0 5px rgba(220,255,240,.6);transform:none}
+.app.pack-misthand.view-now .mist-ch.active{color:#fff;opacity:1;scale:1.18;text-shadow:0 0 40px rgba(160,255,220,.9),0 0 10px #fff;transform:none;animation:mistFloatIn .72s cubic-bezier(.45,0,.2,1) backwards}
+.app.pack-misthand.view-now .stage-dim-prev{position:absolute;right:5vw;top:16%;width:auto;max-height:52vh;writing-mode:vertical-rl;font-family:var(--serif);font-size:15px;letter-spacing:.28em;color:rgba(170,255,222,.34);white-space:nowrap;overflow:hidden;-webkit-mask-image:linear-gradient(180deg,transparent,#000 16%,#000 84%,transparent);mask-image:linear-gradient(180deg,transparent,#000 16%,#000 84%,transparent)}
+.app.pack-misthand.view-now .stage-dim-next{font-family:var(--serif);font-style:italic;font-size:clamp(18px,5vw,26px);color:rgba(190,220,230,.48);text-align:center;margin-top:5vh}
+.app.pack-misthand.view-now .stage-trans{color:rgba(200,255,235,.45);text-align:center}
+/* 三 巨字发光：深底、未唱柔光白整行在场、已唱色散、当前字虚线框、字号沿行递减、几何母题 */
+.app.pack-rhythm.view-now .stage{background:radial-gradient(80% 85% at 18% 88%,rgba(210,230,220,.14),transparent 46%),radial-gradient(90% 90% at 50% 40%,rgba(6,42,34,.55),rgba(2,16,13,.96) 82%);justify-content:center;padding:14vh 6vw 18vh}
+.app.pack-rhythm.view-now .arch-rhythm-cell{display:none}
+.app.pack-rhythm.view-now .stage::before{content:'';position:absolute;inset:0;pointer-events:none;opacity:.5;background:linear-gradient(rgba(200,230,220,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(200,230,220,.05) 1px,transparent 1px);background-size:14vw 14vw;-webkit-mask-image:radial-gradient(75% 70% at 50% 45%,#000 30%,transparent 82%);mask-image:radial-gradient(75% 70% at 50% 45%,#000 30%,transparent 82%)}
+.app.pack-rhythm.view-now .stage::after{content:'';position:absolute;right:9vw;top:13vh;width:17vw;height:17vw;border:1px solid rgba(210,240,230,.16);border-radius:50%;pointer-events:none}
+.app.pack-rhythm.view-now .now-glow{opacity:.3;filter:blur(30px) saturate(.95) brightness(.45) hue-rotate(14deg)}
+.app.pack-rhythm.view-now .lyric-camera{max-width:90vw;margin:0}
+.app.pack-rhythm.view-now .rhythm-lyric{justify-content:flex-start;max-width:90vw}
+.app.pack-rhythm.view-now .rhythm-lyric .lyr-ch{font-family:var(--serif);font-weight:600;color:rgba(240,248,246,.96);opacity:.84;text-shadow:0 0 22px rgba(255,255,255,.38);font-size:calc(var(--lyr-size,15vw)*(1.16 - var(--i,0)/max(var(--n,1),1)*.52));line-height:1.12;padding:.03em .05em;border:1.5px dashed transparent;transition:border-color .12s linear,opacity .3s,text-shadow .3s}
+.app.pack-rhythm.view-now .rhythm-lyric .lyr-ch.sung{opacity:.97;text-shadow:0 0 26px rgba(255,255,255,.5),3px 0 rgba(255,70,90,.55),-3px 0 rgba(70,200,255,.55)}
+.app.pack-rhythm.view-now .rhythm-lyric .lyr-ch.active{opacity:1;color:#fff;border-color:rgba(255,255,255,.75);text-shadow:0 0 52px rgba(255,255,255,.9),0 0 14px #fff,4px 0 rgba(255,70,90,.75),-4px 0 rgba(70,200,255,.75)}
+.app.pack-rhythm.view-now .stage-dim-prev,.app.pack-rhythm.view-now .stage-dim-next{display:none}
+.app.pack-rhythm.view-now .stage-trans{color:rgba(235,248,244,.55);text-align:center}
+/* 底部三行（墨迹/巨字共用，桌面同口径：原文/译文或歌手/歌名） */
+.stage-foot{position:absolute;left:50%;bottom:12vh;transform:translateX(-50%);text-align:center;font-size:14px;line-height:1.65;letter-spacing:.06em;z-index:2;pointer-events:none;width:max-content;max-width:88vw}
+.stage-foot p{margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.app.pack-slant.view-now .stage-foot{color:rgba(60,55,95,.55)}
+.app.pack-slant.view-now .stage-foot .is-cur{color:rgba(38,34,72,.85);font-weight:600}
+.app.pack-rhythm.view-now .stage-foot{color:rgba(235,248,244,.5)}
+.app.pack-rhythm.view-now .stage-foot .is-cur{color:rgba(240,248,246,.88);font-weight:600}
+.stage-foot p:last-child{filter:blur(1px);opacity:.7}
+@media (prefers-reduced-motion:reduce){.app.pack-misthand.view-now .mist-ch{animation:none!important}}
+
+/* 0556 截图修正：旧竖排版式/玻璃板/底部行定位 */
+.app.pack-slant.view-now .stage,.app.pack-misthand.view-now .stage,.app.pack-rhythm.view-now .stage{position:relative}
+.app.pack-slant.view-now .lyric-camera,.app.pack-misthand.view-now .lyric-camera,.app.pack-rhythm.view-now .lyric-camera{background:none!important;border:0!important;box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;padding:0!important;writing-mode:horizontal-tb!important;max-height:none}
+.app.pack-slant.view-now .split,.app.pack-misthand.view-now .mist-lyric,.app.pack-rhythm.view-now .rhythm-lyric{writing-mode:horizontal-tb!important;max-height:none;flex-direction:row}
+.app.pack-misthand.view-now .mist-ch,.app.pack-rhythm.view-now .lyr-ch{writing-mode:horizontal-tb!important}
+.app.pack-slant.view-now .stage-nolyric{color:rgba(60,55,95,.6);text-align:center}
+.app.pack-misthand.view-now .stage-nolyric{color:rgba(200,255,235,.5);text-align:center}
+.app.pack-rhythm.view-now .stage-nolyric{color:rgba(235,248,244,.5);text-align:center}
+
+.app.pack-slant.view-now .split-token,.app.pack-slant.view-now .split-token.key{background:none!important;box-shadow:none!important;border:0!important}
+.app.pack-slant.view-now .stage-foot,.app.pack-rhythm.view-now .stage-foot{position:fixed;bottom:17vh;left:50%;transform:translateX(-50%)}
+
+.app.pack-slant.view-now .lyric-camera{clip-path:none!important}
+.app.pack-slant.view-now .split{transform:rotate(-1deg)}
+
+/* 2026-12-12 横屏三套收紧（844×390 截图实测）：舞台上下 padding 按 vh
+   在矮屏把巨字+流内小字挤到底部三行上互相压字。横屏改固定留白，
+   底部三行贴控制舱上方，流内 dim/trans 与三行重复直接撤掉。 */
+.app.is-landscape.pack-slant.view-now .stage,
+.app.is-landscape.pack-misthand.view-now .stage,
+.app.is-landscape.pack-rhythm.view-now .stage{padding:calc(var(--sa-t) + 62px) 7cqw calc(var(--sa-b) + 148px)}
+.app.is-landscape.pack-slant.view-now .stage-dim,
+.app.is-landscape.pack-slant.view-now .stage-trans,
+.app.is-landscape.pack-rhythm.view-now .stage-dim,
+.app.is-landscape.pack-rhythm.view-now .stage-trans{display:none}
+.app.is-landscape.pack-slant.view-now .stage-foot,
+.app.is-landscape.pack-rhythm.view-now .stage-foot{bottom:calc(var(--sa-b) + 84px);font-size:12.5px;line-height:1.5}
+.app.is-landscape.pack-misthand.view-now .stage-dim-next{margin-top:2.5cqh;font-size:clamp(15px,4.5cqh,20px)}
+.app.is-landscape.pack-misthand.view-now .stage-trans{font-size:12.5px}
+.app.is-landscape.pack-slant.view-now .stage-dim-prev{top:calc(var(--sa-t) + 64px);font-size:clamp(16px,5cqh,22px)}
+
+/* ===== 第三套对角手写 / 第四套运镜海报 / 主页拖墙（2026-12-12，clean-room，与桌面同形态）===== */
+.app.pack-rhythm.view-now .stage,.app.pack-free.view-now .stage{position:relative;overflow:hidden}
+.app.pack-rhythm.view-now .stage-dim,.app.pack-rhythm.view-now .stage-trans,
+.app.pack-free.view-now .stage-dim,.app.pack-free.view-now .stage-trans,
+.app.pack-rhythm.view-now .lyric-echo,.app.pack-free.view-now .lyric-echo,
+.app.pack-rhythm.view-now .particles{display:none!important}
+.app.pack-rhythm.view-now .stage::after,.app.pack-rhythm.view-now .now-glow,
+.app.pack-free.view-now .now-glow,
+.app.pack-rhythm.view-now .stage-nolyric,.app.pack-free.view-now .stage-nolyric{display:none!important}
+.app.pack-free.view-now .stage{margin:0;border:0;border-radius:0;background:none;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}
+.app.pack-rhythm.view-now .lyric-camera,.app.pack-free.view-now .lyric-camera{
+  position:absolute;inset:0;width:100%;max-height:none;background:none!important;border:0!important;
+  box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;padding:0!important}
+/* 对角手写亮雾底：封面全幅模糊亮上暗下 */
+.app.pack-rhythm.view-now .bg-layer.front{opacity:.96}
+.app.pack-rhythm.view-now .bg-veil{background:linear-gradient(180deg,rgba(246,248,252,.36),rgba(220,228,240,.10) 34%,rgba(24,30,44,.36) 78%,rgba(10,14,24,.64))!important}
+.app.pack-rhythm.view-now .stage::before{display:none}
+.brush-stage{position:absolute;inset:0;color:#141c30;overflow:hidden}
+.brush-bokeh{position:absolute;inset:-6%;pointer-events:none;opacity:.55;animation:brushDrift 26s ease-in-out infinite alternate}
+.brush-bokeh i{position:absolute;border-radius:50%;
+  background:radial-gradient(circle at 34% 30%,rgba(255,255,255,.85),rgba(255,255,255,.14) 55%,transparent 72%);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.28)}
+.brush-bokeh i:nth-child(1){left:10%;top:14%;width:26cqw;height:26cqw;opacity:.5}
+.brush-bokeh i:nth-child(2){left:64%;top:7%;width:17cqw;height:17cqw;opacity:.42}
+.brush-bokeh i:nth-child(3){left:34%;top:56%;width:12cqw;height:12cqw;opacity:.36}
+.brush-bokeh i:nth-child(4){left:82%;top:50%;width:20cqw;height:20cqw;opacity:.3}
+.brush-bokeh i:nth-child(5){left:20%;top:74%;width:10cqw;height:10cqw;opacity:.4}
+@keyframes brushDrift{from{transform:translate3d(-1.2%,-.8%,0)}to{transform:translate3d(1.4%,1.1%,0)}}
+.brush-line{position:absolute;left:4cqw;right:4cqw;top:9cqh;margin:0;text-align:left;
+  font-family:"Ma Shan Zheng","Zhi Mang Xing","KaiTi","STKaiti",var(--serif);
+  font-weight:700;line-height:1.18;letter-spacing:.01em;color:#16203a;
+  font-size:clamp(40px,15.5cqw,120px)}
+.app.is-landscape .brush-line{left:3.5cqw;right:3.5cqw;top:8cqh;font-size:clamp(44px,min(23cqh,12cqw),180px)}
+.brush-block{display:inline-block;vertical-align:baseline;white-space:nowrap}
+.brush-fog{position:absolute;inset:-4%;pointer-events:none;
+  background:
+    radial-gradient(72% 26% at 50% 58%,rgba(250,252,255,.62),rgba(232,238,250,.2) 56%,transparent 80%),
+    radial-gradient(40% 24% at 22% 26%,rgba(255,255,255,.42),transparent 72%),
+    radial-gradient(34% 20% at 76% 18%,rgba(255,255,255,.36),transparent 72%),
+    radial-gradient(circle at 13% 71%,rgba(26,36,62,.16) 2.6px,transparent 4px),
+    radial-gradient(circle at 31% 18%,rgba(26,36,62,.13) 1.8px,transparent 3px),
+    radial-gradient(circle at 58% 12%,rgba(26,36,62,.15) 3.2px,transparent 5px),
+    radial-gradient(circle at 83% 34%,rgba(255,255,255,.44) 2px,transparent 3.4px),
+    radial-gradient(circle at 91% 78%,rgba(26,36,62,.14) 2.8px,transparent 4.4px),
+    radial-gradient(circle,rgba(26,36,62,.07) 1.3px,transparent 2.3px),
+    radial-gradient(circle,rgba(255,255,255,.2) 1px,transparent 1.9px);
+  background-size:auto,auto,auto,auto,auto,auto,auto,auto,317px 263px,211px 179px;
+  background-position:0 0,0 0,0 0,0 0,0 0,0 0,0 0,0 0,53px 97px,131px 41px;
+  mix-blend-mode:screen;animation:brushFogDrift 24s ease-in-out infinite alternate}
+.brush-fog::after{content:'';position:absolute;inset:0;opacity:.16;mix-blend-mode:overlay;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.011 0.017' numOctaves='3' seed='7'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size:720px 720px}
+@keyframes brushFogDrift{from{transform:translate3d(-.8%,-.5%,0)}to{transform:translate3d(1%,.8%,0)}}
+@property --wipe{syntax:'<number>';inherits:false;initial-value:0}
+.brush-char{position:relative;display:inline-block;color:rgba(22,32,58,.8);
+  background:linear-gradient(118deg,rgba(14,22,44,.88) 18%,rgba(70,90,140,.62) 38%,rgba(248,252,255,.95) 50%,rgba(30,44,78,.8) 62%,rgba(12,20,42,.9) 86%);
+  -webkit-background-clip:text;background-clip:text;
+  text-shadow:0 0 16px rgba(240,246,255,.42),2px 3px 10px rgba(20,32,64,.3);
+  transition:opacity 1.1s cubic-bezier(.35,.65,.25,1),filter 1.1s cubic-bezier(.35,.65,.25,1)}
+.brush-char.is-unsung{opacity:.06;filter:blur(4px)}
+/* 手指逐笔抹开雾面：柔边遮罩沿书写方向渐进揭示+湿边高光带 */
+.brush-char.is-current{color:transparent;
+  -webkit-mask-image:linear-gradient(112deg,#000 calc(var(--wipe)*130% - 34%),rgba(0,0,0,.5) calc(var(--wipe)*130% - 14%),transparent calc(var(--wipe)*130% + 4%));
+  mask-image:linear-gradient(112deg,#000 calc(var(--wipe)*130% - 34%),rgba(0,0,0,.5) calc(var(--wipe)*130% - 14%),transparent calc(var(--wipe)*130% + 4%));
+  animation:brushFogWrite .95s cubic-bezier(.35,.65,.25,1) both}
+.brush-char.is-current::after{content:attr(data-ch);position:absolute;inset:0;pointer-events:none;
+  color:rgba(255,255,255,.9);filter:blur(2px);
+  -webkit-mask-image:linear-gradient(112deg,transparent calc(var(--wipe)*130% - 22%),#000 calc(var(--wipe)*130% - 7%),transparent calc(var(--wipe)*130% + 7%));
+  mask-image:linear-gradient(112deg,transparent calc(var(--wipe)*130% - 22%),#000 calc(var(--wipe)*130% - 7%),transparent calc(var(--wipe)*130% + 7%));
+  animation:brushFogWrite .95s cubic-bezier(.35,.65,.25,1) both,brushFogEdge .95s cubic-bezier(.35,.65,.25,1) both}
+@keyframes brushFogWrite{0%{--wipe:0;opacity:.16;filter:blur(3.2px)}55%{opacity:.82;filter:blur(1.4px)}100%{--wipe:1;opacity:1;filter:blur(.35px)}}
+@keyframes brushFogEdge{0%{opacity:0}25%{opacity:.75}80%{opacity:.5}100%{opacity:0}}
+.brush-char.is-sung{opacity:.84;filter:blur(.3px)}
+.brush-veil{position:absolute;inset:-4%;pointer-events:none;mix-blend-mode:screen;opacity:.2;
+  background:radial-gradient(46% 30% at 62% 34%,rgba(248,250,255,.55),transparent 72%),
+    radial-gradient(38% 26% at 30% 62%,rgba(240,246,255,.42),transparent 74%),
+    radial-gradient(30% 20% at 82% 72%,rgba(248,250,255,.36),transparent 72%);
+  animation:brushFogDrift 28s ease-in-out infinite alternate-reverse}
+.brush-old{position:absolute;left:6cqw;bottom:27cqh;max-width:56cqw;margin:0;
+  font-family:"Ma Shan Zheng","KaiTi","STKaiti",var(--serif);font-weight:600;
+  font-size:clamp(24px,7cqw,52px);line-height:1.32;color:rgba(22,32,58,.7);
+  mix-blend-mode:multiply;animation:brushFogReturn 6.5s cubic-bezier(.35,.65,.25,1) forwards}
+@keyframes brushFogReturn{from{opacity:.82;filter:blur(.5px);transform:translateY(0)}to{opacity:.13;filter:blur(5px);transform:translateY(7px)}}
+.brush-card{position:absolute;right:3cqw;top:34cqh;width:19cqw;min-width:80px;padding:8px 8px 10px;
+  border-radius:12px;background:rgba(16,22,36,.58);border:1px solid rgba(255,255,255,.22);
+  box-shadow:0 20px 48px rgba(16,24,44,.35);backdrop-filter:blur(14px);
+  animation:brushCardIn .8s cubic-bezier(.22,1,.36,1) .9s backwards}
+.app.is-landscape .brush-card{width:13cqw;top:26cqh}
+@keyframes brushCardIn{from{opacity:0;transform:translateX(22px)}to{opacity:1;transform:none}}
+.brush-card img,.brush-card .cell-fallback{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;display:block}
+.brush-card-title{margin:7px 1px 0;font-size:12.5px;font-weight:700;color:#f2f5fa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.brush-card-artist{margin:1px 1px 0;font-size:11px;color:rgba(226,234,246,.66);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.brush-card-icons{margin:6px 1px 0;display:flex;gap:12px;font-size:12px;color:rgba(226,234,246,.7)}
+.brush-card-icons button,.cam-card-icons button{appearance:none;background:none;border:0;padding:4px;margin:-4px;font:inherit;color:inherit;cursor:pointer;line-height:1}
+.brush-sub{position:absolute;left:50%;bottom:calc(var(--sa-b) + 96px);transform:translateX(-50%);text-align:center;pointer-events:none;width:92cqw}
+.brush-sub p{margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:rgba(238,243,250,.74);font-size:12.5px;letter-spacing:.08em;text-shadow:0 2px 14px rgba(8,12,24,.7)}
+.brush-sub p.is-cur{font-size:14.5px;font-weight:600;color:rgba(248,250,253,.95);margin-bottom:3px}
+
+/* 运镜海报：2.5D 世界 + 四层视差，前景光带在字之上遮挡扫过 */
+.app.pack-free.view-now .bg-layer.front{opacity:.62}
+.app.pack-free.view-now .bg-veil{background:radial-gradient(85% 78% at 50% 44%,rgba(4,8,14,.22),rgba(2,5,9,.88) 88%)!important}
+.camspace-stage{position:absolute;inset:0;overflow:hidden;color:#fff}
+.cam-decor,.cam-world,.cam-fg{position:absolute;inset:0;will-change:transform;pointer-events:none}
+.cam-decor{z-index:1;opacity:.95}
+.cam-frame{position:absolute;border:1.5px solid rgba(210,235,248,.42)}
+.cam-frame.is-a{left:8cqw;top:12cqh;width:44cqw;height:40cqh}
+.cam-frame.is-b{right:6cqw;bottom:16cqh;width:34cqw;height:28cqh;border-color:rgba(190,220,235,.13)}
+.cam-diamond{position:absolute;left:14cqw;bottom:18cqh;width:11cqh;height:11cqh;border:1px solid rgba(200,230,240,.24);transform:rotate(45deg)}
+.cam-orbit{position:absolute;right:10cqw;top:10cqh;width:22cqh;height:22cqh;border:1px dashed rgba(200,230,240,.2);border-radius:50%;
+  animation:camSpin 46s linear infinite}
+.cam-orbit i{position:absolute;width:5px;height:5px;border-radius:50%;background:rgba(220,242,250,.75)}
+.cam-orbit i:nth-child(1){left:50%;top:-3px}.cam-orbit i:nth-child(2){right:8%;bottom:12%}
+.cam-orbit i:nth-child(3){left:6%;bottom:20%;width:3px;height:3px}
+@keyframes camSpin{to{transform:rotate(360deg)}}
+.cam-vf{position:absolute;width:26px;height:26px;border:1.5px solid rgba(205,232,244,.4)}
+.cam-vf.is-tl{left:5cqw;top:7cqh;border-right:0;border-bottom:0}
+.cam-vf.is-tr{right:5cqw;top:7cqh;border-left:0;border-bottom:0}
+.cam-vf.is-bl{left:5cqw;bottom:10cqh;border-right:0;border-top:0}
+.cam-vf.is-br{right:5cqw;bottom:10cqh;border-left:0;border-top:0}
+.cam-rule{position:absolute;background:rgba(190,220,235,.13)}
+.cam-rule.is-h{left:0;right:0;top:62%;height:1px}
+.cam-rule.is-v{top:0;bottom:0;left:68%;width:1px}
+.cam-world{z-index:2}
+.cam-cluster{position:absolute;width:116cqw;text-align:center;transition:opacity .55s linear}
+.cam-group{margin:0;line-height:.98;font-weight:900;letter-spacing:-.02em;white-space:nowrap}
+.cam-group.is-key{font-size:clamp(64px,min(38cqh,27cqw),320px)}
+.cam-group.is-mid{font-size:clamp(38px,min(17cqh,13.5cqw),140px);font-weight:900}
+.cam-group.is-sub{font-size:clamp(22px,min(9cqh,7cqw),70px);font-weight:800;letter-spacing:.1em}
+.app.is-landscape .cam-group.is-key{font-size:clamp(64px,min(40cqh,19cqw),340px)}
+.app.is-landscape .cam-group.is-mid{font-size:clamp(38px,min(19cqh,9.5cqw),150px)}
+.lay-1{display:flex;justify-content:center;gap:4cqw;flex-direction:row-reverse}
+.lay-1 .cam-group{writing-mode:vertical-rl;margin:0 auto}
+.lay-1 .cam-group.is-key{font-size:clamp(54px,min(28cqh,20cqw),240px)}
+.lay-2 .cam-group:nth-child(odd){transform:translateX(-9cqw) rotate(-4deg)}
+.lay-2 .cam-group:nth-child(even){transform:translateX(10cqw) rotate(3deg)}
+.lay-3 .cam-group:nth-child(1){transform:translate(-8cqw,-3cqh) rotate(-6deg)}
+.lay-3 .cam-group:nth-child(2){transform:translate(5cqw,2cqh) rotate(4deg)}
+.lay-3 .cam-group:nth-child(3){transform:translate(-4cqw,5cqh) rotate(-2deg)}
+.lay-3 .cam-group:nth-child(4){transform:translate(9cqw,-2cqh) rotate(7deg)}
+.cam-char{position:relative;display:inline-block;color:rgba(168,208,222,.4);
+  animation:camDrift 3.6s ease-in-out infinite alternate,camIn .72s cubic-bezier(.22,1,.36,1) backwards;
+  animation-delay:calc(var(--i,0)*-0.37s),calc(var(--i,0)*45ms);
+  transition:color .45s cubic-bezier(.35,.65,.25,1),text-shadow .45s cubic-bezier(.35,.65,.25,1)}
+@keyframes camIn{from{opacity:0;translate:0 .38em;filter:blur(7px)}to{opacity:1;translate:0 0;filter:blur(0)}}
+.cam-group.is-sub .cam-char{color:transparent;-webkit-text-stroke:2.5px rgba(220,242,252,.92);text-shadow:0 0 22px rgba(160,220,255,.35)}
+.cam-group.is-sub .cam-char.is-sung{color:rgba(255,255,255,.9);-webkit-text-stroke:1px rgba(255,255,255,.35)}
+.cam-group.is-sub .cam-char.is-current{color:#fff;-webkit-text-stroke:1px rgba(255,255,255,.4)}
+.cam-group.is-mid .cam-char{color:rgba(225,242,250,.66);-webkit-text-stroke:1.4px rgba(220,242,252,.75)}
+.cam-group.is-mid .cam-char.is-sung,.cam-group.is-mid .cam-char.is-current{color:#fff}
+.cam-group.is-key .cam-char{color:#fff}
+.cam-group.is-key .cam-char.is-sung{text-shadow:0 0 54px rgba(255,255,255,.95),0 0 18px #fff,4px 0 rgba(255,70,90,.55),-4px 0 rgba(70,200,255,.55)}
+@keyframes camDrift{from{transform:translateY(-.028em) rotate(-1.1deg)}to{transform:translateY(.032em) rotate(1.2deg)}}
+.cam-char::before{content:attr(data-ch);position:absolute;left:0;top:0;z-index:-1;
+  color:transparent;-webkit-text-stroke:1px rgba(190,225,240,.34);opacity:.55;
+  transform:translate(.07em,.05em) rotate(2.4deg);pointer-events:none}
+.cam-char.is-sung{color:#fff;text-shadow:0 0 40px rgba(255,255,255,.85),3px 0 rgba(255,70,90,.5),-3px 0 rgba(70,200,255,.5)}
+.cam-char.is-current{color:#fff;scale:1.14;text-shadow:0 0 72px rgba(255,255,255,1),0 0 20px #fff,5px 0 rgba(255,70,90,.65),-5px 0 rgba(70,200,255,.65)}
+.cam-fg{z-index:3}
+.cam-band{position:absolute;left:-30%;top:16%;width:160%;height:15cqh;transform:rotate(-13deg);
+  background:linear-gradient(180deg,transparent,rgba(190,225,255,.16) 42%,rgba(255,255,255,.24) 55%,transparent);
+  filter:blur(14px);mix-blend-mode:screen;animation:camBand 7.5s ease-in-out infinite alternate}
+@keyframes camBand{from{transform:rotate(-13deg) translateY(-8cqh)}to{transform:rotate(-9deg) translateY(32cqh)}}
+.cam-arc{position:absolute;right:-24cqw;bottom:-36cqh;width:72cqw;height:72cqw;border-radius:50%;
+  border:8cqh solid rgba(170,215,240,.07);filter:blur(6px)}
+.cam-next{position:absolute;left:50%;bottom:calc(var(--sa-b) + 96px);transform:translateX(-50%);z-index:4;text-align:center;pointer-events:none;width:92cqw}
+.cam-next p{margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px;letter-spacing:.1em;color:rgba(225,238,246,.55);text-shadow:0 2px 14px rgba(0,0,0,.8)}
+.cam-next p:first-child{font-size:14px;color:rgba(240,248,252,.78);margin-bottom:3px}
+
+/* 主页拖墙：抓墙自由平移、松手惯性停住不回位，中央砖拖动中收起 */
+.folia-home{touch-action:none}
+.folia-wall{will-change:transform;cursor:grab}
+.folia-home.wall-dragging .folia-wall{transition:none}
+.folia-central{transition:transform .48s cubic-bezier(.22,1,.36,1),opacity .38s ease}
+.folia-home.wall-dragging .folia-central{transform:scale(.52);opacity:0;pointer-events:none}
+.wall-ghost{position:absolute;z-index:4;overflow:hidden;border-radius:6px;pointer-events:none;transition:transform 880ms cubic-bezier(.22,1.14,.36,1),opacity 880ms cubic-bezier(.22,1,.36,1);box-shadow:0 24px 60px rgba(0,0,0,.6),0 0 0 2px rgba(255,255,255,.85);will-change:transform,opacity}
+.wall-ghost .cover-fill,.wall-ghost .cell-fallback{position:absolute;inset:0;width:100%;height:100%}
+.app.wall-dragging .top-capsule{opacity:1!important;pointer-events:auto}
+.app.view-home.pack-rhythm.wall-dragging .capsule{display:flex!important;opacity:1!important;pointer-events:auto}
+.cam-plus{position:absolute;width:20px;height:20px;opacity:.55}
+.cam-plus::before,.cam-plus::after{content:'';position:absolute;background:rgba(205,232,244,.65)}
+.cam-plus::before{left:50%;top:0;width:1px;height:100%}
+.cam-plus::after{top:50%;left:0;height:1px;width:100%}
+.cam-plus.is-a{left:20cqw;top:18cqh}.cam-plus.is-b{right:24cqw;bottom:22cqh;transform:scale(.7)}
+.cam-flower{position:absolute;left:7cqw;top:32cqh;width:9cqh;height:9cqh;border:1px solid rgba(200,230,240,.3);
+  border-radius:62% 38% 62% 38%;animation:camSpin 52s linear infinite}
+.cam-flower::before,.cam-flower::after{content:'';position:absolute;inset:0;border:1px solid rgba(200,230,240,.22);border-radius:62% 38% 62% 38%}
+.cam-flower::before{transform:rotate(60deg)}.cam-flower::after{transform:rotate(120deg)}
+.cam-ring{position:absolute;right:16cqw;top:14cqh;width:12cqh;height:12cqh;border-radius:50%;
+  border:1px dashed rgba(200,230,240,.26);animation:camSpin 64s linear infinite reverse}
+.cam-card{position:absolute;right:3cqw;bottom:calc(var(--sa-b) + 150px);z-index:5;width:24cqw;min-width:96px;
+  padding:8px 8px 10px;border-radius:13px;background:rgba(8,12,18,.62);border:1px solid rgba(255,255,255,.16);
+  box-shadow:0 20px 48px rgba(0,0,0,.55);backdrop-filter:blur(14px);
+  animation:brushCardIn .8s cubic-bezier(.22,1,.36,1) .7s backwards}
+.app.is-landscape .cam-card{width:13cqw;bottom:16cqh}
+.cam-card img,.cam-card .cell-fallback{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;display:block}
+.cam-card-x{position:absolute;right:5px;top:5px;z-index:2;width:22px;height:22px;border:none;border-radius:50%;
+  background:rgba(6,9,13,.55);color:rgba(244,246,245,.9);font-size:14px;line-height:1;cursor:pointer}
+.cam-card-icons{margin:7px 1px 0;display:flex;gap:12px;font-size:12px;color:rgba(244,246,245,.66)}
+.cam-card-title{margin:6px 1px 0;font-size:12.5px;font-weight:700;color:#f6f8f7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cam-card-artist{margin:1px 1px 0;font-size:11px;color:rgba(244,246,245,.6);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cam-next .is-prev{opacity:.62}
+.cam-seg{display:block;width:200px;height:3px;margin:8px auto 0;border-radius:2px;overflow:hidden;
+  background:repeating-linear-gradient(90deg,rgba(255,255,255,.22) 0 14px,transparent 14px 18px)}
+.cam-seg i{display:block;height:100%;background:repeating-linear-gradient(90deg,rgba(255,255,255,.92) 0 14px,transparent 14px 18px);transition:width .4s linear}
+@media (prefers-reduced-motion:reduce){.brush-block,.brush-bokeh,.cam-char,.cam-band,.cam-orbit{animation:none}}
+/* 主页墙二修（与桌面同口径）：拖动中央卡不再淡出留黑洞，随墙一起走；
+   中央卡嵌墙式底栏（藏标签/歌词行、标题收小、直角白描边） */
+.folia-home.wall-dragging .folia-central{transform:none;opacity:1;pointer-events:none}
+.folia-central{border-radius:3px;outline:2px solid rgba(255,255,255,.92)}
+.folia-top,.folia-lyric{display:none}
+.folia-title{font-size:19px}
+.folia-play{width:44px;height:44px}
+.folia-step{width:34px;height:34px}
+.folia-cell.dim-0::after{opacity:.06}
+.folia-cell.dim-1::after{opacity:.16}
+.folia-cell.dim-2::after{opacity:.3}
+.folia-cell.dim-3::after{opacity:.44}
+/* 封面白边裁切：墙格/中央卡封面放大 7% 裁边缘，不带白边入墙 */
+.folia-cell .cover-fill,.folia-central .cover-fill{transform:scale(1.07)}
+
+
+/* 雾面玻璃 v5：深夜紫蓝雾面，旧 CSS 雾层退役，卡/字幕浮在雾上 */
+.brush-stage.fogglass-stage{background:#23265a}
+/* 运镜 v2 做减法：封面卡/字幕退后 */
+.camspace-stage .cam-card{width:19cqw;min-width:82px;opacity:.85}
+.app.is-landscape .camspace-stage .cam-card{width:10.5cqw}
+.camspace-stage .cam-next{opacity:.55}
+.fogglass-stage .brush-card,.fogglass-stage .brush-sub{z-index:3}
+
+/* ===== 面板/设置重排：实底毛玻璃不透杂字 / 分组清晰 / 图标统一 ===== */
+.sheet-mask{background:rgba(4,7,12,.68);backdrop-filter:blur(20px) brightness(.78);
+  -webkit-backdrop-filter:blur(20px) brightness(.78)}
+.sheet{background:linear-gradient(168deg,rgba(26,34,48,.98),rgba(14,20,30,.99) 58%)!important;
+  border:1px solid rgba(255,255,255,.14);border-radius:26px;
+  box-shadow:0 34px 84px rgba(0,0,0,.62),inset 0 1px 0 rgba(255,255,255,.1);
+  padding:12px 20px 24px}
+.sheet-head{font-size:18px;font-weight:700;letter-spacing:.04em;margin-bottom:18px}
+.sheet-sub{font-size:11px;font-weight:700;letter-spacing:.2em;color:rgba(238,241,246,.5);margin:20px 2px 10px}
+.label{font-size:11px;font-weight:700;letter-spacing:.2em;color:rgba(238,241,246,.52);margin:22px 2px 10px}
+.label:first-of-type{margin-top:2px}
+.hint{color:rgba(238,241,246,.58);line-height:1.75}
+.drawer-grid{gap:9px}
+.drawer-grid button{padding:16px 2px 13px;border-radius:18px;background:rgba(255,255,255,.05);
+  border:1px solid rgba(255,255,255,.08)}
+.drawer-grid b{width:38px;height:38px;display:grid;place-items:center;border-radius:13px;
+  background:rgba(255,255,255,.1);font-size:17px;line-height:1}
+.drawer-grid span{color:rgba(238,241,246,.82)}
+.chip{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.08)}
+.seg{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.08);border-radius:15px;padding:4px}
+.seg button{padding:11px;border-radius:11px}
+.field{background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.13);border-radius:15px;padding:14px 15px}
+.cta{border-radius:15px;padding:14px 20px}
+.cta.ghost,.cta.ghost-cta{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12)}
+.style-card,.result,.pl-row{border-color:rgba(255,255,255,.07)}
+.menu-list button{padding:16px 6px;border-bottom-color:rgba(255,255,255,.07)}
+.remote-check{width:24px;height:24px;flex:none;display:grid;place-items:center;border-radius:8px;
+  border:1.5px solid rgba(255,255,255,.35);background:rgba(255,255,255,.06);font-size:14px;font-weight:700;color:#14181d}
+.remote-row.on .remote-check{background:#f2f5f3;border-color:transparent}
 </style>

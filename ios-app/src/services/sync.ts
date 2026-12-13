@@ -1,6 +1,6 @@
 import { Capacitor, CapacitorCookies } from '@capacitor/core'
 import QRCode from 'qrcode'
-import { DESKTOP_UA, getJson, httpRequest } from './http'
+import { DESKTOP_UA, getJson, httpRequest, postJson } from './http'
 import { extractQqUin } from './sources'
 import type { SourceId } from './types'
 
@@ -551,8 +551,13 @@ export async function startQrLogin(platform: SourceId): Promise<QrStart> {
 export async function pollQrLogin(session: QrSession): Promise<QrPoll> {
   try {
     return session.platform === 'qq' ? await pollQqQr(session) : await pollNeteaseQr(session)
-  } catch {
-    return { state: 'waiting', message: '网络抖动，继续等待扫码…' }
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err)
+    return {
+      state: 'waiting',
+      message: '网络抖动，继续等待扫码…',
+      diag: `stage=poll platform=${session.platform} err=${detail.slice(0, 80)}`,
+    }
   }
 }
 
@@ -566,37 +571,83 @@ async function fetchNeteaseRemote(cookie: string): Promise<RemotePlaylist[]> {
     'https://music.163.com/api/nuser/account/get', headers).catch(() => null)
   const uid = acct?.profile?.userId ?? acct?.account?.id
   if (!uid) throw new Error('网易云登录态无效，请重新扫码或更新 Cookie')
-  const body = await getJson<{
-    playlist?: Array<{ id?: number; name?: string; coverImgUrl?: string; trackCount?: number }>
-  }>(`https://music.163.com/api/user/playlist?uid=${uid}&limit=100&offset=0`, headers)
-  return (body.playlist ?? [])
-    .filter((p) => p.id && p.name)
-    .map((p) => ({
-      platform: 'netease' as const,
-      remoteId: String(p.id),
-      name: p.name!,
-      coverUrl: httpsCover(p.coverImgUrl),
-      trackCount: p.trackCount ?? 0,
+  // 与桌面同口径分页拉全（旧版只拉第一页 100 个，歌单多的账号后面全丢）
+  const out: RemotePlaylist[] = []
+  const seen = new Set<string>()
+  for (let page = 0; page < 10; page++) {
+    const body = await getJson<{
+      playlist?: Array<{ id?: number; name?: string; coverImgUrl?: string; trackCount?: number }>
+      more?: boolean
+    }>(`https://music.163.com/api/user/playlist?uid=${uid}&limit=100&offset=${page * 100}`, headers)
+    const batch = (body.playlist ?? []).filter((p) => p.id && p.name)
+    for (const p of batch) {
+      const remoteId = String(p.id)
+      if (seen.has(remoteId)) continue
+      seen.add(remoteId)
+      out.push({
+        platform: 'netease' as const,
+        remoteId,
+        name: p.name!,
+        coverUrl: httpsCover(p.coverImgUrl),
+        trackCount: Number(p.trackCount ?? 0) || 0,
+      })
+    }
+    if (batch.length < 100 || body.more === false) break
+  }
+  // 首数为 0 的逐个查详情总数补上（与桌面 fetchNeteasePlaylistCount 同口径，
+  // 旧版手机网易云没有这一步，缺字段的歌单直接显示 0 首）
+  const zero = out.filter((i) => !i.trackCount)
+  for (let i = 0; i < zero.length; i += 8) {
+    await Promise.all(zero.slice(i, i + 8).map(async (item) => {
+      const detail = await getJson<{
+        playlist?: { trackCount?: number; trackIds?: unknown[] }
+      }>(`https://music.163.com/api/v6/playlist/detail?id=${encodeURIComponent(item.remoteId)}`,
+        headers).catch(() => null)
+      item.trackCount =
+        Number(detail?.playlist?.trackCount ?? detail?.playlist?.trackIds?.length ?? 0) || 0
     }))
+  }
+  return out
 }
 
-/** QQ 歌单清单在两处接口里形状不一，递归收集 dissid+名称+封面+曲数 */
+/**
+ * QQ 歌单首数提取（与桌面 syncPlaylists 同口径，2026-12-12 真机
+ * 「两个歌单显示零首」修复）：数值字段字符串数字也认（旧版只认
+ * number 类型，接口回 "123" 就变 0），再认 subtitle 里的「123首」。
+ */
+function qqTrackCount(o: Record<string, unknown>): number {
+  for (const k of ['song_cnt', 'songnum', 'song_num', 'total_song_num', 'trackCount',
+    'song_count', 'songCnt', 'total', 'total_num', 'num', 'count', 'diss_song_cnt']) {
+    const n = Number(o[k] ?? 0) || 0
+    if (n > 0) return n
+  }
+  for (const k of ['subtitle', 'desc', 'description']) {
+    const m = /(\d+)\s*首/.exec(String(o[k] ?? ''))
+    if (m) return Number(m[1]) || 0
+  }
+  return 0
+}
+
+/** QQ 歌单清单在各接口里形状不一，递归收集 dissid+名称+封面+曲数；
+ *  同一歌单多处出现时封面/首数各自独立补（先到的一份可能缺首数） */
 function collectQqDiss(body: unknown, out: Map<string, RemotePlaylist>) {
   if (!body || typeof body !== 'object') return
   const o = body as Record<string, unknown>
-  const id = o.dissid ?? o.tid ?? o.dirid
+  // dirid 是目录号（201 我喜欢等）不是 dissid，拿它拉歌单必失败，只认 dissid/tid
+  const id = o.dissid ?? o.tid
   const name = o.dissname ?? o.title ?? o.name
-  if ((typeof id === 'string' || typeof id === 'number') && String(id).length >= 5
-    && typeof name === 'string' && name && !out.has(String(id))) {
-    const cover = o.logo ?? o.diss_cover ?? o.picurl ?? o.cover
-    const count = o.song_cnt ?? o.songnum ?? o.total_song_num ?? o.song_count
-    out.set(String(id), {
-      platform: 'qq',
-      remoteId: String(id),
-      name,
-      coverUrl: httpsCover(typeof cover === 'string' ? cover : ''),
-      trackCount: typeof count === 'number' ? count : 0,
-    })
+  if ((typeof id === 'string' || typeof id === 'number') && /^\d{5,}$/.test(String(id))
+    && typeof name === 'string' && name) {
+    const cover = o.logo ?? o.diss_cover ?? o.picurl ?? o.pic_url ?? o.cover ?? o.imgurl
+    const coverUrl = httpsCover(typeof cover === 'string' ? cover : '')
+    const trackCount = qqTrackCount(o)
+    const prev = out.get(String(id))
+    if (!prev) {
+      out.set(String(id), { platform: 'qq', remoteId: String(id), name, coverUrl, trackCount })
+    } else {
+      if (!prev.coverUrl && coverUrl) prev.coverUrl = coverUrl
+      if (!prev.trackCount && trackCount) prev.trackCount = trackCount
+    }
   }
   for (const v of Object.values(o)) {
     if (Array.isArray(v)) v.forEach((x) => collectQqDiss(x, out))
@@ -604,19 +655,42 @@ function collectQqDiss(body: unknown, out: Map<string, RemotePlaylist>) {
   }
 }
 
+/** 列表里首数仍为 0 的歌单，逐个查详情总数补上（只拿总数不拉曲目） */
+async function backfillQqCounts(list: RemotePlaylist[], cookie: string): Promise<void> {
+  // 不封顶 12 个（歌单多时第 13 个起仍 0 首）；每批 8 个并发补完全部
+  const zero = list.filter((i) => !i.trackCount)
+  for (let i = 0; i < zero.length; i += 8) {
+  await Promise.all(zero.slice(i, i + 8).map(async (item) => {
+    const url = 'https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg'
+      + `?type=1&json=1&utf8=1&onlysong=0&nosign=1&disstid=${item.remoteId}`
+      + '&song_begin=0&song_num=1&g_tk=5381&loginUin=0&hostUin=0&format=json'
+      + '&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0'
+    const body = await getJson<{ cdlist?: Array<{ total_song_num?: number; songlist?: unknown[] }> }>(
+      url, { Referer: 'https://y.qq.com/', 'User-Agent': DESKTOP_UA, Cookie: cookie },
+    ).catch(() => null)
+    const cd = body?.cdlist?.[0]
+    item.trackCount = Number(cd?.total_song_num ?? cd?.songlist?.length ?? 0) || 0
+  }))
+  }
+}
+
 async function fetchQqRemote(cookie: string): Promise<RemotePlaylist[]> {
   const uin = extractQqUin(cookie)
   if (!uin) throw new Error('QQ 登录态无效，请重新扫码或更新 Cookie')
   const headers = { Referer: 'https://y.qq.com/', 'User-Agent': DESKTOP_UA, Cookie: cookie }
+  const gtk = qqGtk(/(?:^|;\s*)p_skey=([^;]+)/.exec(cookie)?.[1] ?? '')
   const out = new Map<string, RemotePlaylist>()
   for (const url of [
-    `https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss?hostUin=${uin}&sin=0&size=50&format=json&inCharset=utf8&outCharset=utf-8`,
-    `https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?cid=205360838&userid=${uin}&reqfrom=1&format=json`,
+    `https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss?hostUin=${uin}&sin=0&size=100&g_tk=${gtk}&loginUin=${uin}&format=json&inCharset=utf8&outCharset=utf-8`,
+    `https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg?ct=20&cid=205360956&userid=${uin}&reqtype=3&sin=0&ein=100&g_tk=${gtk}&loginUin=${uin}&format=json&inCharset=utf8&outCharset=utf-8`,
+    `https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?cid=205360838&userid=${uin}&reqfrom=1&g_tk=${gtk}&loginUin=${uin}&format=json`,
   ]) {
     const body = await getJson<unknown>(url, headers).catch(() => null)
     collectQqDiss(body, out)
   }
-  return [...out.values()]
+  const list = [...out.values()]
+  await backfillQqCounts(list, cookie)
+  return list
 }
 
 /** 同步本人歌单列表（不拉曲目）；未登录/登录态失效时抛人话错误 */
@@ -625,4 +699,147 @@ export async function fetchRemotePlaylists(platform: SourceId, cookie: string): 
   const list = platform === 'qq' ? await fetchQqRemote(cookie) : await fetchNeteaseRemote(cookie)
   if (!list.length) throw new Error('没拉到歌单，登录态可能已过期，请重新扫码')
   return list
+}
+
+// ---------------- 账号与会员状态（与桌面 qrLogin.ts 同口径） ----------------
+
+export interface AccountProfile {
+  platform: SourceId
+  nickname: string
+  isVip: boolean
+  vipLabel: string
+}
+
+/** 深挖响应里 vip 相关数值字段的最大值（桌面 qqVipValueFromInfo 同口径） */
+function qqVipValueFromInfo(info: unknown, depth = 0): number {
+  if (!info || typeof info !== 'object' || depth > 4) return 0
+  let best = 0
+  for (const [k, v] of Object.entries(info as Record<string, unknown>)) {
+    if (/vip/i.test(k) && (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean')) {
+      // vip_id/uin 类标识不是会员证据；到期/时间戳类字段必须未过期才算
+      // （旧版任何 vip* 正数都算会员，过期会员的 vip_end_time 也 >0 会误报，
+      // 且深挖先命中就不再走探针，真状态被时间戳盖掉）
+      if (/(^|_)id$|uin|guid/i.test(k)) continue
+      let n = v === true ? 1 : Number(v) || 0
+      if (!n && typeof v === 'string' && /end|expir|until|deadline/i.test(k)) {
+        const t = Date.parse(v)
+        if (!Number.isNaN(t)) n = t
+      }
+      // 只把时间戳量级的值按到期时刻判；vip_valid=1、剩余天数这类小数值仍是会员证据
+      if ((/end|expir|until|deadline/i.test(k) && n > 1e8) || n > 1e9) {
+        const ms = n > 1e12 ? n : n * 1000
+        n = ms > Date.now() ? 1 : 0
+      }
+      if (n > best) best = n
+    } else if (v && typeof v === 'object') {
+      best = Math.max(best, qqVipValueFromInfo(v, depth + 1))
+    }
+  }
+  return best
+}
+
+const QQ_VIP_PROBE_MID = '004YZbkL2MNHoY' // 周杰伦《晴天》，长期绿钻独占（与桌面同一探针曲）
+
+async function qqVkeyProbe(cookie: string, uin: string): Promise<boolean> {
+  const data = await postJson<{ req_0?: { data?: { midurlinfo?: Array<{ purl?: string }> } } }>(
+    'https://u.y.qq.com/cgi-bin/musicu.fcg',
+    {
+      comm: {
+        ct: 24, cv: 0, format: 'json',
+        uin: cookie ? Number(uin) : 0,
+        authst: cookie
+          ? (/(?:^|;\s*)(?:qm_keyst|qqmusic_key)=([^;]+)/.exec(cookie)?.[1] ?? '')
+          : '',
+        tmeLoginType: 2,
+      },
+      req_0: {
+        module: 'vkey.GetVkeyServer',
+        method: 'CgiGetVkey',
+        param: {
+          guid: String(Math.floor(Math.random() * 9_000_000_000) + 1_000_000_000),
+          songmid: [QQ_VIP_PROBE_MID],
+          songtype: [0],
+          uin: cookie ? uin : '0',
+          loginflag: cookie ? 1 : 0,
+          platform: '20',
+        },
+      },
+    },
+    { Referer: 'https://y.qq.com/', ...(cookie ? { Cookie: cookie } : {}) },
+  )
+  const infos = data?.req_0?.data?.midurlinfo ?? []
+  return infos.some((i) => typeof i?.purl === 'string' && i.purl.length > 0)
+}
+
+/** 带本人 Cookie 有直链、匿名没有 → 会员；异常回 false 不误报（与桌面 probeQqVip 同口径） */
+async function probeQqVip(cookie: string, uin: string): Promise<boolean> {
+  try {
+    if (!(await qqVkeyProbe(cookie, uin))) return false
+    return !(await qqVkeyProbe('', uin))
+  } catch {
+    return false
+  }
+}
+
+async function fetchQqProfile(cookie: string): Promise<AccountProfile | null> {
+  const uin = extractQqUin(cookie)
+  if (!uin) return null
+  try {
+    const data = await postJson<{ req?: { data?: Record<string, unknown> } }>(
+      'https://u.y.qq.com/cgi-bin/musicu.fcg',
+      {
+        comm: {
+          ct: 24, cv: 0, format: 'json', uin: Number(uin),
+          authst: /(?:^|;\s*)(?:qm_keyst|qqmusic_key)=([^;]+)/.exec(cookie)?.[1] ?? '',
+          tmeLoginType: 2,
+        },
+        req: {
+          module: 'userInfo.BaseUserInfoServer',
+          method: 'get_user_baseinfo_v2',
+          param: { vec_uin: [uin] },
+        },
+      },
+      { Referer: 'https://y.qq.com/', Cookie: cookie },
+    )
+    const d = (data?.req?.data ?? {}) as Record<string, unknown>
+    const map = (d.map_userinfo ?? {}) as Record<string, Record<string, unknown>>
+    const info = map[uin] ?? (d.userinfo as Record<string, unknown> | undefined) ?? d
+    const nickname = String(info?.nick ?? info?.nickname ?? '')
+    if (!nickname) return null
+    // 基础信息接口不回会员字段：先深挖，挖不到再探 VIP 独占曲直链
+    let isVip = qqVipValueFromInfo(info) > 0 || qqVipValueFromInfo(d) > 0
+    if (!isVip) isVip = await probeQqVip(cookie, uin)
+    return { platform: 'qq', nickname, isVip, vipLabel: isVip ? 'QQ 音乐会员' : '' }
+  } catch {
+    return null
+  }
+}
+
+async function fetchNeteaseProfile(cookie: string): Promise<AccountProfile | null> {
+  if (!cookie.includes('MUSIC_U=')) return null
+  try {
+    const data = await getJson<{
+      profile?: { nickname?: string; vipType?: number }
+      account?: { vipType?: number }
+    }>('https://music.163.com/api/nuser/account/get',
+      { Referer: 'https://music.163.com/', Cookie: cookie })
+    if (!data?.profile?.nickname) return null
+    // account 与 profile 的 vipType 口径可能不一致，取较大值（与桌面同口径）
+    const vipType = Math.max(
+      Number(data.account?.vipType ?? 0) || 0, Number(data.profile?.vipType ?? 0) || 0)
+    return {
+      platform: 'netease', nickname: String(data.profile.nickname),
+      isVip: vipType > 0, vipLabel: vipType > 0 ? '黑胶 VIP' : '',
+    }
+  } catch {
+    return null
+  }
+}
+
+/** 登录后拉账号+会员状态供界面显示；失败回 null（不阻断歌单同步） */
+export async function fetchAccountProfile(
+  platform: SourceId, cookie: string,
+): Promise<AccountProfile | null> {
+  if (!cookie) return null
+  return platform === 'qq' ? fetchQqProfile(cookie) : fetchNeteaseProfile(cookie)
 }

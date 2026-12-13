@@ -1,3 +1,6 @@
+/* 马善政手写体（OFL 1.1，见 assets/fonts/MaShanZheng-OFL.txt）：雾面玻璃专用，
+   打包本地字体，桌面/手机/云端预览一致，不再衬线 fallback。 */
+@font-face{font-family:"Ma Shan Zheng";src:url("./assets/fonts/MaShanZheng.woff2") format("woff2");font-weight:400;font-style:normal;font-display:swap}
 :root {
   --bg: #0b0e13;
   --fog: #141a24;
@@ -195,3 +198,601 @@ html.is-android .app .folia-genre {
   backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
   background: rgba(10,13,18,.72) !important;
 }
+.stem-progress{height:5px;border-radius:99px;background:var(--ui-line,rgba(255,255,255,.14));overflow:hidden;margin:8px 0}
+.stem-progress i{display:block;height:100%;background:var(--cover-accent,#f9a8d4);transition:width .3s ease}
+
+/* ===== 3.1.3a 按钮系统（与桌面同语言）：胶囊玻璃+细边框+雾感，按下微缩 ===== */
+.app .cta,.app .mini-cta,.app .ghost-cta,.app .chip,.app .mode-btn,.app .seg button,
+.app .orient-seg button,.app .icon-btn,.app .sheet button{
+  transition:color .12s var(--ease-out),background .12s var(--ease-out),
+    border-color .12s var(--ease-out),transform .12s var(--ease-out)}
+.app .cta{border-radius:999px!important;border:1px solid rgba(255,255,255,.32)!important;
+  background:linear-gradient(160deg,rgba(250,251,250,.96),rgba(216,224,219,.92))!important;color:#171c22!important;
+  font-weight:500;box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 8px 22px rgba(0,0,0,.32)!important}
+.app .cta.ghost,.app .ghost-cta{background:linear-gradient(160deg,rgba(255,255,255,.09),rgba(255,255,255,.03))!important;
+  border:1px solid rgba(255,255,255,.14)!important;color:inherit!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.10),0 6px 18px rgba(0,0,0,.22)!important}
+.app .cta:active,.app .mini-cta:active,.app .chip:active,.app .mode-btn:active,
+.app .seg button:active,.app .icon-btn:active{transform:scale(.95)}
+.app .chip,.app .mode-btn{border-radius:999px!important;border:1px solid rgba(255,255,255,.13)!important;
+  background:linear-gradient(160deg,rgba(255,255,255,.08),rgba(255,255,255,.025))!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.09)!important}
+.app .chip.on,.app .chip.is-on,.app .mode-btn.on,.app .seg button.on,.app .orient-seg button.on{
+  background:linear-gradient(160deg,rgba(250,251,250,.96),rgba(216,224,219,.92))!important;color:#171c22!important;
+  border-color:rgba(255,255,255,.35)!important;font-weight:500}
+.app .icon-btn{border-radius:50%!important;border:1px solid rgba(255,255,255,.12)!important;
+  background:linear-gradient(160deg,rgba(255,255,255,.09),rgba(255,255,255,.03))!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.10),0 6px 18px rgba(0,0,0,.24)!important}
+.app .sheet{border-radius:26px 26px 0 0!important;border:1px solid rgba(255,255,255,.10)!important;border-bottom:none!important;
+  background:linear-gradient(175deg,rgba(26,33,46,.94),rgba(12,17,25,.97))!important;
+  box-shadow:0 -30px 80px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.09)!important}
+.app .sheet .row,.app .pl-row,.app .queue-row,.app .track-row,.app .remote-row{
+  border-radius:14px!important;transition:background .12s var(--ease-out),transform .12s var(--ease-out)}
+.app .sheet .row:active,.app .pl-row:active,.app .queue-row:active{transform:scale(.99)}
+.app .qr-box{border-radius:18px!important;background:linear-gradient(160deg,#fbfcfb,#e8edea)!important;
+  box-shadow:inset 0 0 0 1px rgba(20,26,34,.06),0 14px 36px rgba(0,0,0,.34)!important}
+.app input[type="checkbox"],.app input[type="radio"]{appearance:none;-webkit-appearance:none;width:19px;height:19px;flex:none;
+  border-radius:50%;border:1px solid rgba(255,255,255,.3);background:rgba(255,255,255,.05);
+  display:inline-grid;place-items:center;transition:background .12s var(--ease-out),transform .12s var(--ease-out)}
+.app input[type="checkbox"]:checked,.app input[type="radio"]:checked{
+  background:linear-gradient(150deg,#f0a6d8,#e879c6);border-color:rgba(255,255,255,.4);
+  box-shadow:0 0 12px rgba(232,121,198,.45)}
+.app input[type="checkbox"]:checked::after{content:"✓";font-size:11px;line-height:1;color:#fff;font-weight:700}
+.app input[type="range"]:not(.bb-tear){appearance:none;-webkit-appearance:none;height:24px;background:transparent}
+.app input[type="range"]:not(.bb-tear)::-webkit-slider-runnable-track{height:3px;border-radius:99px;
+  background:linear-gradient(90deg,rgba(240,166,216,.75),rgba(255,255,255,.22))}
+.app input[type="range"]:not(.bb-tear)::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;
+  width:17px;height:17px;margin-top:-7px;border-radius:50%;border:1px solid rgba(255,255,255,.5);
+  background:linear-gradient(150deg,rgba(255,255,255,.95),rgba(205,215,210,.9));
+  box-shadow:0 4px 12px rgba(0,0,0,.35),inset 0 1px 0 #fff}
+.app .capsule{border:1px solid rgba(255,255,255,.11)!important;
+  box-shadow:0 24px 60px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.09)!important}
+.app .capsule-play{background:linear-gradient(160deg,rgba(250,251,250,.97),rgba(216,224,219,.93))!important;color:#171c22!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 8px 22px rgba(0,0,0,.34)!important}
+.app .fab{border:1px solid rgba(255,255,255,.13)!important;
+  background:linear-gradient(155deg,rgba(30,38,52,.66),rgba(12,17,25,.72))!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.10),0 14px 34px rgba(0,0,0,.42)!important;
+  transition:transform .12s var(--ease-out),background .12s var(--ease-out),opacity .22s var(--ease-out)}
+.app .fab:active{transform:scale(.92)}
+/* 顶部胶囊精简：去品牌字/分隔，只留歌单名+搜索图标，更轻更透更小 */
+.app .top-capsule{height:40px!important;gap:6px!important;padding:0 5px 0 14px!important;
+  background:rgba(12,16,23,.34)!important;border-color:rgba(255,255,255,.09)!important;
+  box-shadow:0 12px 32px rgba(0,0,0,.30),inset 0 1px 0 rgba(255,255,255,.07)!important;opacity:.88}
+.app .top-mark,.app .top-div{display:none!important}
+.app .top-pl{font-size:12.5px!important;max-width:38cqw!important}
+.app .top-ico,.app .top-back{width:31px!important;height:31px!important;
+  background:linear-gradient(160deg,rgba(255,255,255,.10),rgba(255,255,255,.03))!important;
+  border:1px solid rgba(255,255,255,.10)!important;transition:transform .12s var(--ease-out)}
+.app .top-ico:active,.app .top-back:active{transform:scale(.9)}
+.app .top-song b{font-size:13px!important}
+.app .top-song small{display:none!important}
+.app.pack-misthand .top-capsule{background:rgba(255,255,255,.42)!important}
+.app.view-home .top-capsule{height:44px!important}
+
+/* 按钮 v2 幽灵胶囊（小马同学 Folia）：透明底细描边小字，选中主题色描边不实心 */
+.app .cta{background:rgba(232,121,198,.07)!important;border-color:rgba(240,166,216,.55)!important;
+  color:var(--pink-strong)!important;box-shadow:0 0 14px rgba(232,121,198,.14)!important}
+.app .cta.ghost,.app .ghost-cta,.app .chip,.app .mode-btn{background:rgba(255,255,255,.025)!important;
+  border-color:rgba(255,255,255,.16)!important;box-shadow:none!important}
+.app .chip.on,.app .chip.is-on,.app .mode-btn.on,.app .seg button.on,.app .orient-seg button.on{
+  background:rgba(232,121,198,.08)!important;border:1px solid rgba(240,166,216,.55)!important;
+  color:var(--pink-strong)!important;box-shadow:0 0 12px rgba(232,121,198,.14)!important}
+.app .icon-btn{background:rgba(255,255,255,.03)!important;border-color:rgba(255,255,255,.12)!important;box-shadow:none!important}
+.app .capsule-play{background:rgba(255,255,255,.06)!important;border:1px solid rgba(240,166,216,.5)!important;
+  color:inherit!important;box-shadow:0 0 16px rgba(232,121,198,.18)!important}
+.app input[type="checkbox"]:checked,.app input[type="radio"]:checked{background:transparent;
+  border-color:rgba(240,166,216,.85);box-shadow:0 0 10px rgba(232,121,198,.3)}
+.app input[type="checkbox"]:checked::after{color:var(--pink-strong)}
+.app input[type="range"]:not(.bb-tear)::-webkit-slider-runnable-track{height:2px}
+.app input[type="range"]:not(.bb-tear)::-webkit-slider-thumb{width:13px;height:13px;margin-top:-5.5px;
+  background:rgba(20,24,32,.9);border:1.5px solid rgba(240,166,216,.85);box-shadow:0 0 10px rgba(232,121,198,.35)}
+.app .top-capsule{background:rgba(12,16,23,.26)!important;border-color:rgba(255,255,255,.08)!important;
+  box-shadow:0 10px 28px rgba(0,0,0,.24),inset 0 1px 0 rgba(255,255,255,.06)!important}
+.app .top-ico,.app .top-back{background:rgba(255,255,255,.03)!important;border-color:rgba(255,255,255,.10)!important}
+.app.pack-misthand .top-capsule{background:rgba(255,255,255,.34)!important}
+.app .cs-section-tab.is-on{background:rgba(232,121,198,.08)!important;border:1px solid rgba(240,166,216,.55)!important;
+  color:var(--pink-strong)!important;box-shadow:0 0 12px rgba(232,121,198,.14)!important}
+.app .cs-section-tab{border:1px solid transparent!important;background:rgba(255,255,255,.03)!important;border-radius:999px!important}
+
+/* ===== UI 融合 v3（与桌面同语言）：sheet 缩小半透明封面色雾玻璃、边缘羽化、
+   对比降低文字细。blur 只给 sheet 一层 16px，安卓降级段仍全撤 backdrop。 */
+.app .sheet-mask{background:rgba(4,6,10,.34)!important}
+.app .sheet{max-height:76%!important;border-radius:24px 24px 0 0!important;
+  border:1px solid color-mix(in srgb,var(--cover-accent,#e879c6) 15%,rgba(255,255,255,.05))!important;border-bottom:none!important;
+  background:radial-gradient(110% 70% at 88% -6%,rgba(232,121,198,.13),transparent 52%),
+    linear-gradient(175deg,rgba(20,26,36,.64),rgba(11,15,22,.72))!important;
+  backdrop-filter:blur(16px) saturate(1.35)!important;-webkit-backdrop-filter:blur(16px) saturate(1.35)!important;
+  box-shadow:0 -22px 56px rgba(0,0,0,.40),0 0 40px rgba(232,121,198,.10),
+    inset 0 1px 0 rgba(255,255,255,.07),inset 0 0 32px rgba(0,0,0,.16)!important;
+  font-weight:300}
+.app .sheet.tall{height:76%!important}
+.app .sheet-grab{width:34px!important;height:3.5px!important;background:rgba(255,255,255,.20)!important}
+.app .sheet-sub{font-size:11.5px!important;font-weight:300;letter-spacing:.14em!important;color:rgba(238,241,246,.42)!important}
+.app .sheet .row,.app .pl-row,.app .queue-row,.app .track-row,.app .remote-row{
+  font-weight:300;background:rgba(255,255,255,.02)!important;border:1px solid rgba(255,255,255,.035)!important}
+.app .qr-box{opacity:.95;box-shadow:0 10px 26px rgba(0,0,0,.26)!important}
+.app .capsule{box-shadow:0 16px 42px rgba(0,0,0,.34),inset 0 1px 0 rgba(255,255,255,.07)!important}
+.app .fab{width:42px!important;height:42px!important;background:rgba(14,19,27,.42)!important;
+  border-color:rgba(255,255,255,.09)!important;box-shadow:0 12px 30px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.07)!important}
+html.is-android .app .sheet{background:linear-gradient(175deg,rgba(20,26,36,.92),rgba(11,15,22,.95))!important}
+
+/* ===== UI 融合 v4（与桌面同语言）：sheet 几乎隐形，取消大块底板，
+   文字/按钮直接浮在背景上，极淡雾只垫文字行，边框全去，字细小，图标幽灵。
+   性能：sheet backdrop 全撤，只剩 mask blur 6。 */
+.app .sheet-mask{background:rgba(4,6,10,.20)!important;backdrop-filter:blur(6px)!important;-webkit-backdrop-filter:blur(6px)!important}
+.app .sheet{max-height:72%!important;background:transparent!important;border:none!important;box-shadow:none!important;
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important;font-weight:300;
+  text-shadow:0 1px 10px rgba(0,0,0,.55),0 0 22px rgba(0,0,0,.35)}
+.app .sheet.tall{height:72%!important}
+.app .sheet-grab{width:30px!important;height:3px!important;background:rgba(255,255,255,.16)!important}
+.app .sheet-sub{font-size:11px!important;color:rgba(238,241,246,.36)!important}
+.app .sheet .row,.app .pl-row,.app .queue-row,.app .track-row,.app .remote-row{
+  font-weight:300;font-size:12.5px;color:rgba(242,246,250,.74);
+  background:radial-gradient(90% 130% at 18% 50%,rgba(10,14,20,.34),rgba(10,14,20,.10) 58%,transparent 82%)!important;
+  border:none!important;box-shadow:none!important;border-radius:10px!important}
+.app .cta,.app .cta.ghost,.app .ghost-cta,.app .chip,.app .mode-btn,.app .mini-cta{
+  border:none!important;background:transparent!important;box-shadow:none!important;font-weight:300;font-size:12px}
+.app .cta{color:var(--pink-strong)!important;text-shadow:0 0 12px rgba(232,121,198,.55)}
+.app .chip.on,.app .chip.is-on,.app .mode-btn.on,.app .seg button.on,.app .orient-seg button.on{
+  border:none!important;background:transparent!important;color:var(--pink-strong)!important;box-shadow:none!important;
+  text-shadow:0 0 12px rgba(232,121,198,.65)}
+.app .seg button,.app .orient-seg button{border:none!important;background:transparent!important;box-shadow:none!important;
+  font-weight:300;color:rgba(238,241,246,.48)}
+.app .icon-btn,.app .top-ico,.app .top-back{border:none!important;background:transparent!important;box-shadow:none!important;
+  color:rgba(242,246,250,.62)}
+.app .top-capsule,.app .capsule{background:transparent!important;border:none!important;box-shadow:none!important;
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important;text-shadow:0 1px 10px rgba(0,0,0,.55)}
+.app .capsule-play{border:none!important;background:transparent!important;box-shadow:none!important;
+  color:var(--pink-strong)!important;text-shadow:0 0 14px rgba(232,121,198,.7)}
+.app .fab{width:38px!important;height:38px!important;background:transparent!important;border:none!important;
+  box-shadow:none!important;color:rgba(242,246,250,.65)}
+.app .fab.open{background:transparent!important;color:var(--pink-strong)!important;text-shadow:0 0 14px rgba(232,121,198,.7)}
+.app .qr-box{opacity:.92;box-shadow:0 8px 22px rgba(0,0,0,.22)!important}
+.app .cs-section-tab{border:none!important;background:transparent!important;box-shadow:none!important;
+  font-weight:300;color:rgba(238,241,246,.45)}
+.app .cs-section-tab.is-on{border:none!important;background:transparent!important;box-shadow:none!important;
+  color:var(--pink-strong)!important;text-shadow:0 0 12px rgba(232,121,198,.65)}
+html.is-android .app .sheet{background:transparent!important}
+html.is-android .app .capsule,html.is-android .app .fab,
+html.is-android .app.view-now .top-capsule{background:transparent!important}
+html.is-android .app .fab.open{background:transparent!important}
+html.is-android .app .capsule-expand{background:rgba(10,14,20,.55)!important}
+
+/* ===== UI 融合 v5（与桌面同语言）：常驻更淡静止隐退、sheet 收成小浮层、
+   景深 mask 中心透四周沉。盲盒入口不参与隐退，保持定版。 */
+.app .top-capsule,.app .capsule,.app .fab{opacity:.62;transition:opacity .6s ease,transform .6s ease}
+.app:active .top-capsule,.app:active .capsule,.app:active .fab{opacity:1}
+.app.chrome-idle .capsule{opacity:.16;transform:translateY(10px)}
+.app.view-now.chrome-idle .capsule{opacity:.4}
+.app.view-home.chrome-idle .blind-entry{opacity:1!important;pointer-events:auto;transform:none}
+.app .sheet-mask{background:radial-gradient(78% 66% at 50% 44%,rgba(4,6,10,.10),rgba(3,5,9,.48) 80%,rgba(2,4,7,.62))!important;
+  backdrop-filter:blur(4px)!important;-webkit-backdrop-filter:blur(4px)!important}
+.app .sheet{width:min(320px,calc(100cqw - 72px))!important;max-height:58%!important;
+  padding:8px 14px 14px!important;opacity:.95}
+.app .sheet.tall{height:auto!important;max-height:58%!important}
+.app .sheet .row,.app .pl-row,.app .queue-row,.app .track-row,.app .remote-row{
+  font-size:12px;padding-top:7px;padding-bottom:7px;
+  background:radial-gradient(90% 130% at 18% 50%,rgba(10,14,20,.26),rgba(10,14,20,.07) 58%,transparent 82%)!important}
+.app .qr-box{width:96px!important;height:96px!important}
+html.is-android .app .sheet-mask{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+
+/* ===== 会员扫码（2026-12-13 与桌面同语言）：精致小卡、柔光、扫码框清晰。
+   修 qr-box 被压 96px 而图 220px 的溢出灰框。 ===== */
+.app .sheet .qr-box{width:auto!important;height:auto!important;opacity:1!important;
+  padding:22px 18px 18px!important;border-radius:20px!important;
+  background:radial-gradient(110% 80% at 50% 0%,rgba(120,190,220,.16),transparent 60%),
+    linear-gradient(170deg,rgba(28,34,46,.72),rgba(14,18,26,.78))!important;
+  border:1px solid rgba(255,255,255,.12)!important;
+  box-shadow:0 24px 60px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.09)!important}
+.app .sheet .qr-img{width:172px!important;height:172px!important;border-radius:14px!important;
+  background:#fff!important;padding:8px!important;box-sizing:border-box;
+  box-shadow:0 12px 30px rgba(0,0,0,.4)!important}
+.app .sheet .qr-placeholder{width:172px!important;height:172px!important;border-radius:14px!important;
+  background:#fff!important;border:none!important;color:#3c4652!important;font-size:13px;letter-spacing:.14em}
+.app .sheet .qr-msg{color:rgba(248,250,249,.82)!important;font-size:12.5px!important}
+.app .sheet .hint{color:rgba(244,246,245,.6)!important;font-size:12px!important;line-height:1.75!important}
+
+/* ===== 会员扫码 v2（2026-12-13 与桌面同语言）：兔子+双品牌+封面取色+液态玻璃借鉴 ===== */
+.app .sync-hero{display:flex;flex-direction:column;align-items:center;gap:8px;padding:6px 0 12px;
+  animation:sync-rise .55s cubic-bezier(.22,1,.36,1) both}
+.app .sync-bunny{width:52px;height:52px;border-radius:18px;display:grid;place-items:center;
+  background:linear-gradient(150deg,rgba(255,255,255,.20),rgba(255,255,255,.05));
+  border:1px solid color-mix(in srgb,var(--cover-accent,#e879c6) 30%,rgba(255,255,255,.22));
+  box-shadow:0 14px 34px rgba(0,0,0,.34),0 0 30px color-mix(in srgb,var(--cover-accent,#e879c6) 28%,transparent),inset 0 1px 0 rgba(255,255,255,.42);
+  animation:sync-float 3.6s ease-in-out infinite}
+.app .sync-bunny img{width:42px;height:42px;border-radius:13px;object-fit:cover}
+.app .sync-hero-hint{margin:0;font-size:12px;font-weight:300;letter-spacing:.08em;color:rgba(244,246,245,.66);text-align:center}
+.app .sync-seg button{display:inline-flex;align-items:center;gap:7px;justify-content:center}
+.app .sync-mark{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-style:normal;
+  font-size:11px;font-weight:700;color:#fff;box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 6px 16px rgba(0,0,0,.3)}
+.app .sync-mark.is-qq{background:radial-gradient(120% 120% at 30% 22%,rgba(255,255,255,.55),transparent 46%),#3ec6b2}
+.app .sync-mark.is-netease{background:radial-gradient(120% 120% at 30% 22%,rgba(255,255,255,.55),transparent 46%),#ee6060}
+.app .sheet .qr-box{position:relative;border-radius:24px!important;padding:24px 20px 20px!important;
+  background:radial-gradient(120% 85% at 50% -6%,color-mix(in srgb,var(--cover-accent,#e879c6) 24%,transparent),transparent 58%),
+    linear-gradient(158deg,rgba(255,255,255,.13),rgba(255,255,255,.035) 42%,rgba(10,13,20,.30)),
+    linear-gradient(165deg,rgba(26,31,42,.62),rgba(12,16,24,.72))!important;
+  border:1px solid color-mix(in srgb,var(--cover-accent,#e879c6) 26%,rgba(255,255,255,.16))!important;
+  box-shadow:0 30px 80px rgba(0,0,0,.52),0 0 48px color-mix(in srgb,var(--cover-accent,#e879c6) 24%,transparent),
+    inset 0 1px 0 rgba(255,255,255,.34),inset 0 -1px 0 rgba(255,255,255,.06),inset 0 0 40px rgba(255,255,255,.045)!important;
+  backdrop-filter:blur(18px) saturate(1.45) brightness(1.04);-webkit-backdrop-filter:blur(18px) saturate(1.45) brightness(1.04);
+  animation:sync-rise .6s cubic-bezier(.22,1,.36,1) .08s both}
+.app .sheet .qr-box.is-qq{--qr-glow:rgba(64,196,178,.30)}
+.app .sheet .qr-box.is-netease{--qr-glow:rgba(238,96,96,.28)}
+.app .qr-frame{position:relative;padding:12px}
+.app .qr-corner{position:absolute;width:20px;height:20px;pointer-events:none;
+  border:2px solid color-mix(in srgb,var(--cover-accent,#e879c6) 72%,#fff);
+  filter:drop-shadow(0 0 6px color-mix(in srgb,var(--cover-accent,#e879c6) 55%,transparent))}
+.app .qr-corner.tl{top:0;left:0;border-right:none;border-bottom:none;border-radius:10px 0 0 0}
+.app .qr-corner.tr{top:0;right:0;border-left:none;border-bottom:none;border-radius:0 10px 0 0}
+.app .qr-corner.bl{bottom:0;left:0;border-right:none;border-top:none;border-radius:0 0 0 10px}
+.app .qr-corner.br{bottom:0;right:0;border-left:none;border-top:none;border-radius:0 0 10px 0}
+.app .sheet .qr-img,.app .sheet .qr-placeholder{border-radius:17px!important;
+  background:linear-gradient(160deg,#ffffff,#eef1ee)!important;
+  box-shadow:0 16px 38px rgba(0,0,0,.36),0 0 26px var(--qr-glow,transparent),inset 0 1px 0 #fff!important}
+@keyframes sync-rise{from{opacity:0;transform:translateY(14px) scale(.985);filter:blur(4px)}to{opacity:1;transform:none;filter:none}}
+@keyframes sync-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
+@media (prefers-reduced-motion:reduce){.app .sync-hero,.app .sync-bunny,.app .sheet .qr-box{animation:none}}
+html.is-android .app .sheet .qr-box{backdrop-filter:none;-webkit-backdrop-filter:none}
+
+/* ===== 全局 UI 主题 v6（与桌面同语言）：面板/弹窗/按钮随风格包+封面走 ===== */
+.app{--ui-radius:22px;--ui-btn-radius:999px;--ui-ink:rgba(246,248,247,.94);--ui-sub:rgba(246,248,247,.54);
+  --ui-line:color-mix(in srgb,var(--cover-accent,#e879c6) 26%,rgba(255,255,255,.14));
+  --ui-surface:radial-gradient(125% 95% at 12% -6%,color-mix(in srgb,var(--cover-accent,#e879c6) 24%,transparent),transparent 56%),
+    linear-gradient(160deg,rgba(255,255,255,.10),rgba(255,255,255,.03) 45%,rgba(8,11,17,.26)),
+    linear-gradient(165deg,rgba(24,29,40,.68),rgba(11,15,22,.78));
+  --ui-card:linear-gradient(165deg,rgba(255,255,255,.09),rgba(255,255,255,.025) 58%,rgba(8,11,17,.16));
+  --ui-shadow:0 28px 72px rgba(0,0,0,.50),0 0 42px color-mix(in srgb,var(--cover-accent,#e879c6) 26%,transparent),inset 0 1px 0 rgba(255,255,255,.26)}
+.app.pack-slant{--ui-radius:8px;--ui-btn-radius:4px;
+  --ui-surface:linear-gradient(105deg,color-mix(in srgb,var(--cover-accent,#e879c6) 22%,transparent),transparent 36%),linear-gradient(165deg,rgba(10,14,22,.80),rgba(5,7,11,.88));
+  --ui-line:color-mix(in srgb,var(--cover-accent,#e879c6) 44%,rgba(255,255,255,.10))}
+.app.pack-misthand{--ui-radius:26px;--ui-ink:rgba(26,29,33,.92);--ui-sub:rgba(26,29,33,.56);
+  --ui-surface:radial-gradient(125% 95% at 12% -6%,color-mix(in srgb,var(--cover-accent,#e879c6) 24%,transparent),transparent 58%),linear-gradient(165deg,rgba(244,246,244,.88),rgba(226,230,227,.82));
+  --ui-card:linear-gradient(165deg,rgba(255,255,255,.55),rgba(255,255,255,.18));
+  --ui-line:color-mix(in srgb,var(--cover-accent,#e879c6) 36%,rgba(26,29,33,.14));
+  --ui-shadow:0 28px 72px rgba(30,36,34,.28),inset 0 1px 0 rgba(255,255,255,.75)}
+.app.pack-rhythm{--ui-radius:10px;--ui-btn-radius:6px;--ui-ink:rgba(234,240,255,.95);--ui-sub:rgba(200,212,245,.56);
+  --ui-surface:radial-gradient(120% 90% at 50% -8%,color-mix(in srgb,var(--cover-accent,#e879c6) 28%,transparent),transparent 58%),linear-gradient(170deg,rgba(24,38,78,.74),rgba(5,9,20,.88));
+  --ui-line:color-mix(in srgb,var(--cover-accent,#e879c6) 50%,rgba(170,190,255,.28))}
+.app.pack-free{--ui-radius:30px;
+  --ui-surface:radial-gradient(125% 95% at 50% -10%,color-mix(in srgb,var(--cover-accent,#e879c6) 38%,transparent),transparent 55%),
+    linear-gradient(180deg,rgba(255,255,255,.09),rgba(255,255,255,.02) 46%,color-mix(in srgb,var(--cover-accent,#e879c6) 14%,rgba(8,10,16,.30))),
+    linear-gradient(165deg,rgba(22,24,34,.64),rgba(10,12,20,.78))}
+.app.pack-bravais{--ui-radius:4px;--ui-btn-radius:2px;
+  --ui-surface:linear-gradient(color-mix(in srgb,var(--cover-accent,#e879c6) 12%,transparent) 1px,transparent 1px),
+    linear-gradient(90deg,color-mix(in srgb,var(--cover-accent,#e879c6) 12%,transparent) 1px,transparent 1px),
+    radial-gradient(120% 90% at 88% -6%,color-mix(in srgb,var(--cover-accent,#e879c6) 24%,transparent),transparent 55%),
+    linear-gradient(165deg,rgba(18,20,28,.76),rgba(8,10,16,.88))}
+.app .sheet{background:var(--ui-surface)!important;border:1px solid var(--ui-line)!important;border-bottom:none!important;
+  border-radius:var(--ui-radius) var(--ui-radius) 0 0!important;box-shadow:var(--ui-shadow)!important;color:var(--ui-ink);opacity:1;
+  backdrop-filter:blur(16px) saturate(1.4);-webkit-backdrop-filter:blur(16px) saturate(1.4);
+  transition:background .6s ease,border-color .6s ease,color .6s ease}
+.app.pack-bravais .sheet{background-size:44px 44px,44px 44px,auto,auto!important}
+.app .sheet-head,.app .sheet .hint,.app .sheet-sub{color:var(--ui-sub)!important}
+.app .sheet-head span{color:var(--ui-ink)}
+.app .cta,.app .mini-cta,.app .ghost-cta,.app .chip,.app .mode-btn,.app .seg button,.app .drawer-grid button,.app .style-card{
+  border:1px solid var(--ui-line)!important;border-radius:var(--ui-btn-radius)!important;
+  background:color-mix(in srgb,var(--cover-accent,#e879c6) 8%,transparent)!important;color:var(--ui-ink)!important;text-shadow:none!important;
+  transition:background .35s ease,border-color .6s ease,color .35s ease}
+.app .cta:not(.ghost){border-color:color-mix(in srgb,var(--cover-accent,#e879c6) 62%,transparent)!important;
+  background:linear-gradient(160deg,color-mix(in srgb,var(--cover-accent,#e879c6) 34%,transparent),color-mix(in srgb,var(--cover-accent,#e879c6) 12%,transparent))!important;
+  box-shadow:0 10px 26px rgba(0,0,0,.24),0 0 20px color-mix(in srgb,var(--cover-accent,#e879c6) 26%,transparent),inset 0 1px 0 rgba(255,255,255,.30)!important}
+.app.pack-misthand .cta:not(.ghost){color:#fff!important;background:linear-gradient(160deg,color-mix(in srgb,var(--cover-accent,#e879c6) 78%,#2a2e33),color-mix(in srgb,var(--cover-accent,#e879c6) 52%,#2a2e33))!important}
+.app .chip.on,.app .chip.active,.app .mode-btn.on,.app .seg button.active,.app .seg button.on,.app .style-card.on{
+  border-color:var(--cover-accent,#e879c6)!important;background:color-mix(in srgb,var(--cover-accent,#e879c6) 20%,transparent)!important;
+  color:var(--ui-ink)!important;box-shadow:0 0 18px color-mix(in srgb,var(--cover-accent,#e879c6) 30%,transparent)!important}
+.app .sheet .row,.app .pl-row,.app .queue-row,.app .track-row,.app .remote-row{
+  background:radial-gradient(90% 130% at 18% 50%,color-mix(in srgb,var(--cover-accent,#e879c6) 10%,rgba(10,14,20,.26)),transparent 82%)!important;color:var(--ui-ink)}
+.app .field{background:color-mix(in srgb,var(--cover-accent,#e879c6) 6%,rgba(0,0,0,.16))!important;border:1px solid var(--ui-line)!important;
+  color:var(--ui-ink)!important;border-radius:calc(var(--ui-radius) - 10px)!important}
+.app.pack-misthand .field{background:rgba(255,255,255,.55)!important}
+.app .top-capsule,.app .capsule,.app .fab,.app .blind-entry{background:var(--ui-surface)!important;border:1px solid var(--ui-line)!important;
+  color:var(--ui-ink)!important;box-shadow:var(--ui-shadow)!important;backdrop-filter:blur(14px) saturate(1.35);-webkit-backdrop-filter:blur(14px) saturate(1.35);
+  transition:background .6s ease,border-color .6s ease,opacity .6s ease,transform .6s ease}
+.app .capsule{border-radius:calc(var(--ui-radius) + 14px)}
+.app .fab{border-radius:calc(var(--ui-radius) + 4px)}
+.app .capsule-play{border:1px solid color-mix(in srgb,var(--cover-accent,#e879c6) 62%,transparent)!important;
+  background:linear-gradient(160deg,color-mix(in srgb,var(--cover-accent,#e879c6) 34%,transparent),color-mix(in srgb,var(--cover-accent,#e879c6) 12%,transparent))!important;
+  color:var(--ui-ink)!important;box-shadow:0 0 20px color-mix(in srgb,var(--cover-accent,#e879c6) 30%,transparent)!important}
+.app.pack-misthand .capsule-play{color:#fff!important;background:#23262b!important}
+/* 会员扫码 v3 手机：占比少、随包质感 */
+.app .sync-hero{flex-direction:row;justify-content:center;gap:10px;padding:2px 0 8px}
+.app .sync-bunny{width:38px;height:38px;border-radius:calc(var(--ui-radius) - 8px);border-color:var(--ui-line)}
+.app .sync-bunny img{width:31px;height:31px;border-radius:calc(var(--ui-radius) - 12px)}
+.app .sync-hero-hint{color:var(--ui-sub)}
+.app .sheet .qr-box{background:var(--ui-card)!important;border:1px solid var(--ui-line)!important;
+  border-radius:calc(var(--ui-radius) - 2px)!important;padding:16px 16px 14px!important;box-shadow:var(--ui-shadow)!important}
+.app .sheet .qr-img,.app .sheet .qr-placeholder{width:136px!important;height:136px!important;border-radius:calc(var(--ui-radius) - 8px)!important}
+.app .qr-frame{padding:9px}
+.app .qr-corner{width:16px;height:16px}
+.app.pack-slant .qr-corner,.app.pack-bravais .qr-corner{border-radius:0!important}
+.app .sheet .qr-msg{color:var(--ui-sub)!important}
+html.is-android .app .sheet,html.is-android .app .top-capsule,html.is-android .app .capsule{backdrop-filter:none;-webkit-backdrop-filter:none}
+
+/* ===== 扫码/UI随主题 v4（与桌面同语言）：更透更小、去内卡、景深层次 ===== */
+.app{--ui-surface:radial-gradient(125% 95% at 12% -6%,color-mix(in srgb,var(--cover-accent,#e879c6) 22%,transparent),transparent 58%),
+    linear-gradient(160deg,rgba(255,255,255,.07),rgba(255,255,255,.02) 45%,rgba(8,11,17,.16)),
+    linear-gradient(165deg,rgba(24,29,40,.46),rgba(11,15,22,.56));
+  --ui-card:linear-gradient(165deg,rgba(255,255,255,.06),rgba(255,255,255,.015) 58%,rgba(8,11,17,.08));
+  --ui-shadow:0 36px 90px rgba(0,0,0,.46),0 0 56px color-mix(in srgb,var(--cover-accent,#e879c6) 24%,transparent),inset 0 1px 0 rgba(255,255,255,.22),inset 0 -24px 44px rgba(0,0,0,.18)}
+.app.pack-slant{--ui-surface:linear-gradient(105deg,color-mix(in srgb,var(--cover-accent,#e879c6) 20%,transparent),transparent 38%),linear-gradient(165deg,rgba(10,14,22,.54),rgba(5,7,11,.64))}
+.app.pack-misthand{--ui-surface:radial-gradient(125% 95% at 12% -6%,color-mix(in srgb,var(--cover-accent,#e879c6) 22%,transparent),transparent 60%),linear-gradient(165deg,rgba(244,246,244,.64),rgba(226,230,227,.56));
+  --ui-card:linear-gradient(165deg,rgba(255,255,255,.34),rgba(255,255,255,.10))}
+.app.pack-rhythm{--ui-surface:radial-gradient(120% 90% at 50% -8%,color-mix(in srgb,var(--cover-accent,#e879c6) 26%,transparent),transparent 60%),linear-gradient(170deg,rgba(24,38,78,.52),rgba(5,9,20,.64))}
+.app.pack-free{--ui-surface:radial-gradient(125% 95% at 50% -10%,color-mix(in srgb,var(--cover-accent,#e879c6) 34%,transparent),transparent 57%),
+    linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,.015) 46%,color-mix(in srgb,var(--cover-accent,#e879c6) 12%,rgba(8,10,16,.20))),
+    linear-gradient(165deg,rgba(22,24,34,.44),rgba(10,12,20,.56))}
+.app.pack-bravais{--ui-surface:linear-gradient(color-mix(in srgb,var(--cover-accent,#e879c6) 10%,transparent) 1px,transparent 1px),
+    linear-gradient(90deg,color-mix(in srgb,var(--cover-accent,#e879c6) 10%,transparent) 1px,transparent 1px),
+    radial-gradient(120% 90% at 88% -6%,color-mix(in srgb,var(--cover-accent,#e879c6) 22%,transparent),transparent 57%),
+    linear-gradient(165deg,rgba(18,20,28,.52),rgba(8,10,16,.64))}
+.app .sheet{backdrop-filter:blur(14px) saturate(1.4);-webkit-backdrop-filter:blur(14px) saturate(1.4)}
+.app .sync-bunny{width:32px;height:32px}
+.app .sync-bunny img{width:26px;height:26px}
+.app .sheet .qr-box{background:none!important;border:none!important;box-shadow:none!important;padding:10px 8px 6px!important}
+.app .sheet .qr-img,.app .sheet .qr-placeholder{width:122px!important;height:122px!important}
+.app .qr-frame{padding:8px}
+.app .qr-corner{width:14px;height:14px;opacity:.85}
+.app .cta:not(.ghost){background:linear-gradient(160deg,color-mix(in srgb,var(--cover-accent,#e879c6) 20%,transparent),color-mix(in srgb,var(--cover-accent,#e879c6) 7%,transparent))!important;color:var(--ui-ink)!important}
+.app.pack-misthand .cta:not(.ghost){color:rgba(26,29,33,.92)!important;
+  background:linear-gradient(160deg,color-mix(in srgb,var(--cover-accent,#e879c6) 30%,rgba(255,255,255,.55)),color-mix(in srgb,var(--cover-accent,#e879c6) 14%,rgba(255,255,255,.35)))!important}
+html.is-android .app .sheet{background:linear-gradient(165deg,rgba(24,29,40,.88),rgba(11,15,22,.92))!important}
+html.is-android .app.pack-misthand .sheet{background:linear-gradient(165deg,rgba(244,246,244,.94),rgba(226,230,227,.92))!important}
+
+/* ===== Toro Mineradio 借鉴（与桌面同配方）：玻璃胶囊、进度内嵌上沿、强调限量 ===== */
+.app{--glass-edge:rgba(255,255,255,.34);
+  --glass-shadow:0 30px 80px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.42),
+    inset 1px 0 0 rgba(140,220,255,.10),inset -1px 0 0 rgba(255,150,200,.10),inset 0 -18px 36px rgba(10,16,26,.16)}
+.app.pack-misthand{--glass-edge:rgba(255,255,255,.55)}
+.app .sheet,.app .top-capsule,.app .capsule,.app .fab,.app .blind-entry{
+  border:1px solid var(--glass-edge)!important;box-shadow:var(--glass-shadow)!important;
+  backdrop-filter:blur(18px) saturate(1.25) brightness(1.03);-webkit-backdrop-filter:blur(18px) saturate(1.25) brightness(1.03)}
+.app .capsule{position:relative;overflow:visible}
+.app .capsule input[type="range"]{position:absolute;top:-1px;left:22px;right:22px;height:12px;margin:0;z-index:2}
+html.is-android .app .sheet,html.is-android .app .top-capsule,html.is-android .app .capsule{backdrop-filter:none;-webkit-backdrop-filter:none}
+
+/* ===== 扫码/UI v5（与桌面同语言）：更透、去板感、关闭不挡点击 ===== */
+.app{--glass-edge:rgba(255,255,255,.20);
+  --glass-shadow:0 44px 120px rgba(0,0,0,.36),0 0 84px color-mix(in srgb,var(--cover-accent,#e879c6) 22%,transparent),inset 0 1px 0 rgba(255,255,255,.30),
+    inset 1px 0 0 rgba(140,220,255,.07),inset -1px 0 0 rgba(255,150,200,.07),inset 0 -22px 44px rgba(10,16,26,.12);
+  --ui-surface:radial-gradient(125% 95% at 12% -6%,color-mix(in srgb,var(--cover-accent,#e879c6) 20%,transparent),transparent 60%),
+    linear-gradient(160deg,rgba(255,255,255,.05),rgba(255,255,255,.01) 45%,rgba(8,11,17,.10)),
+    linear-gradient(165deg,rgba(24,29,40,.29),rgba(11,15,22,.39))}
+.app.pack-slant{--ui-surface:linear-gradient(105deg,color-mix(in srgb,var(--cover-accent,#e879c6) 18%,transparent),transparent 40%),linear-gradient(165deg,rgba(10,14,22,.37),rgba(5,7,11,.47))}
+.app.pack-misthand{--glass-edge:rgba(255,255,255,.38);
+  --ui-surface:radial-gradient(125% 95% at 12% -6%,color-mix(in srgb,var(--cover-accent,#e879c6) 20%,transparent),transparent 62%),linear-gradient(165deg,rgba(244,246,244,.44),rgba(226,230,227,.36))}
+.app.pack-rhythm{--ui-surface:radial-gradient(120% 90% at 50% -8%,color-mix(in srgb,var(--cover-accent,#e879c6) 24%,transparent),transparent 62%),linear-gradient(170deg,rgba(24,38,78,.35),rgba(5,9,20,.47))}
+.app.pack-free{--ui-surface:radial-gradient(125% 95% at 50% -10%,color-mix(in srgb,var(--cover-accent,#e879c6) 30%,transparent),transparent 59%),
+    linear-gradient(180deg,rgba(255,255,255,.04),rgba(255,255,255,.01) 46%,color-mix(in srgb,var(--cover-accent,#e879c6) 10%,rgba(8,10,16,.14))),
+    linear-gradient(165deg,rgba(22,24,34,.28),rgba(10,12,20,.39))}
+.app.pack-bravais{--ui-surface:linear-gradient(color-mix(in srgb,var(--cover-accent,#e879c6) 8%,transparent) 1px,transparent 1px),
+    linear-gradient(90deg,color-mix(in srgb,var(--cover-accent,#e879c6) 8%,transparent) 1px,transparent 1px),
+    radial-gradient(120% 90% at 88% -6%,color-mix(in srgb,var(--cover-accent,#e879c6) 20%,transparent),transparent 59%),
+    linear-gradient(165deg,rgba(18,20,28,.36),rgba(8,10,16,.47))}
+.app .sheet-leave-active{pointer-events:none}
+html.is-android .app .sheet{background:linear-gradient(165deg,rgba(24,29,40,.82),rgba(11,15,22,.88))!important}
+html.is-android .app.pack-misthand .sheet{background:linear-gradient(165deg,rgba(244,246,244,.90),rgba(226,230,227,.88))!important}
+
+/* ===== 扫码/UI v6（与桌面同语言，无底板五法）=====
+   ①氛围层压 UI（.app::after 雪粒盖控件之上）②填充近透明靠 backdrop 对齐采样
+   ③局部渐变蒙版代替整块压暗（mask 全透明）④填充分级只描边、子项发丝线
+   ⑤不对称高光无投影。安卓无 backdrop，保留实底保可读（略降）。 */
+.app::after{content:'';position:fixed;inset:-12%;z-index:85;pointer-events:none;
+  background:
+    radial-gradient(circle at 22% 18%,rgba(255,255,255,.30) 0 2.2px,transparent 4px),
+    radial-gradient(circle at 68% 42%,rgba(255,255,255,.22) 0 1.8px,transparent 3.4px),
+    radial-gradient(circle at 44% 74%,rgba(255,255,255,.26) 0 2.6px,transparent 4.6px),
+    radial-gradient(circle at 14% 30%,rgba(255,255,255,.26) 0 1px,transparent 1.9px),
+    radial-gradient(circle at 78% 62%,rgba(255,255,255,.24) 0 1.1px,transparent 2px),
+    radial-gradient(58% 44% at 18% 8%,color-mix(in srgb,var(--cover-accent,#e879c6) 16%,transparent),transparent 70%);
+  background-size:300px 380px,300px 380px,300px 380px,190px 240px,190px 240px,100% 100%;
+  opacity:.42;mix-blend-mode:screen;will-change:transform;
+  animation:app-atmo-drift 22s linear infinite}
+@keyframes app-atmo-drift{from{transform:translate3d(0,-5%,0)}to{transform:translate3d(-2%,5%,0)}}
+.app.pack-misthand::after{mix-blend-mode:normal;opacity:.26}
+@media (prefers-reduced-motion:reduce){.app::after{animation:none}}
+.app{--glass-edge:rgba(255,255,255,.18);
+  --glass-shadow:inset 0 1px 0 rgba(255,255,255,.35),inset 0 -1px 0 rgba(255,255,255,.12),
+    inset 1px 0 0 rgba(255,255,255,.06),inset -1px 0 0 rgba(255,255,255,.06),
+    0 12px 24px color-mix(in srgb,var(--cover-accent,#e879c6) 18%,transparent);
+  --ui-surface:linear-gradient(180deg,rgba(4,7,12,.30),rgba(4,7,12,.10) 42%,rgba(4,7,12,.03) 78%),
+    radial-gradient(120% 90% at 12% -6%,color-mix(in srgb,var(--cover-accent,#e879c6) 20%,transparent),transparent 60%)}
+.app.pack-slant{--ui-surface:linear-gradient(105deg,color-mix(in srgb,var(--cover-accent,#e879c6) 14%,transparent) 0,transparent 38%),
+    linear-gradient(180deg,rgba(4,7,12,.36),rgba(4,7,12,.14) 45%,rgba(4,7,12,.05) 80%)}
+.app.pack-misthand{--glass-edge:rgba(255,255,255,.34);
+  --glass-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(255,255,255,.22),
+    inset 1px 0 0 rgba(255,255,255,.14),inset -1px 0 0 rgba(255,255,255,.14),
+    0 12px 24px color-mix(in srgb,var(--cover-accent,#e879c6) 16%,transparent);
+  --ui-surface:linear-gradient(180deg,rgba(244,246,244,.27),rgba(244,246,244,.12) 45%,rgba(244,246,244,.05) 82%),
+    radial-gradient(120% 90% at 12% -6%,color-mix(in srgb,var(--cover-accent,#e879c6) 16%,transparent),transparent 62%)}
+.app.pack-rhythm{--ui-surface:radial-gradient(115% 85% at 50% -8%,color-mix(in srgb,var(--cover-accent,#e879c6) 20%,transparent),transparent 62%),
+    linear-gradient(180deg,rgba(6,10,24,.34),rgba(6,10,24,.12) 45%,rgba(6,10,24,.04) 80%)}
+.app.pack-free{--ui-surface:radial-gradient(120% 90% at 50% -10%,color-mix(in srgb,var(--cover-accent,#e879c6) 30%,transparent),transparent 59%),
+    linear-gradient(180deg,rgba(5,7,14,.29),rgba(5,7,14,.10) 45%,rgba(5,7,14,.03) 80%)}
+.app.pack-bravais{--ui-surface:linear-gradient(color-mix(in srgb,var(--cover-accent,#e879c6) 7%,transparent) 1px,transparent 1px),
+    linear-gradient(90deg,color-mix(in srgb,var(--cover-accent,#e879c6) 7%,transparent) 1px,transparent 1px),
+    linear-gradient(180deg,rgba(5,7,12,.32),rgba(5,7,12,.11) 45%,rgba(5,7,12,.04) 80%)}
+.app .sheet{backdrop-filter:blur(16px) saturate(1.3);-webkit-backdrop-filter:blur(16px) saturate(1.3)}
+.app .sheet-mask{background:transparent!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+.app .sheet .row,.app .pl-row,.app .queue-row,.app .track-row,.app .remote-row{
+  background:radial-gradient(78% 120% at 50% 50%,rgba(4,7,12,.20),transparent 78%)!important;
+  box-shadow:inset 0 -1px 0 rgba(255,255,255,.07)}
+.app.pack-misthand .sheet .row,.app.pack-misthand .pl-row,.app.pack-misthand .queue-row,
+.app.pack-misthand .track-row,.app.pack-misthand .remote-row{
+  background:radial-gradient(78% 120% at 50% 50%,rgba(255,255,255,.30),transparent 78%)!important;
+  box-shadow:inset 0 -1px 0 rgba(26,29,33,.08)}
+.app .top-capsule,.app .fab,.app .blind-entry{
+  background:linear-gradient(180deg,rgba(255,255,255,.07),rgba(255,255,255,.02))!important;
+  backdrop-filter:blur(14px) saturate(1.3);-webkit-backdrop-filter:blur(14px) saturate(1.3)}
+.app .capsule{background:linear-gradient(180deg,rgba(10,15,24,.34),rgba(10,15,24,.20))!important;
+  backdrop-filter:blur(16px) saturate(1.3);-webkit-backdrop-filter:blur(16px) saturate(1.3)}
+.app.pack-misthand .capsule{background:linear-gradient(180deg,rgba(244,246,244,.38),rgba(244,246,244,.22))!important}
+.app .cta,.app .mini-cta,.app .ghost-cta,.app .chip,.app .mode-btn,.app .seg button,.app .style-card{
+  background:rgba(255,255,255,.04)!important;border-color:rgba(255,255,255,.18)!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.28),inset 0 -1px 0 rgba(255,255,255,.10)!important}
+.app .cta:not(.ghost){background:linear-gradient(160deg,color-mix(in srgb,var(--cover-accent,#e879c6) 18%,transparent),color-mix(in srgb,var(--cover-accent,#e879c6) 6%,transparent))!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35),inset 0 -1px 0 rgba(255,255,255,.12)!important}
+.app .sheet .qr-box{background:transparent!important;border:none!important;box-shadow:none!important}
+.app .sheet-head,.app .sheet .hint,.app .sheet-sub,.app .sheet .qr-msg{text-shadow:0 1px 12px rgba(3,5,9,.55),0 0 26px rgba(3,5,9,.35)}
+.app.pack-misthand .sheet-head,.app.pack-misthand .sheet .hint,.app.pack-misthand .sheet-sub,
+.app.pack-misthand .sheet .qr-msg{text-shadow:0 1px 12px rgba(244,246,244,.65),0 0 26px rgba(244,246,244,.45)}
+html.is-android .app .sheet,html.is-android .app .top-capsule,html.is-android .app .capsule{backdrop-filter:none;-webkit-backdrop-filter:none}
+html.is-android .app .sheet{background:linear-gradient(165deg,rgba(24,29,40,.78),rgba(11,15,22,.84))!important}
+html.is-android .app.pack-misthand .sheet{background:linear-gradient(165deg,rgba(244,246,244,.86),rgba(226,230,227,.84))!important}
+
+/* ===== 扫码登录 v7（与桌面同语言）：去板子，羽化椭圆雾溶进背景 =====
+   sheet 本身无底无边无影，::before 封面色雾+backdrop 模糊、mask 羽化；
+   二维码只剩取景角标，按钮雾中玻璃。安卓无 backdrop，雾加深保可读。 */
+.app .sheet{background:transparent!important;border:none!important;box-shadow:none!important;
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important;overflow:visible}
+.app .sheet::before{content:'';position:absolute;inset:-70px -60px;z-index:-1;pointer-events:none;border-radius:50%;
+  background:radial-gradient(54% 48% at 50% 46%,color-mix(in srgb,var(--cover-accent,#e879c6) 20%,transparent),transparent 72%),
+    radial-gradient(60% 54% at 50% 48%,rgba(5,8,13,.54),rgba(5,8,13,.30) 58%,transparent 78%);
+  backdrop-filter:blur(18px) saturate(1.35);-webkit-backdrop-filter:blur(18px) saturate(1.35);
+  -webkit-mask-image:radial-gradient(60% 54% at 50% 48%,#000 52%,transparent 78%);
+  mask-image:radial-gradient(60% 54% at 50% 48%,#000 52%,transparent 78%)}
+.app.pack-misthand .sheet::before{
+  background:radial-gradient(54% 48% at 50% 46%,color-mix(in srgb,var(--cover-accent,#e879c6) 18%,transparent),transparent 72%),
+    radial-gradient(60% 54% at 50% 48%,rgba(244,246,244,.60),rgba(238,242,239,.36) 58%,transparent 78%)}
+.app.pack-slant .sheet::before{
+  background:linear-gradient(105deg,color-mix(in srgb,var(--cover-accent,#e879c6) 22%,transparent) 0,transparent 42%),
+    radial-gradient(60% 54% at 50% 48%,rgba(4,7,12,.58),rgba(4,7,12,.32) 58%,transparent 78%)}
+.app.pack-rhythm .sheet::before{
+  background:radial-gradient(54% 48% at 50% 42%,color-mix(in srgb,var(--cover-accent,#e879c6) 26%,transparent),transparent 72%),
+    radial-gradient(60% 54% at 50% 48%,rgba(6,10,26,.56),rgba(6,10,26,.32) 58%,transparent 78%)}
+.app .sheet .qr-box{background:transparent!important;border:none!important;box-shadow:none!important}
+.app .sheet .qr-placeholder{background:radial-gradient(circle at 50% 50%,color-mix(in srgb,var(--cover-accent,#e879c6) 10%,rgba(255,255,255,.05)),transparent 72%)!important;
+  border:none!important;box-shadow:none!important}
+.app .qr-corner{filter:drop-shadow(0 0 6px color-mix(in srgb,var(--cover-accent,#e879c6) 55%,transparent))}
+.app .sheet-leave-active{pointer-events:none}
+html.is-android .app .sheet{background:transparent!important}
+html.is-android .app .sheet::before{backdrop-filter:none;-webkit-backdrop-filter:none;
+  background:radial-gradient(60% 54% at 50% 48%,rgba(5,8,13,.78),rgba(5,8,13,.52) 58%,transparent 80%)}
+html.is-android .app.pack-misthand .sheet{background:transparent!important}
+html.is-android .app.pack-misthand .sheet::before{
+  background:radial-gradient(60% 54% at 50% 48%,rgba(244,246,244,.88),rgba(238,242,239,.62) 58%,transparent 80%)}
+
+/* ===== 扫码登录 v8（与桌面同语言）：整屏大雾撤掉，只留小团光池 =====
+   v7 雾罩整屏发灰；v8 ::before 收小变淡、blur 降，二维码角标染品牌色。 */
+.app .sheet::before{inset:-26px -30px;
+  background:radial-gradient(48% 42% at 50% 44%,color-mix(in srgb,var(--cover-accent,#e879c6) 18%,transparent),transparent 70%),
+    radial-gradient(54% 48% at 50% 46%,rgba(5,8,13,.36),rgba(5,8,13,.17) 56%,transparent 76%);
+  backdrop-filter:blur(10px) saturate(1.25);-webkit-backdrop-filter:blur(10px) saturate(1.25);
+  -webkit-mask-image:radial-gradient(56% 50% at 50% 46%,#000 46%,transparent 76%);
+  mask-image:radial-gradient(56% 50% at 50% 46%,#000 46%,transparent 76%)}
+.app.pack-misthand .sheet::before{
+  background:radial-gradient(48% 42% at 50% 44%,color-mix(in srgb,var(--cover-accent,#e879c6) 16%,transparent),transparent 70%),
+    radial-gradient(54% 48% at 50% 46%,rgba(244,246,244,.42),rgba(238,242,239,.21) 56%,transparent 76%)}
+.app.pack-slant .sheet::before{
+  background:linear-gradient(105deg,color-mix(in srgb,var(--cover-accent,#e879c6) 18%,transparent) 0,transparent 40%),
+    radial-gradient(54% 48% at 50% 46%,rgba(4,7,12,.40),rgba(4,7,12,.19) 56%,transparent 76%)}
+.app.pack-rhythm .sheet::before{
+  background:radial-gradient(48% 42% at 50% 42%,color-mix(in srgb,var(--cover-accent,#e879c6) 22%,transparent),transparent 70%),
+    radial-gradient(54% 48% at 50% 46%,rgba(6,10,26,.38),rgba(6,10,26,.18) 56%,transparent 76%)}
+.app .sheet .qr-box.is-qq .qr-corner{border-color:rgba(62,198,178,.9);filter:drop-shadow(0 0 7px rgba(62,198,178,.55))}
+.app .sheet .qr-box.is-netease .qr-corner{border-color:rgba(238,96,96,.9);filter:drop-shadow(0 0 7px rgba(238,96,96,.55))}
+html.is-android .app .sheet::before{background:radial-gradient(54% 48% at 50% 46%,rgba(5,8,13,.62),rgba(5,8,13,.36) 56%,transparent 78%)}
+html.is-android .app.pack-misthand .sheet::before{background:radial-gradient(54% 48% at 50% 46%,rgba(244,246,244,.72),rgba(238,242,239,.46) 56%,transparent 78%)}
+
+/* ===== v8 追加：雾统一尺寸 + 顶部搜索框随主题（与桌面同语言）===== */
+.app{--fog-tint:rgba(5,8,13,.36);--fog-tint-soft:rgba(5,8,13,.17)}
+.app.pack-misthand{--fog-tint:rgba(244,246,244,.42);--fog-tint-soft:rgba(238,242,239,.21)}
+.app .sheet::before,.app.pack-misthand .sheet::before,.app.pack-slant .sheet::before,.app.pack-rhythm .sheet::before{
+  inset:-26px -30px;
+  background:radial-gradient(48% 42% at 50% 44%,color-mix(in srgb,var(--cover-accent,#e879c6) 18%,transparent),transparent 70%),
+    radial-gradient(54% 48% at 50% 46%,var(--fog-tint),var(--fog-tint-soft) 56%,transparent 76%);
+  backdrop-filter:blur(10px) saturate(1.25);-webkit-backdrop-filter:blur(10px) saturate(1.25);
+  -webkit-mask-image:radial-gradient(56% 50% at 50% 46%,#000 46%,transparent 76%);
+  mask-image:radial-gradient(56% 50% at 50% 46%,#000 46%,transparent 76%)}
+html.is-android .app .sheet::before{backdrop-filter:none;-webkit-backdrop-filter:none;
+  background:radial-gradient(54% 48% at 50% 46%,rgba(5,8,13,.62),rgba(5,8,13,.36) 56%,transparent 78%)}
+html.is-android .app.pack-misthand .sheet::before{
+  background:radial-gradient(54% 48% at 50% 46%,rgba(244,246,244,.72),rgba(238,242,239,.46) 56%,transparent 78%)}
+.app .top-capsule{background:linear-gradient(180deg,rgba(255,255,255,.09),rgba(255,255,255,.03)),
+    color-mix(in srgb,var(--cover-accent,#e879c6) 9%,rgba(8,11,17,.30))!important;
+  border:1px solid var(--glass-edge,rgba(255,255,255,.18))!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35),inset 0 -1px 0 rgba(255,255,255,.12),
+    0 12px 24px color-mix(in srgb,var(--cover-accent,#e879c6) 18%,transparent)!important;
+  backdrop-filter:blur(16px) saturate(1.3)!important;-webkit-backdrop-filter:blur(16px) saturate(1.3)!important}
+.app.pack-misthand .top-capsule{background:linear-gradient(180deg,rgba(255,255,255,.42),rgba(255,255,255,.18)),
+    color-mix(in srgb,var(--cover-accent,#e879c6) 10%,transparent)!important}
+.app .sheet .field{background:color-mix(in srgb,var(--cover-accent,#e879c6) 8%,rgba(255,255,255,.04))!important;
+  border:1px solid color-mix(in srgb,var(--cover-accent,#e879c6) 28%,rgba(255,255,255,.16))!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.28);outline:none}
+.app .sheet .field:focus{border-color:color-mix(in srgb,var(--cover-accent,#e879c6) 65%,rgba(255,255,255,.25))!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 0 0 3px color-mix(in srgb,var(--cover-accent,#e879c6) 22%,transparent)}
+.app.pack-misthand .sheet .field{background:rgba(255,255,255,.45)!important}
+
+/* ===== 搜索+顶部 v9（与桌面同语言）：顶部去整条板、搜索下划线大字 ===== */
+.app .top-capsule{background:transparent!important;border:none!important;box-shadow:none!important;
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+.app .top-capsule .top-mark,.app .top-capsule .top-pl,.app .top-capsule .top-ico{
+  background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.02));
+  border:1px solid var(--glass-edge,rgba(255,255,255,.18));border-radius:999px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.32);
+  backdrop-filter:blur(14px) saturate(1.3);-webkit-backdrop-filter:blur(14px) saturate(1.3)}
+.app.pack-misthand .top-capsule .top-mark,.app.pack-misthand .top-capsule .top-pl,.app.pack-misthand .top-capsule .top-ico{
+  background:linear-gradient(180deg,rgba(255,255,255,.44),rgba(255,255,255,.20))}
+.app .top-capsule .top-div{display:none}
+.app .sheet .field{background:transparent!important;border:none!important;border-radius:0!important;
+  border-bottom:1px solid var(--ui-line)!important;box-shadow:none!important;font-size:17px;padding:8px 2px}
+.app .sheet .field:focus{border-bottom-color:var(--cover-accent,#e879c6)!important;box-shadow:none!important}
+.app.pack-misthand .sheet .field{background:transparent!important}
+
+/* ===== v9 玻璃拟态（学习融入）：blur20/1px描边/顶高光、主操作实心、
+   悬浮胶囊底栏、骨架微光；避免廉价蓝紫渐变满屏卡片 ===== */
+.app .top-capsule .top-mark,.app .top-capsule .top-pl,.app .top-capsule .top-ico,
+.app .sheet,.app .capsule{
+  backdrop-filter:blur(20px) saturate(1.25)!important;-webkit-backdrop-filter:blur(20px) saturate(1.25)!important;
+  border:1px solid var(--glass-edge,rgba(255,255,255,.18))!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.38),inset 0 -1px 0 rgba(255,255,255,.10),
+    0 14px 34px rgba(0,0,0,.28)!important}
+/* 悬浮胶囊底栏：离边悬浮、大圆角、玻璃底 */
+.app .capsule{left:14px!important;right:14px!important;width:auto!important;
+  bottom:calc(env(safe-area-inset-bottom) + 14px)!important;border-radius:999px!important;
+  background:linear-gradient(180deg,rgba(255,255,255,.10),rgba(255,255,255,.03)),
+    color-mix(in srgb,var(--cover-accent,#e879c6) 8%,rgba(8,11,17,.42))!important}
+.app.pack-misthand .capsule{
+  background:linear-gradient(180deg,rgba(255,255,255,.50),rgba(255,255,255,.26)),
+    color-mix(in srgb,var(--cover-accent,#e879c6) 10%,transparent)!important}
+.app .capsule.expanded{border-radius:28px!important}
+/* 主操作实心 */
+.app .sheet .cta:not(.ghost),.app .capsule-play{
+  background:var(--cover-accent,#e879c6)!important;border:1px solid var(--cover-accent,#e879c6)!important;
+  color:#10131a!important;font-weight:600;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 8px 20px color-mix(in srgb,var(--cover-accent,#e879c6) 30%,transparent)!important}
+/* 搜索 sheet 命令面板式 200ms 缩放淡入 */
+.app .sheet-enter-active,.app .sheet-leave-active{transition:opacity .2s cubic-bezier(.2,.8,.25,1),transform .2s cubic-bezier(.2,.8,.25,1)!important}
+.app .sheet-enter-from,.app .sheet-leave-to{opacity:0;transform:translateY(10px) scale(.97)}
+/* 结果行骨架感：加载占位微光（.result 空态同语言） */
+.app .sheet .result{border-bottom:1px solid rgba(255,255,255,.06)}
+
+/* ===== v10 做减法（与桌面同语言）：删左上歌单名、顶部只剩搜索图标幽灵钮，
+   常驻再淡（盲盒入口位置不动只更小更淡、fab 淡），sheet 标题说明收起。 */
+.app .top-pl{display:none!important}
+.app .top-capsule{justify-content:flex-end!important;opacity:.55}
+.app .top-capsule:active,.app .top-capsule:focus-within{opacity:1}
+.app .blind-entry{height:26px!important;padding:0 10px 0 7px!important;font-size:10.5px!important;opacity:.5}
+.app .fab{opacity:.55}
+.app .sheet-sub{display:none!important}
+
+/* ===== 搜索 v11 修 bug（与桌面同语言）：sheet 雾降浓度、雾字包改深雾+浅字 =====
+   白椭圆病根同桌面：奶白雾+blur 叠加盖字。sheet 雾中心 .42→.30（安卓 .72→.48），
+   雾字包 sheet 局部翻浅字令牌，字在深雾上保对比；范围/blur 同步收。 */
+.app .sheet::before{inset:-18px -22px;
+  background:radial-gradient(44% 38% at 50% 42%,color-mix(in srgb,var(--cover-accent,#e879c6) 12%,transparent),transparent 68%),
+    radial-gradient(52% 46% at 50% 46%,rgba(5,8,13,.30),rgba(5,8,13,.15) 56%,transparent 76%);
+  backdrop-filter:blur(10px) saturate(1.15);-webkit-backdrop-filter:blur(10px) saturate(1.15)}
+.app.pack-misthand .sheet{
+  --ui-ink:rgba(246,248,247,.95);--ui-sub:rgba(246,248,247,.68);
+  --ui-line:color-mix(in srgb,var(--cover-accent,#e879c6) 30%,rgba(255,255,255,.18))}
+.app.pack-misthand .sheet::before{
+  background:radial-gradient(44% 38% at 50% 42%,color-mix(in srgb,var(--cover-accent,#e879c6) 12%,transparent),transparent 68%),
+    radial-gradient(52% 46% at 50% 46%,rgba(10,13,18,.34),rgba(10,13,18,.17) 56%,transparent 76%)}
+.app.pack-misthand .sheet-head,.app.pack-misthand .sheet .hint,
+.app.pack-misthand .sheet-sub,.app.pack-misthand .sheet .qr-msg{text-shadow:0 1px 12px rgba(3,5,9,.55)}
+.app .sheet .field{color:var(--ui-ink)}
+.app .sheet .field::placeholder{color:var(--ui-sub)}
+html.is-android .app .sheet::before{
+  background:radial-gradient(52% 46% at 50% 46%,rgba(5,8,13,.48),rgba(5,8,13,.28) 56%,transparent 78%)}
+html.is-android .app.pack-misthand .sheet::before{
+  background:radial-gradient(52% 46% at 50% 46%,rgba(10,13,18,.50),rgba(10,13,18,.30) 56%,transparent 78%)}
