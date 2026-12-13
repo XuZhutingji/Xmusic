@@ -710,9 +710,10 @@ export interface AccountProfile {
   vipLabel: string
 }
 
-/** 深挖响应里 vip 相关数值字段的最大值（桌面 qqVipValueFromInfo 同口径） */
+/** 深挖响应里 vip 相关数值字段的最大值（桌面 qqVipValueFromInfo 同口径，
+ *  手机端多挖两层：主页接口的会员字段埋在 data.creator 更深处） */
 function qqVipValueFromInfo(info: unknown, depth = 0): number {
-  if (!info || typeof info !== 'object' || depth > 4) return 0
+  if (!info || typeof info !== 'object' || depth > 6) return 0
   let best = 0
   for (const [k, v] of Object.entries(info as Record<string, unknown>)) {
     if (/vip/i.test(k) && (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean')) {
@@ -720,7 +721,7 @@ function qqVipValueFromInfo(info: unknown, depth = 0): number {
       // （旧版任何 vip* 正数都算会员，过期会员的 vip_end_time 也 >0 会误报，
       // 且深挖先命中就不再走探针，真状态被时间戳盖掉）
       if (/(^|_)id$|uin|guid/i.test(k)) continue
-      let n = v === true ? 1 : Number(v) || 0
+      let n = v === true || v === 'true' ? 1 : Number(v) || 0
       if (!n && typeof v === 'string' && /end|expir|until|deadline/i.test(k)) {
         const t = Date.parse(v)
         if (!Number.isNaN(t)) n = t
@@ -738,80 +739,264 @@ function qqVipValueFromInfo(info: unknown, depth = 0): number {
   return best
 }
 
-const QQ_VIP_PROBE_MID = '004YZbkL2MNHoY' // 周杰伦《晴天》，长期绿钻独占（与桌面同一探针曲）
-
-async function qqVkeyProbe(cookie: string, uin: string): Promise<boolean> {
-  const data = await postJson<{ req_0?: { data?: { midurlinfo?: Array<{ purl?: string }> } } }>(
-    'https://u.y.qq.com/cgi-bin/musicu.fcg',
-    {
-      comm: {
-        ct: 24, cv: 0, format: 'json',
-        uin: cookie ? Number(uin) : 0,
-        authst: cookie
-          ? (/(?:^|;\s*)(?:qm_keyst|qqmusic_key)=([^;]+)/.exec(cookie)?.[1] ?? '')
-          : '',
-        tmeLoginType: 2,
-      },
-      req_0: {
-        module: 'vkey.GetVkeyServer',
-        method: 'CgiGetVkey',
-        param: {
-          guid: String(Math.floor(Math.random() * 9_000_000_000) + 1_000_000_000),
-          songmid: [QQ_VIP_PROBE_MID],
-          songtype: [0],
-          uin: cookie ? uin : '0',
-          loginflag: cookie ? 1 : 0,
-          platform: '20',
-        },
-      },
-    },
-    { Referer: 'https://y.qq.com/', ...(cookie ? { Cookie: cookie } : {}) },
-  )
-  const infos = data?.req_0?.data?.midurlinfo ?? []
-  return infos.some((i) => typeof i?.purl === 'string' && i.purl.length > 0)
+/**
+ * Cookie 字段解析（真 VIP 被判非会员的手机端根因之一）：
+ * 旧版 authst 用正则取字符串里先出现的 qm_keyst/qqmusic_key——扫码落盘
+ * 顺序恰是 qm_keyst 在前，而 musicu 认的 authst 是 qqmusic_key；粘贴的
+ * Cookie 里两者还可能一新一旧、带引号/URL 编码/换行/「Cookie:」前缀/
+ * 重复字段，正则取到旧值或整串被原生层拒发，探针就按未登录回空 purl。
+ * 这里逐字段解析：去前缀引号、票据字段解码、重复字段后值覆盖空值不
+ * 覆盖、重组成干净的 Cookie 头；authst 候选 qqmusic_key 优先、
+ * qm_keyst 兜底、最后还有「只带 Cookie 不带 authst」（与 sources.ts
+ * 播放 vkey 同路）逐个试，任一拿到直链即算数。
+ */
+interface QqAuth {
+  uin: string
+  cookieHeader: string
+  authstCandidates: string[]
+  tmeLoginType: number
+  pSkey: string
 }
 
-/** 带本人 Cookie 有直链、匿名没有 → 会员；异常回 false 不误报（与桌面 probeQqVip 同口径） */
-async function probeQqVip(cookie: string, uin: string): Promise<boolean> {
+function parseQqAuth(cookie: string): QqAuth | null {
+  const fields = new Map<string, string>()
+  const text = cookie.replace(/^\s*cookie\s*:/i, '')
+  for (const part of text.split(/[;\n]/)) {
+    const eq = part.indexOf('=')
+    if (eq <= 0) continue
+    const name = part.slice(0, eq).trim()
+    let value = part.slice(eq + 1).trim().replace(/^"|"$/g, '')
+    if (!name || !value) continue
+    if (/^(qm_keyst|qqmusic_key|p_skey|skey)$/.test(name) && value.includes('%')) {
+      try { value = decodeURIComponent(value) } catch { /* 非编码原文，保留 */ }
+    }
+    fields.set(name, value)
+  }
+  let uin = ''
+  for (const k of ['uin', 'p_uin', 'qqmusic_uin', 'pt2gguin']) {
+    const raw = (fields.get(k) ?? '').replace(/^o/i, '')
+    if (/^\d{5,12}$/.test(raw)) { uin = raw; break }
+  }
+  if (!uin) uin = extractQqUin(cookie)
+  if (!uin) return null
+  const authstCandidates = [...new Set(
+    [fields.get('qqmusic_key') ?? '', fields.get('qm_keyst') ?? ''].filter(Boolean),
+  )]
+  // 补齐 musicu 认的字段名：只有 qqmusic_uin/qm_keyst 的粘贴 Cookie
+  // 也能被服务端认出登录态（只补缺失，不覆盖已有值）
+  if (!fields.has('uin')) fields.set('uin', `o${uin}`)
+  if (authstCandidates.length) {
+    if (!fields.has('qqmusic_key')) fields.set('qqmusic_key', authstCandidates[0])
+    if (!fields.has('qm_keyst')) fields.set('qm_keyst', authstCandidates[0])
+  }
+  const loginType = Number(fields.get('tmeLoginType') ?? 0)
+  return {
+    uin,
+    cookieHeader: [...fields.entries()].map(([k, v]) => `${k}=${v}`).join('; '),
+    authstCandidates,
+    tmeLoginType: loginType === 1 || loginType === 2 ? loginType : 2,
+    pSkey: fields.get('p_skey') ?? '',
+  }
+}
+
+/**
+ * 清原生 Cookie 仓（真 VIP 被判非会员的另一手机端根因）：CapacitorHttp
+ * 走原生 URLSession，扫码/接口响应下发的票据会进 HTTPCookieStorage 并
+ * 被自动附带——「匿名对照」请求其实带着本人登录票据，同样拿到 purl，
+ * 旧逻辑随即判非会员；带 Cookie 的请求也可能同名字段重复、服务端取
+ * 到旧值。本 App 登录态只认手工 Cookie 头（见 startQrLogin），判定前
+ * 与匿名探针前各清一次仓，让两组请求都只认我们显式给的头。
+ */
+async function clearNativeCookies(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return
+  await CapacitorCookies.clearAllCookies().catch(() => undefined)
+}
+
+// 周杰伦长期绿钻独占曲三首（晴天两个版本 + 夜曲）：单曲下架/转免费/
+// 接口对单曲抖动时其余探针仍能判定；逐曲与匿名对照，任一首「带本人
+// Cookie 有直链、匿名没有」即会员，转免费的探针曲自动失效不误报。
+const QQ_VIP_PROBE_MIDS = ['004YZbkL2MNHoY', '0039MnYb0qxYhV', '001zMQr71F1Qo8']
+
+interface VkeyEntry { mid: string; purl: string; filename: string }
+
+/**
+ * 一次 vkey 探针请求。回 null = 无结论（网络异常/响应形状不对），
+ * 与「接口明确回了但没有 purl」严格区分：旧版两者都算 false，一次
+ * 抖动就把真会员判成非会员。auth 为 null 时是真匿名对照（不带
+ * Cookie 头、uin=0、loginflag=0，调用前已清原生仓）。
+ */
+async function qqVkeyRequest(
+  auth: QqAuth | null, authst: string, mids: string[], filenames?: string[],
+): Promise<VkeyEntry[] | null> {
   try {
-    if (!(await qqVkeyProbe(cookie, uin))) return false
-    return !(await qqVkeyProbe('', uin))
+    const param: Record<string, unknown> = {
+      guid: String(Math.floor(Math.random() * 9_000_000_000) + 1_000_000_000),
+      songmid: mids,
+      songtype: mids.map(() => 0),
+      uin: auth ? auth.uin : '0',
+      loginflag: auth ? 1 : 0,
+      platform: '20',
+    }
+    if (filenames) param.filename = filenames
+    const data = await postJson<{
+      req_0?: { data?: { midurlinfo?: Array<{ purl?: string; filename?: string; songmid?: string }> } }
+      req?: { data?: { midurlinfo?: Array<{ purl?: string; filename?: string; songmid?: string }> } }
+    }>(
+      'https://u.y.qq.com/cgi-bin/musicu.fcg',
+      {
+        comm: {
+          ct: 24, cv: 0, format: 'json',
+          uin: auth ? Number(auth.uin) : 0,
+          authst,
+          tmeLoginType: auth?.tmeLoginType ?? 2,
+        },
+        req_0: { module: 'vkey.GetVkeyServer', method: 'CgiGetVkey', param },
+      },
+      { Referer: 'https://y.qq.com/', ...(auth ? { Cookie: auth.cookieHeader } : {}) },
+    )
+    const infos = data?.req_0?.data?.midurlinfo ?? data?.req?.data?.midurlinfo
+    if (!Array.isArray(infos)) return null
+    return infos.map((info, i) => ({
+      mid: typeof info?.songmid === 'string' && info.songmid ? info.songmid : (mids[i] ?? ''),
+      purl: typeof info?.purl === 'string' ? info.purl : '',
+      filename: typeof info?.filename === 'string' ? info.filename : '',
+    }))
   } catch {
-    return false
+    return null
+  }
+}
+
+/** 无结论时重试（明确回空 purl 不重试）；重试仍无结论回 null */
+async function qqVkeyRequestRetry(
+  auth: QqAuth | null, authst: string, mids: string[], filenames?: string[],
+): Promise<VkeyEntry[] | null> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const got = await qqVkeyRequest(auth, authst, mids, filenames)
+    if (got) return got
+    if (attempt < 2) await new Promise((r) => setTimeout(r, 500 * (attempt + 1)))
+  }
+  return null
+}
+
+const purlMidsOf = (entries: VkeyEntry[]) =>
+  new Set(entries.filter((e) => e.purl && e.mid).map((e) => e.mid))
+
+/**
+ * 带本人登录态探三首独占曲，拿到 purl 的 mid 集合。
+ * authst 逐候选试（qqmusic_key → qm_keyst → 只带 Cookie）：某候选
+ * 明确回空 purl 才换下一个；网络无结论则停（换候选也只会再超时）。
+ * 首轮回 filename 却无 purl 时按 sources.ts 播放同路，用 filename 里
+ * 的 media_mid 拼 M500/C400 音质档再探一次（部分曲默认档不下发 purl）。
+ */
+async function probeQqVipAuthMids(auth: QqAuth): Promise<Set<string>> {
+  for (const authst of [...auth.authstCandidates, '']) {
+    const entries = await qqVkeyRequestRetry(auth, authst, QQ_VIP_PROBE_MIDS)
+    if (!entries) break
+    const got = purlMidsOf(entries)
+    if (got.size) return got
+    const mids: string[] = []
+    const filenames: string[] = []
+    for (const e of entries) {
+      const mediaMid = /^(?:M800|M500|C400|RS01)(.+)\.(?:mp3|m4a)$/.exec(e.filename)?.[1]
+      if (!e.mid || !mediaMid) continue
+      mids.push(e.mid, e.mid)
+      filenames.push(`M500${mediaMid}.mp3`, `C400${mediaMid}.m4a`)
+    }
+    if (filenames.length) {
+      const retry = await qqVkeyRequestRetry(auth, authst, mids, filenames)
+      if (retry && purlMidsOf(retry).size) return purlMidsOf(retry)
+    }
+  }
+  return new Set()
+}
+
+/**
+ * 探针判定会员：带本人 Cookie 有直链、匿名没有 → 会员。
+ * 异常不误判：带 Cookie 一侧无结论/无直链不声称会员；匿名一侧重试
+ * 后仍无结论时不推翻已拿到的直链证据（探针曲为长期独占且已清原生
+ * 仓防对照污染，一次匿名接口抖动不该把真会员打回非会员）。
+ */
+async function probeQqVip(auth: QqAuth): Promise<boolean> {
+  const authMids = await probeQqVipAuthMids(auth)
+  if (!authMids.size) return false
+  await clearNativeCookies() // 带 Cookie 的探针响应可能又往原生仓塞了票据
+  const anonEntries = await qqVkeyRequestRetry(null, '', QQ_VIP_PROBE_MIDS)
+  if (!anonEntries) return true
+  const anonMids = purlMidsOf(anonEntries)
+  return [...authMids].some((mid) => !anonMids.has(mid))
+}
+
+/** 基础信息接口：昵称 + 深挖会员字段；authst 逐候选试到有昵称为止 */
+async function fetchQqBaseInfo(auth: QqAuth): Promise<{ nickname: string; isVip: boolean }> {
+  for (const authst of [...auth.authstCandidates, '']) {
+    try {
+      const data = await postJson<{ req?: { data?: Record<string, unknown> } }>(
+        'https://u.y.qq.com/cgi-bin/musicu.fcg',
+        {
+          comm: {
+            ct: 24, cv: 0, format: 'json', uin: Number(auth.uin),
+            authst, tmeLoginType: auth.tmeLoginType,
+          },
+          req: {
+            module: 'userInfo.BaseUserInfoServer',
+            method: 'get_user_baseinfo_v2',
+            param: { vec_uin: [auth.uin] },
+          },
+        },
+        { Referer: 'https://y.qq.com/', Cookie: auth.cookieHeader },
+      )
+      const d = (data?.req?.data ?? {}) as Record<string, unknown>
+      const map = (d.map_userinfo ?? {}) as Record<string, Record<string, unknown>>
+      const info = map[auth.uin] ?? (d.userinfo as Record<string, unknown> | undefined) ?? d
+      const nickname = String(info?.nick ?? info?.nickname ?? '')
+      const isVip = qqVipValueFromInfo(info) > 0 || qqVipValueFromInfo(d) > 0
+      if (nickname || isVip) return { nickname, isVip }
+    } catch { /* 换下一个 authst 候选；全失败回空，由主页接口/探针兜底 */ }
+  }
+  return { nickname: '', isVip: false }
+}
+
+/**
+ * 个人主页接口（歌单同步已在用同一接口）：creator 子树里常带会员
+ * 字段与昵称，作为基础信息接口之外的第二会员信号；只挖 creator/
+ * userinfo 子树，避免把关注列表里别人的 vip 标记算到本人头上。
+ */
+async function fetchQqHomepageInfo(auth: QqAuth): Promise<{ nickname: string; isVip: boolean }> {
+  try {
+    const url = 'https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg'
+      + `?cid=205360838&userid=${auth.uin}&reqfrom=1&g_tk=${qqGtk(auth.pSkey)}`
+      + `&loginUin=${auth.uin}&format=json&inCharset=utf8&outCharset=utf-8`
+    const data = await getJson<{ data?: Record<string, unknown> }>(url, {
+      Referer: 'https://y.qq.com/', 'User-Agent': DESKTOP_UA, Cookie: auth.cookieHeader,
+    })
+    const d = (data?.data ?? {}) as Record<string, unknown>
+    const creator = (d.creator ?? d.userinfo ?? d) as Record<string, unknown>
+    return {
+      nickname: String(creator?.nick ?? creator?.nickname ?? ''),
+      isVip: qqVipValueFromInfo(creator) > 0,
+    }
+  } catch {
+    return { nickname: '', isVip: false }
   }
 }
 
 async function fetchQqProfile(cookie: string): Promise<AccountProfile | null> {
-  const uin = extractQqUin(cookie)
-  if (!uin) return null
-  try {
-    const data = await postJson<{ req?: { data?: Record<string, unknown> } }>(
-      'https://u.y.qq.com/cgi-bin/musicu.fcg',
-      {
-        comm: {
-          ct: 24, cv: 0, format: 'json', uin: Number(uin),
-          authst: /(?:^|;\s*)(?:qm_keyst|qqmusic_key)=([^;]+)/.exec(cookie)?.[1] ?? '',
-          tmeLoginType: 2,
-        },
-        req: {
-          module: 'userInfo.BaseUserInfoServer',
-          method: 'get_user_baseinfo_v2',
-          param: { vec_uin: [uin] },
-        },
-      },
-      { Referer: 'https://y.qq.com/', Cookie: cookie },
-    )
-    const d = (data?.req?.data ?? {}) as Record<string, unknown>
-    const map = (d.map_userinfo ?? {}) as Record<string, Record<string, unknown>>
-    const info = map[uin] ?? (d.userinfo as Record<string, unknown> | undefined) ?? d
-    const nickname = String(info?.nick ?? info?.nickname ?? '')
-    if (!nickname) return null
-    // 基础信息接口不回会员字段：先深挖，挖不到再探 VIP 独占曲直链
-    let isVip = qqVipValueFromInfo(info) > 0 || qqVipValueFromInfo(d) > 0
-    if (!isVip) isVip = await probeQqVip(cookie, uin)
-    return { platform: 'qq', nickname, isVip, vipLabel: isVip ? 'QQ 音乐会员' : '' }
-  } catch {
-    return null
+  const auth = parseQqAuth(cookie)
+  if (!auth) return null
+  await clearNativeCookies()
+  // 基础信息 + 个人主页两路会员信号并行；旧版昵称为空直接回 null，
+  // 探针根本没机会跑，界面就只剩「已登录（非会员）」——现在昵称
+  // 缺失不阻断判定，有会员证据照样报会员（昵称给兜底文案）。
+  const [base, home] = await Promise.all([fetchQqBaseInfo(auth), fetchQqHomepageInfo(auth)])
+  const nickname = base.nickname || home.nickname
+  let isVip = base.isVip || home.isVip
+  if (!isVip) isVip = await probeQqVip(auth)
+  if (!nickname && !isVip) return null
+  return {
+    platform: 'qq',
+    nickname: nickname || 'QQ 音乐用户',
+    isVip,
+    vipLabel: isVip ? 'QQ 音乐会员' : '',
   }
 }
 

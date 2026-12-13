@@ -172,7 +172,9 @@ export async function fetchNeteaseDaily(cookie: string): Promise<Playlist> {
 
 function qqHeaders(cookie = ''): Record<string, string> {
   const h: Record<string, string> = { Referer: 'https://y.qq.com/' }
-  if (cookie) h.Cookie = cookie
+  // 粘贴/扫码来的 Cookie 可能混入换行，非法 header 字符会让整请求失败
+  const clean = cookie.replace(/[\r\n]+/g, ' ').trim()
+  if (clean) h.Cookie = clean
   return h
 }
 
@@ -249,12 +251,63 @@ async function searchQqSmartbox(keyword: string, limit: number, cookie: string):
   return out
 }
 
+/**
+ * 旧版 GET 全量搜索（主力，与桌面同步）：shc.y.qq.com 主机匿名即返回
+ * 完整列表（c.y.qq.com 同路径恒 500）；字段是旧命名
+ * （songmid/songname/albumname/pay.payplay）。2026-12-13 实测：
+ * 搜「虚拟」返回 30 首、第 1 名陈粒原唱。此前主力 desktop 搜索恒空、
+ * 只剩 smartbox 约 4 条建议兜底，用户端一断 QQ 整源 0 首。
+ */
+async function searchQqLegacy(keyword: string, limit: number, cookie: string): Promise<Song[]> {
+  const q = new URLSearchParams({
+    ct: '24', qqmusic_ver: '1298', new_json: '1', remoteplace: 'txt.yqq.song',
+    searchid: String(Date.now()).slice(-10), t: '0', aggr: '1', cr: '1',
+    catZhida: '1', lossless: '0', flag_qc: '0', p: '1',
+    n: String(Math.max(1, Math.min(50, limit))), w: keyword, g_tk: '5381',
+    loginUin: '0', hostUin: '0', format: 'json', inCharset: 'utf8',
+    outCharset: 'utf-8', notice: '0', platform: 'yqq.json', needNewCode: '0',
+  })
+  const resp = await getJson<{
+    data?: {
+      song?: {
+        list?: Array<{
+          songmid?: string; songname?: string; interval?: number
+          singer?: Array<{ name?: string }>
+          albumname?: string; albummid?: string
+          pay?: { payplay?: number; pay_play?: number }
+        }>
+      }
+    }
+  }>(`https://shc.y.qq.com/soso/fcgi-bin/search_for_qq_cp?${q}`, qqHeaders(cookie))
+  const out: Song[] = []
+  for (const s of resp.data?.song?.list ?? []) {
+    if (!s.songmid || !s.songname) continue
+    out.push({
+      id: `qq:${s.songmid}`, src: 'qq', key: s.songmid, title: s.songname,
+      artist: (s.singer ?? []).map((x) => x.name).filter(Boolean).join(' / '),
+      album: s.albumname ?? '', durationSec: s.interval ?? 0,
+      coverUrl: qqCoverUrl(s.albummid),
+      isPaid: (s.pay?.payplay ?? s.pay?.pay_play ?? 0) > 0,
+    })
+    if (out.length >= limit) break
+  }
+  return out
+}
+
 export async function searchQq(keyword: string, limit = 30, cookie = ''): Promise<Song[]> {
-  try {
-    const desktop = await searchQqDesktop(keyword, limit, cookie)
-    if (desktop.length) return desktop
-  } catch { /* smartbox 兜底 */ }
-  try { return await searchQqSmartbox(keyword, limit, cookie) } catch { return [] }
+  // 通道链：旧版全量搜索 → desktop → smartbox 建议；
+  // 带 Cookie 整轮搜空/失败再匿名重试（过期 Cookie 不应连累免费歌搜索，
+  // 与 qqPlayUrl 同口径）
+  const channels = [searchQqLegacy, searchQqDesktop, searchQqSmartbox]
+  for (const ck of cookie ? [cookie, ''] : ['']) {
+    for (const fn of channels) {
+      try {
+        const hits = await fn(keyword, limit, ck)
+        if (hits.length) return hits
+      } catch { /* 下一个通道 */ }
+    }
+  }
+  return []
 }
 
 const GUID = String(Math.floor(Math.random() * 9_000_000_000) + 1_000_000_000)

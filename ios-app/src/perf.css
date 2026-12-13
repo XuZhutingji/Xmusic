@@ -1,0 +1,57 @@
+/* ===== 性能 + 可读性收口层（2026-12-13，独立文件最后导入，避免与并行改动冲突）=====
+   查到的问题（手机 ios-app）：
+   1. sheet 已改近不透明底（alpha .97~.98）却仍带 backdrop-filter
+      blur(18px)，且 sheet-mask 全屏 blur(8px)：不透明面板的 backdrop
+      完全看不见，纯浪费一层全屏合成；mask 再叠一层。
+   2. 常驻胶囊 blur(14px) 压在动效背景上每帧重采样。
+   3. transition:all .55s（胶囊进出场）会把 width/height/filter 等
+      贵属性一并动画；封面墙 transition filter 同理。
+   4. 文字令牌太淡：--ui-sub .54~.56，压亮封面看不清。
+   本层只做：砍无效/嵌套模糊、降常驻模糊、过渡收窄到
+   opacity/transform、长列表 content-visibility、文字令牌抬下限。
+   安卓已有 is-android 全关模糊层，本层不与之冲突。 */
+
+/* --- 可读性：文字令牌下限 --- */
+.app{--ui-sub:rgba(246,248,247,.72)}
+.app.pack-misthand{--ui-sub:rgba(26,29,33,.74)}
+.app.pack-misthand .sheet{--ui-sub:rgba(26,29,33,.74)}
+.app.pack-rhythm{--ui-sub:rgba(200,212,245,.72)}
+
+/* --- 砍无效模糊：不透明 sheet 不需要 backdrop；mask 8px → 4px --- */
+.app .sheet{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+.app .sheet-mask{
+  backdrop-filter:blur(4px) saturate(1.15)!important;
+  -webkit-backdrop-filter:blur(4px) saturate(1.15)!important}
+/* 常驻控件 14px → 10px */
+.app .top-capsule,.app .capsule,.app .fab,.app .blind-entry{
+  backdrop-filter:blur(10px) saturate(1.3)!important;
+  -webkit-backdrop-filter:blur(10px) saturate(1.3)!important}
+/* sheet 内小元素不自带模糊层 */
+.app .sheet .cta,.app .sheet .chip,.app .sheet .mode-btn,
+.app .sheet .seg button,.app .sheet .drawer-grid button,.app .sheet .qr-box{
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+
+/* --- 过渡收窄：transition:all / filter 过渡 → 只走 opacity/transform --- */
+.app .capsule-enter-active,.app .capsule-leave-active,
+.app .toast-enter-active,.app .toast-leave-active{
+  transition:opacity .35s var(--ease,ease),transform .35s var(--ease,ease)!important}
+.app .folia-wall{transition:opacity .5s cubic-bezier(.4,0,.2,1)!important}
+/* 切包/切歌 background 过渡 .6s → .32s，减少渐变逐帧重绘 */
+.app .sheet,.app .top-capsule,.app .capsule,.app .fab,.app .blind-entry{
+  transition:background .32s ease,border-color .32s ease,color .32s ease,
+    opacity .32s ease,transform .32s ease}
+
+/* --- 长列表离屏行不渲染 --- */
+.app .track-row,.app .pl-row,.app .queue-row,.app .remote-row,.app .sheet .row{
+  content-visibility:auto;contain-intrinsic-size:auto 56px}
+
+/* --- 系统级降级 --- */
+@media (prefers-reduced-transparency:reduce){
+  .app .sheet-mask,.app .top-capsule,.app .capsule,.app .fab,.app .blind-entry{
+    backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{
+    animation-duration:.01ms!important;animation-iteration-count:1!important;
+    transition-duration:.01ms!important}
+}

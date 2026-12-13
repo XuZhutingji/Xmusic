@@ -64,8 +64,8 @@ type Panel = '' | 'drawer' | 'styles' | 'playlists' | 'search' | 'sync' | 'setti
 const splashOn = ref(true); setTimeout(()=>{splashOn.value=false},1600)
 const panel = ref<Panel>('')
 /** 面板统一开关：打开/关闭都清掉长按计时，防止长按菜单在关面板后又自己弹出来（关不掉感） */
-function openPanel(next: Panel) { clearTimeout(pressTimer); capsuleExpanded.value = false; panel.value = next; if (next === 'stems') void maybeModelSeparate() }
-function closePanel() { clearTimeout(pressTimer); panel.value = ''; menuSong.value = null }
+function openPanel(next: Panel) { clearTimeout(pressTimer); capsuleExpanded.value = false; chromeManualHidden.value = false; chromeIdle.value = false; panel.value = next; if (next === 'stems') void maybeModelSeparate() }
+function closePanel() { clearTimeout(pressTimer); panel.value = ''; menuSong.value = null; chromeManualHidden.value = false; wakeChrome() }
 /* 底部进度胶囊：默认只露 时间—进度—时间，触摸展开控制层，4s 无操作自动收回 */
 const capsuleExpanded = ref(false)
 let capsuleTimer = 0
@@ -77,6 +77,8 @@ function setCapsuleExpanded(on: boolean) {
 function pokeCapsule() { if (capsuleExpanded.value) setCapsuleExpanded(true) }
 /** 右下圆钮：同一个按钮同一位置，开面板⇄变 × 关面板（点一下开、再点一下关） */
 function togglePanelFab() {
+  chromeManualHidden.value = false
+  chromeIdle.value = false
   if (panel.value) closePanel()
   else openPanel('drawer')
 }
@@ -157,31 +159,48 @@ function setStylePack(id: StylePackId) {
    选横屏立刻横过来，之后把手机转到横屏时视口翻转、旋转自动撤掉，
    两种状态共用同一套横屏布局，无缝衔接。平板/桌面大屏不强转，
    只靠物理旋转 + lock。横屏主页=封面墙铺满+中央卡，播放=全屏沉浸歌词。 */
-type OrientationPref = 'portrait' | 'landscape'
-const orientationPref = ref<OrientationPref>(
-  load<string>('xmusic.orientation', 'portrait') === 'landscape' ? 'landscape' : 'portrait')
+type OrientationPref = 'auto' | 'portrait' | 'landscape'
+/* 默认 auto：物理旋转即跟随（横屏沉浸/竖屏主页）。旧版默认竖屏存档无法与
+   用户主动选竖屏区分，一次性迁移到 auto 并打 v2 标记，之后的选择照常记住。 */
+const orientationPref = ref<OrientationPref>((() => {
+  const stored = load<string>('xmusic.orientation', '')
+  if (!load<boolean>('xmusic.orientation.v2', false)) {
+    save('xmusic.orientation', 'auto'); save('xmusic.orientation.v2', true)
+    return 'auto'
+  }
+  return stored === 'portrait' || stored === 'landscape' ? stored : 'auto'
+})())
 const viewportLandscape = ref(window.innerWidth > window.innerHeight)
 const phoneViewport = ref(Math.min(window.innerWidth, window.innerHeight) <= 540)
-const isLandscape = computed(() => orientationPref.value === 'landscape')
-const forceLandscape = computed(() => isLandscape.value && !viewportLandscape.value && phoneViewport.value)
-const forcePortrait = computed(() => !isLandscape.value && viewportLandscape.value && phoneViewport.value)
+const isLandscape = computed(() => orientationPref.value === 'landscape'
+  || (orientationPref.value === 'auto' && viewportLandscape.value))
+const forceLandscape = computed(() => orientationPref.value === 'landscape' && !viewportLandscape.value && phoneViewport.value)
+const forcePortrait = computed(() => orientationPref.value === 'portrait' && viewportLandscape.value && phoneViewport.value)
 function syncViewportOrientation() {
   viewportLandscape.value = window.innerWidth > window.innerHeight
   phoneViewport.value = Math.min(window.innerWidth, window.innerHeight) <= 540
 }
 window.addEventListener('resize', syncViewportOrientation)
 window.addEventListener('orientationchange', syncViewportOrientation)
+window.visualViewport?.addEventListener('resize', syncViewportOrientation)
+window.matchMedia?.('(orientation: landscape)').addEventListener?.('change', syncViewportOrientation)
 function lockScreenOrientation(pref: OrientationPref) {
   try {
-    const so = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }
-    so?.lock?.(pref)?.catch(() => undefined)
-  } catch { /* 不支持 lock 的 WebView 靠 CSS 旋转兜底 */ }
+    const so = screen.orientation as ScreenOrientation & {
+      lock?: (o: string) => Promise<void>; unlock?: () => void
+    }
+    if (pref === 'auto') so?.unlock?.()
+    else so?.lock?.(pref)?.catch(() => undefined)
+  } catch { /* 不支持 lock 的 WebView 靠 CSS 旋转兜底，auto 靠物理旋转 */ }
 }
 function setOrientation(pref: OrientationPref) {
   orientationPref.value = pref
   save('xmusic.orientation', pref)
+  save('xmusic.orientation.v2', true)
   lockScreenOrientation(pref)
-  showToast(pref === 'landscape' ? '已切横屏 · 封面墙 + 沉浸歌词' : '已切竖屏')
+  syncViewportOrientation()
+  showToast(pref === 'auto' ? '自动方向 · 跟随手机旋转'
+    : pref === 'landscape' ? '已切横屏 · 封面墙 + 沉浸歌词' : '已切竖屏')
 }
 
 let toastTimer = 0
@@ -255,13 +274,36 @@ const activePlaylist = computed(
 )
 const wallTracks = computed(() => activePlaylist.value?.tracks ?? [])
 /* 每日音乐盲盒：全部歌单去重为抽盒池，揭晓自动播放 */
-const blindTracks = computed<BlindTrack[]>(() => {
-  const seen = new Set<string>(); const out: BlindTrack[] = []
+const blindPoolSongs = computed<Song[]>(() => {
+  const seen = new Set<string>(); const out: Song[] = []
   for (const pl of playlists.value) for (const t of pl.tracks) {
-    if (seen.has(t.id)) continue; seen.add(t.id)
-    out.push({ id: t.id, title: t.title, artist: t.artist, coverUrl: t.coverUrl, album: t.album })
+    if (seen.has(t.id)) continue; seen.add(t.id); out.push(t)
   }
   return out
+})
+/* 池为空（还没导入歌单）时不落 BlindBox 内置演示：上层用 aggregateSearch
+   拉真曲真封面兜底，揭晓可直接播；拉取失败才回落内置演示，playBlind 再搜播。 */
+const blindDemoSongs = ref<Song[]>([])
+let blindDemoLoading = false
+async function ensureBlindDemo() {
+  if (blindPoolSongs.value.length || blindDemoSongs.value.length || blindDemoLoading) return
+  blindDemoLoading = true
+  try {
+    const seeds = ['周杰伦', '林俊杰', '邓紫棋', '陈奕迅', '薛之谦', '毛不易', '李荣浩']
+    const kw = seeds[Math.floor(Date.now() / 86400000) % seeds.length]!
+    const found = await aggregateSearch(kw, 12, {
+      qqCookie: cookies.qq, neteaseCookie: cookies.netease,
+    })
+    blindDemoSongs.value = found
+      .filter((t) => t.coverUrl)
+      .sort((a, b) => Number(a.isPaid ?? false) - Number(b.isPaid ?? false))
+      .slice(0, 8)
+  } catch { /* 网络失败保留空池，BlindBox 内置演示 + playBlind 搜播兜底 */ }
+  finally { blindDemoLoading = false }
+}
+const blindTracks = computed<BlindTrack[]>(() => {
+  const src = blindPoolSongs.value.length ? blindPoolSongs.value : blindDemoSongs.value
+  return src.map((t) => ({ id: t.id, title: t.title, artist: t.artist, coverUrl: t.coverUrl, album: t.album }))
 })
 const blindOpen = ref(false)
 /* 盲盒入口在主页左下小胶囊；每次打开 app 开屏后自动弹一次，
@@ -273,10 +315,22 @@ function refreshBlindOpened() {
   try { blindOpenedToday.value = localStorage.getItem('xmusic-blindbox-opened') === key } catch { /* 忽略 */ }
 }
 refreshBlindOpened()
-function playBlind(t: BlindTrack) {
+async function playBlind(t: BlindTrack) {
   const all = playlists.value.flatMap((pl) => pl.tracks)
-  const song = all.find((x) => x.id === t.id)
-  if (song) void playSong(song, all)
+  const local = all.find((x) => x.id === t.id)
+  if (local) { void playSong(local, all); return }
+  const demo = blindDemoSongs.value.find((x) => x.id === t.id)
+  if (demo) { void playSong(demo, blindDemoSongs.value); return }
+  /* 内置演示曲（无封面占位）：按歌名+歌手现搜原唱真曲播放 */
+  try {
+    showToast(`正在为你找《${t.title}》…`)
+    const found = await aggregateSearch(`${t.title} ${t.artist}`, 8, {
+      qqCookie: cookies.qq, neteaseCookie: cookies.netease,
+    })
+    const song = found.find((x) => x.title.includes(t.title) && x.coverUrl) ?? found[0]
+    if (song) { blindDemoSongs.value = found; void playSong(song, found); return }
+    showToast('没搜到这首，同步歌单后盲盒会抽你的歌')
+  } catch { showToast('搜索失败，检查网络后重试') }
 }
 /** 封面墙格子：真实封面 + 雾面星点填充格（不露空框），至少 20 格 */
 const wallCells = computed(() => {
@@ -1523,7 +1577,14 @@ function sampleAccent(url: string, token: number) {
       if (!w) return
       r /= w; g /= w; b /= w
       const lift = (v: number) => Math.round(Math.min(255, v * 1.25 + 36))
-      appEl.value?.style.setProperty('--cover-accent', `rgb(${lift(r)},${lift(g)},${lift(b)})`)
+      const [lr, lg, lb] = [lift(r), lift(g), lift(b)]
+      appEl.value?.style.setProperty('--cover-accent', `rgb(${lr},${lg},${lb})`)
+      /* 实心封面色底字色：按 WCAG 相对亮度对比度选深字/白字，
+         封面色偏暗时写死深字会糊（搜索/导入主按钮看不清） */
+      const lin = (v: number) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4) }
+      const lum = 0.2126 * lin(lr) + 0.7152 * lin(lg) + 0.0722 * lin(lb)
+      appEl.value?.style.setProperty('--cover-on-accent',
+        1.05 / (lum + 0.05) >= (lum + 0.05) / 0.056 ? '#ffffff' : '#10131a')
     } catch { /* 画布被污染：保留风格包强调色 */ }
   }
   img.src = url
@@ -2518,6 +2579,7 @@ onMounted(() => {
       setTimeout(tryBlindAuto, 300)
       return
     }
+    void ensureBlindDemo()
     blindOpen.value = true
   }
   setTimeout(tryBlindAuto, 1900)
@@ -2949,8 +3011,9 @@ onMounted(() => {
 
     <!-- 每日盲盒入口：主页左下不抢眼小胶囊（启动还会自动弹一次） -->
     <button v-if="view === 'home' && !panel" class="blind-entry" type="button"
+      :class="{ 'above-capsule': !!current }"
       :aria-label="blindOpenedToday ? '查看今日已开盲盒' : '开启今日盲盒'"
-      @click="blindOpen = true">
+      @click="void ensureBlindDemo(); blindOpen = true">
       <i aria-hidden="true">?</i>盲盒<em v-if="!blindOpenedToday" aria-hidden="true" />
     </button>
 
@@ -3042,7 +3105,7 @@ onMounted(() => {
 
           <!-- 搜索 -->
           <template v-else-if="panel === 'search'">
-            <div class="row">
+            <div class="row search-row">
               <input v-model="searchKw" class="field grow" placeholder="歌名 / 部分歌名 / 歌手，如：修炼爱、周杰"
                 @keyup.enter="doSearch" />
               <button class="cta" :disabled="searching" @click="doSearch">{{ searching ? '搜…' : '搜索' }}</button>
@@ -3130,13 +3193,14 @@ onMounted(() => {
           <template v-else-if="panel === 'settings'">
             <label class="label">屏幕方向</label>
             <div class="seg orient-seg" role="group" aria-label="屏幕方向">
+              <button :class="{ active: orientationPref === 'auto' }" @click="setOrientation('auto')">自动</button>
               <button :class="{ active: orientationPref === 'portrait' }" @click="setOrientation('portrait')">
                 <i class="orient-ico" aria-hidden="true" />竖屏</button>
               <button :class="{ active: orientationPref === 'landscape' }" @click="setOrientation('landscape')">
                 <i class="orient-ico land" aria-hidden="true" />横屏</button>
             </div>
-            <p class="hint orient-hint">横屏主页是封面墙铺满 + 中央卡，播放页全屏沉浸歌词；选择会记住，
-              下次打开还是这个方向。切横屏后把手机转过来，画面最完整。</p>
+            <p class="hint orient-hint">默认自动：把手机转横屏即封面墙铺满 + 全屏沉浸歌词，转回竖屏即主页；
+              选竖屏/横屏则锁定该方向。选择会记住。</p>
             <label class="label">QQ 音乐 Cookie（本人会员，VIP 曲播放用）</label>
             <textarea v-model="cookies.qq" class="field area" rows="3"
               placeholder="uin=o123456; qm_keyst=…; qqmusic_key=…" />

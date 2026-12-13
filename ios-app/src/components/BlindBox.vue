@@ -16,11 +16,13 @@ export interface BlindTrack { id: string; title: string; artist: string; coverUr
 const props = withDefaults(defineProps<{ tracks: BlindTrack[]; ambientCover?: string; lyricLine?: string }>(), { ambientCover: '', lyricLine: '' })
 const emit = defineEmits<{ (e: 'play', track: BlindTrack): void; (e: 'close'): void }>()
 
+/* 演示曲带真封面（公开 CDN，揭晓照常 emit play 由上层按歌名+歌手搜播）；
+   醒时梦暂无稳定公开封面图源，coverUrl 留空走首字渐变兜底 */
 const DEMO: BlindTrack[] = [
-  { id: 'demo:1', title: '海屿你', artist: '马也_Crabbit', coverUrl: '' },
-  { id: 'demo:2', title: '如果呢', artist: '郑润泽', coverUrl: '' },
-  { id: 'demo:3', title: '忘不掉的你', artist: 'h3R3', coverUrl: '' },
-  { id: 'demo:4', title: '醒时梦', artist: '世界之外', coverUrl: '' },
+  { id: 'demo:1', title: '海屿你', artist: '马也_Crabbit', album: '海屿你', coverUrl: 'https://p1.music.126.net/RfguLkQJ8aMVkiIaxdy70Q==/109951170483263672.jpg?imageView&thumbnail=360y360&quality=75&tostatic=0' },
+  { id: 'demo:2', title: '如果呢', artist: '郑润泽', album: '如果呢', coverUrl: 'https://p3.music.126.net/-xMsNLpquZTmMZlIztTgHg==/109951165953469081.jpg' },
+  { id: 'demo:3', title: '忘不掉的你', artist: 'h3R3', album: '忘不掉的你', coverUrl: 'https://img1.kuwo.cn/star/albumcover/500/s4s3/72/1215057322.jpg' },
+  { id: 'demo:4', title: '醒时梦', artist: '世界之外', album: '《世界之外》此情久长主题专辑', coverUrl: '' },
 ]
 const pool = computed(() => (props.tracks.length ? props.tracks : DEMO))
 const isDemo = computed(() => !props.tracks.length)
@@ -93,7 +95,30 @@ const rarity = computed(() => {
   return { code: 'N', name: '普通', color: '#9fb4c8' }
 })
 const todayLoops = computed(() => log.value.today[picked.value.id] ?? 0)
-const haloCover = computed(() => props.ambientCover || picked.value.coverUrl)
+/* 封面缺失/加载失败统一兜底：按歌名+歌手哈希出稳定双色渐变 + 歌名首字，
+   卡片/立方体/光晕/分享卡都不露空框（真歌单封面挂了也一样） */
+const coverBroken = ref(false)
+watch(() => `${picked.value.id}|${picked.value.coverUrl}`, () => { coverBroken.value = false })
+const effectiveCover = computed(() => (picked.value.coverUrl && !coverBroken.value ? picked.value.coverUrl : ''))
+const fallbackHue = computed(() => hash(`${picked.value.title}|${picked.value.artist}`) % 360)
+const fallbackChar = computed(() => picked.value.title.trim().charAt(0) || '♪')
+const fallbackStyle = computed(() => {
+  const h = fallbackHue.value
+  return {
+    background:
+      `radial-gradient(circle at 32% 26%, hsla(${h}, 72%, 74%, .85), transparent 58%),` +
+      `radial-gradient(circle at 78% 88%, hsla(${(h + 72) % 360}, 68%, 52%, .55), transparent 62%),` +
+      `linear-gradient(152deg, hsl(${h}, 46%, 34%), hsl(${(h + 58) % 360}, 52%, 16%))`,
+  }
+})
+const haloBroken = ref(false)
+watch(() => props.ambientCover, () => { haloBroken.value = false })
+const haloCover = computed(() => (props.ambientCover && !haloBroken.value ? props.ambientCover : effectiveCover.value))
+function onHaloError() {
+  /* 分清是环境封面还是歌曲封面挂了，别误杀另一张 */
+  if (haloCover.value && haloCover.value === effectiveCover.value) coverBroken.value = true
+  else haloBroken.value = true
+}
 /* 立方体每面真内容：背面歌词句（当前播放行优先，其次曲目自带，无则专辑名）、顶面日期+编号 */
 const lyricFace = computed(() => props.lyricLine?.trim() || picked.value.lyric?.trim() || picked.value.album?.trim() || picked.value.title)
 const boxNo = computed(() => `NO.${String(hash(`blindbox:${todayKey}:${picked.value.id}`) % 9000 + 1000)}`)
@@ -113,16 +138,17 @@ function openBox() {
     if (props.tracks.length && picked.value.id.startsWith('demo:')) frozen.value = pickFrom(props.tracks)
     stage.value = 'revealed'
     const t = picked.value
-    /* 演示池（歌单还没加载完就手动抢开，或真无歌单）只揭晓看看：
-       不写已开/当日抽取/收听计数、不发播放，关掉重开还能按真实歌单正式开 */
-    if (t.id.startsWith('demo:')) return
-    log.value.total[t.id] = playCount(t) + 1
-    log.value.today[t.id] = (log.value.today[t.id] ?? 0) + 1
-    saveLog()
-    try {
-      localStorage.setItem('xmusic-blindbox-opened', todayKey)
-      localStorage.setItem('xmusic-blindbox-picked', `${todayKey}:${t.id}`)
-    } catch { /* 忽略 */ }
+    /* 揭晓一律 emit play（演示曲也播，上层按歌名+歌手搜播原唱）；
+       演示池只是不写已开/当日抽取/收听计数，关掉重开还能按真实歌单正式开 */
+    if (!t.id.startsWith('demo:')) {
+      log.value.total[t.id] = playCount(t) + 1
+      log.value.today[t.id] = (log.value.today[t.id] ?? 0) + 1
+      saveLog()
+      try {
+        localStorage.setItem('xmusic-blindbox-opened', todayKey)
+        localStorage.setItem('xmusic-blindbox-picked', `${todayKey}:${t.id}`)
+      } catch { /* 忽略 */ }
+    }
     emit('play', t)
   }, 1700)
 }
@@ -189,15 +215,30 @@ async function makeShare() {
     g.fillText(`今日循环 ${todayLoops.value} 次 · 累计收听 ${playCount(t)} 次`, 360, 896)
   }
   const finish = () => { shareUrl.value = cv.toDataURL('image/png') }
-  if (t.coverUrl) {
+  /* 无封面/封面挂了：同款首字渐变画进分享卡，不留空位 */
+  const drawFallbackCover = () => {
+    const h = fallbackHue.value
+    g.save(); g.beginPath(); g.roundRect(180, 190, 360, 360, 28); g.clip()
+    const cg = g.createLinearGradient(180, 190, 540, 550)
+    cg.addColorStop(0, `hsl(${h}, 46%, 34%)`); cg.addColorStop(1, `hsl(${(h + 58) % 360}, 52%, 16%)`)
+    g.fillStyle = cg; g.fillRect(180, 190, 360, 360)
+    const glow = g.createRadialGradient(295, 285, 10, 295, 285, 260)
+    glow.addColorStop(0, `hsla(${h}, 72%, 74%, .8)`); glow.addColorStop(1, 'hsla(0, 0%, 0%, 0)')
+    g.fillStyle = glow; g.fillRect(180, 190, 360, 360)
+    g.fillStyle = 'rgba(255,255,255,.94)'; g.textAlign = 'center'
+    g.font = '200px Georgia, "Songti SC", serif'
+    g.fillText(fallbackChar.value, 360, 442)
+    g.restore()
+  }
+  if (effectiveCover.value) {
     const img = new Image(); img.crossOrigin = 'anonymous'
     img.onload = () => {
       g.save(); g.beginPath(); g.roundRect(180, 190, 360, 360, 28); g.clip()
       g.drawImage(img, 180, 190, 360, 360); g.restore(); drawTexts(); finish()
     }
-    img.onerror = () => { drawTexts(); finish() }
-    img.src = t.coverUrl
-  } else { drawTexts(); finish() }
+    img.onerror = () => { drawFallbackCover(); drawTexts(); finish() }
+    img.src = effectiveCover.value
+  } else { drawFallbackCover(); drawTexts(); finish() }
 }
 function saveShare() {
   if (!shareUrl.value) return
@@ -210,7 +251,8 @@ function saveShare() {
   <!-- 无缝浮层：点盲盒外任意地方取消 -->
   <div class="bb-overlay" role="dialog" aria-label="每日音乐盲盒" @pointerdown.self="emit('close')">
     <div class="bb-veil" aria-hidden="true" />
-    <img v-if="haloCover" class="bb-halo" :src="haloCover" alt="" aria-hidden="true" referrerpolicy="no-referrer" />
+    <img v-if="haloCover" class="bb-halo" :src="haloCover" alt="" aria-hidden="true" referrerpolicy="no-referrer" @error="onHaloError" />
+    <div v-else class="bb-halo bb-halo-fallback" :style="fallbackStyle" aria-hidden="true" />
     <div class="bb-center" :class="{ 'has-share': !!shareUrl }">
       <header class="bb-head">
         <b>每日音乐盲盒</b>
@@ -233,8 +275,8 @@ function saveShare() {
 
         <!-- 揭晓：卡片形态（毛玻璃，无硬面板） -->
         <div v-else-if="form === 'card'" class="bb-card" :style="{ '--rar': rarity.color }">
-          <img v-if="picked.coverUrl" :src="picked.coverUrl" alt="" class="bb-cover" referrerpolicy="no-referrer" />
-          <div v-else class="bb-cover bb-cover-fallback">♪</div>
+          <img v-if="effectiveCover" :src="effectiveCover" alt="" class="bb-cover" referrerpolicy="no-referrer" @error="coverBroken = true" />
+          <div v-else class="bb-cover bb-cover-fallback" :style="fallbackStyle"><span>{{ fallbackChar }}</span><i aria-hidden="true">♪</i></div>
           <div class="bb-rarity">{{ rarity.code }} · {{ rarity.name }}</div>
           <h3>{{ picked.title }}</h3>
           <p>{{ picked.artist }}</p>
@@ -247,8 +289,8 @@ function saveShare() {
           <div class="bb-crystal-float">
             <div class="bb-crystal" :style="{ transform: `rotateX(${cubeRot.x}deg) rotateY(${cubeRot.y}deg)` }">
               <div class="bb-cface bb-cfront">
-                <img v-if="picked.coverUrl" :src="picked.coverUrl" alt="" referrerpolicy="no-referrer" />
-                <span v-else class="bb-cnote">♪</span>
+                <img v-if="effectiveCover" :src="effectiveCover" alt="" referrerpolicy="no-referrer" @error="coverBroken = true" />
+                <span v-else class="bb-cnote" :style="fallbackStyle">{{ fallbackChar }}</span>
                 <span class="bb-cfront-strip"><b>{{ picked.title }}</b><small>{{ rarity.code }} · {{ rarity.name }}</small></span>
               </div>
               <div class="bb-cface bb-cback">
@@ -257,7 +299,8 @@ function saveShare() {
                 <small>{{ picked.title }} · {{ picked.artist }}</small>
               </div>
               <div class="bb-cface bb-cleft">
-                <img v-if="picked.coverUrl" class="bb-face-cover" :src="picked.coverUrl" alt="" referrerpolicy="no-referrer" />
+                <img v-if="effectiveCover" class="bb-face-cover" :src="effectiveCover" alt="" referrerpolicy="no-referrer" @error="coverBroken = true" />
+                <div v-else class="bb-face-cover bb-face-fallback" :style="fallbackStyle" aria-hidden="true" />
                 <div class="bb-face-body">
                   <span class="bb-face-tag">{{ rarity.code }} · {{ rarity.name }}</span>
                   <b>{{ picked.title }}</b><small>{{ picked.artist }}</small>
@@ -265,7 +308,8 @@ function saveShare() {
                 </div>
               </div>
               <div class="bb-cface bb-cright">
-                <img v-if="picked.coverUrl" class="bb-face-cover" :src="picked.coverUrl" alt="" referrerpolicy="no-referrer" />
+                <img v-if="effectiveCover" class="bb-face-cover" :src="effectiveCover" alt="" referrerpolicy="no-referrer" @error="coverBroken = true" />
+                <div v-else class="bb-face-cover bb-face-fallback" :style="fallbackStyle" aria-hidden="true" />
                 <div class="bb-face-body">
                   <span class="bb-face-tag">收听数据</span>
                   <b>今日循环 {{ todayLoops }} 次</b>
@@ -280,7 +324,7 @@ function saveShare() {
               <div class="bb-cface bb-cbottom">
                 <b>{{ picked.title }}</b><small>{{ boxNo }}</small>
               </div>
-              <div class="bb-core"><img v-if="picked.coverUrl" :src="picked.coverUrl" alt="" referrerpolicy="no-referrer" /></div>
+              <div class="bb-core"><img v-if="effectiveCover" :src="effectiveCover" alt="" referrerpolicy="no-referrer" @error="coverBroken = true" /><span v-else class="bb-core-char">{{ fallbackChar }}</span></div>
             </div>
           </div>
           <i v-for="n in 5" :key="n" class="bb-spark" :style="{ '--n': n }" aria-hidden="true" />
@@ -398,8 +442,15 @@ function saveShare() {
   58% { filter: blur(0); } to { transform: none; opacity: 1; } }
 .bb-cover { width: 84px; height: 84px; object-fit: cover; border-radius: 10px; display: block; margin: 0 auto;
   box-shadow: 0 10px 26px rgba(0,0,0,.36); }
-.bb-cover-fallback { display: grid; place-items: center; font-size: 42px;
-  background: radial-gradient(circle at 35% 30%, rgba(190,215,255,.55), rgba(40,62,105,.6)); }
+.bb-cover-fallback { position: relative; display: grid; place-items: center; overflow: hidden;
+  box-shadow: 0 10px 26px rgba(0,0,0,.36), inset 0 1px 0 rgba(255,255,255,.45); }
+.bb-cover-fallback::after { content: ''; position: absolute; inset: 0;
+  background: linear-gradient(155deg, rgba(255,255,255,.34), transparent 44%); }
+.bb-cover-fallback span { font-family: Georgia, 'Songti SC', 'STSong', serif; font-size: 44px; font-weight: 500;
+  color: rgba(255,255,255,.95); text-shadow: 0 4px 22px rgba(0,0,0,.4); }
+.bb-cover-fallback i { position: absolute; right: 9px; bottom: 6px; font-style: normal; font-size: 13px;
+  color: rgba(255,255,255,.72); text-shadow: 0 2px 10px rgba(0,0,0,.45); }
+.bb-halo-fallback { border-radius: 50%; }
 .bb-rarity { margin-top: 8px; font-size: 10px; font-weight: 700; letter-spacing: .22em; color: var(--rar);
   text-shadow: 0 0 18px color-mix(in srgb, var(--rar) 70%, transparent); }
 .bb-card h3 { margin: 5px 0 2px; font-size: 15px; font-weight: 550; letter-spacing: .04em; }
@@ -422,7 +473,13 @@ function saveShare() {
 .bb-cfront img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .bb-cfront::after { content: ''; position: absolute; inset: 0;
   background: linear-gradient(155deg, rgba(255,255,255,.38), transparent 42%); }
-.bb-cnote { display: grid; place-items: center; height: 100%; font-size: 44px; color: rgba(255,255,255,.9); }
+.bb-cnote { display: grid; place-items: center; height: 100%;
+  font-family: Georgia, 'Songti SC', 'STSong', serif; font-size: 46px; font-weight: 500;
+  color: rgba(255,255,255,.95); text-shadow: 0 4px 22px rgba(0,0,0,.4); }
+.bb-face-fallback { opacity: .5; }
+.bb-core-char { display: grid; place-items: center; height: 100%;
+  font-family: Georgia, 'Songti SC', 'STSong', serif; font-size: 22px; font-weight: 500;
+  color: rgba(255,255,255,.95); text-shadow: 0 2px 12px rgba(0,0,0,.45); }
 .bb-cback { transform: rotateY(180deg) translateZ(52px); display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 4px; padding: 14px;
   background: linear-gradient(165deg, rgba(24,29,37,.70), rgba(12,15,20,.80)); }
