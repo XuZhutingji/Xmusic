@@ -376,15 +376,45 @@ function tokenize(text: string): Token[] {
   flushWord()
   return out
 }
+/* 整词不拆，超宽才拆：单个拉丁词宽于整行（留 8% 容差，避免 fit-bound
+   时整句恰好塞满被误拆）才按字切成能塞进行宽的片段，片段间不加空格；
+   普通词哪怕行尾放不下也整词折到下一行，绝不出现 its 断成 i/ts。 */
+function splitWideTokens(tokens: Token[], size: number, maxW: number): { tokens: Token[]; measured: number[] } {
+  const out: Token[] = []
+  const meas: number[] = []
+  for (const t of tokens) {
+    const m = emWidth(t.text, t.latin)
+    if (!t.latin || m * 1.45 * size <= maxW * 1.08 || Array.from(t.text).length < 2) {
+      out.push(t); meas.push(m); continue
+    }
+    let chunk = ''
+    let first = true
+    const flush = () => {
+      if (!chunk) return
+      out.push({ text: chunk, latin: true, spaceBefore: first ? t.spaceBefore : 0 })
+      meas.push(emWidth(chunk, true))
+      chunk = ''; first = false
+    }
+    for (const ch of Array.from(t.text)) {
+      if (chunk && emWidth(chunk + ch, true) * 1.45 * size > maxW) flush()
+      chunk += ch
+    }
+    flush()
+  }
+  return { tokens: out, measured: meas }
+}
 function layoutLine(text: string, prog: number, seedBase: number, maxW: number, x0: number, yTop: number, sizeCap: number): Glyph[] {
-  const tokens = tokenize(text)
-  if (!tokens.length) return []
+  const rawTokens = tokenize(text)
+  if (!rawTokens.length) return []
   /* 拉丁字号倍率 1.45：手写体拉丁 x 高太小，同字号显小一截；
      不引新字体文件（避免打包问题），只放大字号，宽度实测折算 */
   const scaleOf = (t: Token) => (t.latin ? 1.45 : 1)
-  const measured = tokens.map((t) => emWidth(t.text, t.latin))
-  const units = tokens.reduce((a, t, i) => a + (i ? t.spaceBefore * scaleOf(t) : 0) + measured[i]! * scaleOf(t), 0)
-  const size = Math.min(sizeCap, maxW / Math.max(units, 1) * 1.04)
+  const rawMeasured = rawTokens.map((t) => emWidth(t.text, t.latin))
+  const units = rawTokens.reduce((a, t, i) => a + (i ? t.spaceBefore * scaleOf(t) : 0) + rawMeasured[i]! * scaleOf(t), 0)
+  /* 含拉丁的句子 fit-bound 时不乘 1.04：整句按实测宽恰好塞满一行，
+     不把尾词挤到下一行（中文行保持原 1.04 手感） */
+  const size = Math.min(sizeCap, maxW / Math.max(units, 1) * (rawTokens.some((t) => t.latin) ? 1 : 1.04))
+  const { tokens, measured } = splitWideTokens(rawTokens, size, maxW)
   const hasLatin = tokens.some((t) => t.latin)
   const lineH = size * 1.24 * (hasLatin ? 1.3 : 1)
   const lit = prog * tokens.length
@@ -394,8 +424,8 @@ function layoutLine(text: string, prog: number, seedBase: number, maxW: number, 
   tokens.forEach((t, i) => {
     const tokenW = measured[i]! * scaleOf(t) * size
     let gap = x > x0 ? t.spaceBefore * scaleOf(t) * size : 0
-    // 折行按 token：整词搬到下一行，绝不拆词
-    if (x + gap + tokenW > x0 + maxW && x > x0) { x = x0 + size * 0.4; y += lineH; gap = 0 }
+    // 折行按 token：整词搬到下一行，绝不拆词（+0.5px 容差防 fit-bound 浮点误差误折尾词）
+    if (x + gap + tokenW > x0 + maxW + 0.5 && x > x0) { x = x0 + size * 0.4; y += lineH; gap = 0 }
     x += gap
     const s = rand(seedBase + i * 29)
     const s2 = rand(seedBase + i * 47 + 9)
@@ -415,7 +445,9 @@ function layoutLine(text: string, prog: number, seedBase: number, maxW: number, 
       rot: (s3 - 0.5) * (t.latin ? 0.06 : 0.15),
       write: Math.max(0, Math.min(1, lit - i)),
     })
-    x += tokenW * (t.latin ? 0.98 + s3 * 0.06 : 0.9 + s3 * 0.24)
+    /* 拉丁推进严格等于实测词宽（抖动只进字号/旋转）：累计误差不再把
+       整词挤出右界或挤折行；全角字保持原字距不均手感 */
+    x += tokenW * (t.latin ? 1 : 0.9 + s3 * 0.24)
   })
   return out
 }
