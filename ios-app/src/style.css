@@ -1022,12 +1022,15 @@ html.is-android .app .sheet-mask{backdrop-filter:none!important;-webkit-backdrop
   border-radius:12px;background:rgba(255,255,255,.07);font-size:16px}
 .app.pack-misthand .drawer-more-list button b{background:rgba(26,29,33,.06)}
 .app .track-more{margin-top:10px}
-/* --- 自动隐藏真隐藏：opacity 0 + visibility hidden + 不挡点击 --- */
-.app .top-capsule,.app .capsule,.app .fab,.app .blind-entry,.app .now-top,.app .now-meta{
+/* --- 自动隐藏真隐藏：opacity 0 + visibility hidden + 不挡点击 ---
+   brush-card/cam-card 封面卡同列：idle 时一并隐退，不悬在雾字/运镜上 */
+.app .top-capsule,.app .capsule,.app .fab,.app .blind-entry,.app .now-top,.app .now-meta,
+.app .brush-card,.app .cam-card{
   transition:opacity .35s var(--ease-out),transform .35s var(--ease-out),
     visibility 0s linear 0s,background .32s ease,border-color .32s ease,color .32s ease!important}
 .app.chrome-idle .top-capsule,.app.chrome-idle .capsule,.app.chrome-idle .fab,
-.app.chrome-idle .blind-entry,.app.chrome-idle .now-top,.app.chrome-idle .now-meta{
+.app.chrome-idle .blind-entry,.app.chrome-idle .now-top,.app.chrome-idle .now-meta,
+.app.chrome-idle .brush-card,.app.chrome-idle .cam-card{
   opacity:0!important;visibility:hidden!important;pointer-events:none!important;
   transition:opacity .35s var(--ease-out),transform .35s var(--ease-out),
     visibility 0s linear .35s,background .32s ease,border-color .32s ease,color .32s ease!important}
@@ -1037,6 +1040,7 @@ html.is-android .app .sheet-mask{backdrop-filter:none!important;-webkit-backdrop
 .app.is-landscape.chrome-idle .capsule{transform:translateX(-50%) translateY(12px)!important}
 .app.chrome-idle .fab,.app.chrome-idle .blind-entry{transform:translateY(10px)!important}
 .app.chrome-idle .now-top,.app.chrome-idle .now-meta{transform:translateY(-8px)!important}
+.app.chrome-idle .brush-card,.app.chrome-idle .cam-card{transform:translateX(10px)!important}
 /* 细进度线只在 idle 显示 */
 .app .progress-anchor{position:absolute;z-index:46;pointer-events:none;height:2px;
   left:calc(var(--sa-l) + 7cqw);right:calc(var(--sa-r) + 7cqw);
