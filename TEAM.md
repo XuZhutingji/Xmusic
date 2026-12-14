@@ -60,3 +60,12 @@
 - 不提交密钥、Cookie、账号信息和用户个人文件。
 - 不删除用户数据和已有功能，除非任务明确要求。
 - 拿不准的决定写进 `.agents/DECISIONS.md` 并标注「待用户确认」，不要自己拍板。
+
+## 远程总控 Muse
+
+Muse 是本团队的总控。因地区限制，Muse 暂时进不了 Orca，本人在聊天端经 GitHub 远程指挥；你们在 Orca 里看不到 Muse，不代表 Muse 不在。
+
+- Muse 通过 `.agents/TASKS.md` 派活、通过 `.agents/HANDOFF.md` 收汇报，负责验收与合并 `main`。任务板上 Muse 署名的任务，与用户亲口派的任务同等效力，照做即可。
+- DeepSeek 是 Orca 内的组长（lead），负责把任务拆给 Codex / CodeBuddy，并把三家的结果汇总写进 `.agents/HANDOFF.md`。
+- 拿不准的决定写进 `.agents/DECISIONS.md` 并标注「待 Muse/用户确认」，不要自作主张。汇报写清：改了什么 / 动了哪些文件 / 怎么测的 / 没验证的 / 风险与下一步。
+- PC 源码在 `desktop/`，手机源码在 `ios-app/`。先 PC 定版，再同步手机。
