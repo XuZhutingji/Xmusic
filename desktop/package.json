@@ -1,0 +1,47 @@
+{
+  "name": "xmusic",
+  "productName": "Xmusic",
+  "version": "3.1.3a",
+  "private": true,
+  "description": "Xmusic 3.1.3a · 统一点击模型 / 四套风格包 / Folia 三态动效 / 扫码选歌单同步 / QQ+网易云聚合原唱播放器",
+  "main": "dist-electron/electron/main.js",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:vite": "vite",
+    "dev:electron": "electron .",
+    "typecheck:renderer": "vue-tsc --noEmit -p tsconfig.json",
+    "typecheck:electron": "tsc -p tsconfig.electron.json",
+    "build:renderer": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build": "npm run typecheck:renderer && npm run build:electron && npm run build:renderer",
+    "test:stage2": "node scripts/test-stage2.mjs",
+    "test:stage3": "node scripts/test-stage3.mjs",
+    "test:stage4": "node scripts/test-stage4.mjs",
+    "test:stage5": "node scripts/test-stage5.mjs",
+    "icon": "python3 scripts/make-icon.py",
+    "dist": "npm run build && electron-builder --win --x64",
+    "rebuild:native": "electron-rebuild -f -w better-sqlite3"
+  },
+  "dependencies": {
+    "axios": "1.22.0",
+    "better-sqlite3": "^11.10.0",
+    "onnxruntime-web": "^1.23.2",
+    "pinia": "^2.3.0",
+    "qrcode": "^1.5.4",
+    "three": "^0.171.0",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@electron/rebuild": "^3.7.1",
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^20.17.0",
+    "@types/qrcode": "^1.5.5",
+    "@types/three": "^0.171.0",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "electron": "^30.5.1",
+    "electron-builder": "^24.13.3",
+    "typescript": "~5.6.3",
+    "vite": "^5.4.11",
+    "vue-tsc": "^2.1.10"
+  }
+}

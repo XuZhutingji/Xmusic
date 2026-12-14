@@ -1,0 +1,95 @@
+/**
+ * 人声分离模型管线（桌面端）：
+ * 模型 UVR-MDX-NET-Voc_FT.onnx（UVR 团队 Anjok07/aufr33 训练，MDX-Net 架构
+ * KUIELab；UVR 官方声明其模型可按 MIT 使用并须署名 UVR 及开发者）。
+ * 按需下载到 userData/models（不打包进安装包），SHA-256 校验；
+ * 分离结果 WAV 缓存到 userData/separations/<trackId 哈希>/，重复播放免重算。
+ * 推理在渲染进程 ONNX Runtime Web（WebGPU 优先，WASM 兜底）本地完成，
+ * 音频不出本机。Demucs 权重作者声明仅供科研，未采用。
+ */
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+export const SEPARATION_MODEL = {
+  fileName: 'UVR-MDX-NET-Voc_FT.onnx',
+  url: 'https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Voc_FT.onnx',
+  sha256: '534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111',
+  sizeBytes: 66762490,
+  credit: 'Ultimate Vocal Remover (Anjok07, aufr33) · MDX-Net (KUIELab) · MIT with credit',
+}
+
+export function separationModelPath(userData: string): string {
+  return join(userData, 'models', SEPARATION_MODEL.fileName)
+}
+
+export function separationModelStatus(userData: string): { downloaded: boolean; sizeBytes: number } {
+  const path = separationModelPath(userData)
+  if (!existsSync(path)) return { downloaded: false, sizeBytes: 0 }
+  const size = statSync(path).size
+  return { downloaded: size === SEPARATION_MODEL.sizeBytes, sizeBytes: size }
+}
+
+export async function downloadSeparationModel(
+  userData: string,
+  onProgress: (received: number, total: number) => void,
+): Promise<{ ok: boolean; message: string }> {
+  const dir = join(userData, 'models')
+  mkdirSync(dir, { recursive: true })
+  const target = separationModelPath(userData)
+  if (separationModelStatus(userData).downloaded) return { ok: true, message: '模型已下载' }
+  const res = await fetch(SEPARATION_MODEL.url)
+  if (!res.ok || !res.body) return { ok: false, message: `模型下载失败：HTTP ${res.status}` }
+  const total = Number(res.headers.get('content-length') ?? SEPARATION_MODEL.sizeBytes)
+  const chunks: Buffer[] = []
+  let received = 0
+  const reader = res.body.getReader()
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    chunks.push(Buffer.from(value))
+    received += value.length
+    onProgress(received, total)
+  }
+  const data = Buffer.concat(chunks)
+  const hash = createHash('sha256').update(data).digest('hex')
+  if (hash !== SEPARATION_MODEL.sha256) {
+    return { ok: false, message: '模型校验失败（SHA-256 不匹配），已丢弃，请重试' }
+  }
+  const tmp = `${target}.part`
+  writeFileSync(tmp, data)
+  renameSync(tmp, target)
+  return { ok: true, message: '模型下载完成' }
+}
+
+function cacheDir(userData: string, trackId: string): string {
+  const key = createHash('sha256').update(trackId).digest('hex').slice(0, 24)
+  return join(userData, 'separations', key)
+}
+
+export function separationCacheGet(
+  userData: string,
+  trackId: string,
+): { vocals: ArrayBuffer; instrumental: ArrayBuffer } | null {
+  const dir = cacheDir(userData, trackId)
+  const v = join(dir, 'vocals.wav')
+  const i = join(dir, 'instrumental.wav')
+  if (!existsSync(v) || !existsSync(i)) return null
+  const toAb = (p: string) => {
+    const buf = readFileSync(p)
+    return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer
+  }
+  return { vocals: toAb(v), instrumental: toAb(i) }
+}
+
+export function separationCachePut(
+  userData: string,
+  trackId: string,
+  vocals: ArrayBuffer,
+  instrumental: ArrayBuffer,
+): void {
+  const dir = cacheDir(userData, trackId)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'vocals.wav'), Buffer.from(vocals))
+  writeFileSync(join(dir, 'instrumental.wav'), Buffer.from(instrumental))
+}

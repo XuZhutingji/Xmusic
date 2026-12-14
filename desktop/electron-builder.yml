@@ -1,0 +1,55 @@
+# appId 故意保留旧值：它是 Windows 安装/升级身份标识，改了会让 Xmusic
+# 被当成另一个应用与旧版并存；显示名已全部换 Xmusic，数据目录由主进程固定。
+appId: com.pulseplayer.app
+productName: Xmusic
+copyright: Copyright © 2026 Xmusic
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/**
+  - dist-electron/**
+  - package.json
+
+# 打包后自行写图标/版本信息（见 scripts/afterPack.cjs）
+afterPack: scripts/afterPack.cjs
+
+# better-sqlite3 等原生模块必须解包出 asar，否则 require('.node') 失败（任务约束四）
+asarUnpack:
+  - '**/*.node'
+
+# 本机无 Python3 / MSVC 时，@electron/rebuild 会尝试源码编译 better-sqlite3 并失败。
+# 已预置 electron-v123 预编译二进制（node_modules/better-sqlite3/build/Release/better_sqlite3.node），
+# 因此明确关闭打包期重编译；如你的机器有完整编译链，可改回 true。
+npmRebuild: false
+
+compression: maximum
+
+win:
+  icon: build/icon.ico
+  publisherName: Xmusic
+  # 普通用户无符号链接权限时，winCodeSign-2.6.0.7z（内含 macOS dylib 软链）解压会失败。
+  # 关闭 electron-builder 内置的 rcedit/签名流程，改由 afterPack + 自带 rcedit 写图标与版本信息。
+  signAndEditExecutable: false
+  target:
+    - target: nsis
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: Xmusic
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+  artifactName: Xmusic-Setup-${version}.${ext}
+  uninstallDisplayName: Xmusic ${version}
+
+# 国内网络下载 Electron 二进制慢时，在终端设置：
+#   set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
+# （阶段 1 已在 README「本地启动步骤」注明同一写法）

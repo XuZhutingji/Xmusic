@@ -1,0 +1,243 @@
+/* ===== 性能 + 可读性收口层（2026-12-13，独立文件最后导入，避免与并行改动冲突）=====
+   查到的问题（桌面 source-work）：
+   1. backdrop-filter 共 192 处声明；常驻胶囊 blur(14~16px) 压在 Fluid/Viz
+      动效背景上，背景每帧动 = 胶囊每帧整块重采样模糊。
+   2. 面板进出场动画 filter:blur(10px→0) + backdrop-filter 过渡：动画模糊
+      半径是最贵的一类，每帧全屏/整面板重绘，切 UI 卡顿主因之一。
+   3. 面板内小按钮再叠一层 backdrop-filter（嵌套模糊），面板本身已模糊，
+      小层看不出区别，只多一个合成层。
+   4. 切风格包/切歌时所有面板+胶囊同时 transition background .6s
+      （多层渐变逐帧重绘）叠加 backdrop 重采样。
+   5. 文字令牌太淡：--text-2 .42 / --text-3 .28 / --ui-sub .52 /
+      --ui-faint .36，压在亮封面雾面上看不清（显示 bug）。
+   本层只做：降模糊半径、砍嵌套层、过渡只走 opacity/transform、
+   长列表 content-visibility、文字令牌抬到可读下限。不改表面配色/布局。 */
+
+/* --- 可读性：文字令牌下限（各包同抬，雾字包深墨字同理） --- */
+:root{
+  --text-1:rgba(244,246,245,.80);
+  --text-2:rgba(244,246,245,.64);
+  --text-3:rgba(244,246,245,.50);
+}
+.ui-themed{--ui-sub:rgba(246,248,247,.72);--ui-faint:rgba(246,248,247,.55);--ui-blur:10px}
+.ui-themed.pack-misthand{--ui-sub:rgba(26,29,33,.74);--ui-faint:rgba(26,29,33,.58);--ui-blur:12px}
+.ui-themed.pack-rhythm{--ui-sub:rgba(200,212,245,.72);--ui-faint:rgba(200,212,245,.55)}
+/* 搜索雾面局部令牌（v11 修白团时设的 .68/.50）同步抬一档 */
+.ui-themed.pack-misthand .search-panel{--ui-sub:rgba(246,248,247,.76);--ui-faint:rgba(246,248,247,.60)}
+
+/* --- 模糊预算：常驻控件 14~16px → 10px（面积小、常驻，收益最大） --- */
+.ui-themed .top-capsule,.ui-themed .player-capsule,.ui-themed .panel-fab,.ui-themed .blind-entry{
+  backdrop-filter:blur(10px) saturate(1.3)!important;
+  -webkit-backdrop-filter:blur(10px) saturate(1.3)!important}
+/* 搜索 mask 全屏模糊 6px → 4px（面板自身 ::before 雾面保留） */
+.modal-mask:has(.search-panel),.pack-misthand .modal-mask:has(.search-panel){
+  backdrop-filter:blur(4px) saturate(1.08) brightness(.94)!important;
+  -webkit-backdrop-filter:blur(4px) saturate(1.08) brightness(.94)!important}
+/* 扫码卡氛围图 filter blur 封顶 18px（历史层里有 26/34/44px 的大半径） */
+.auth-ambient{filter:blur(18px) saturate(1.25)}
+.pack-misthand .auth-ambient{filter:blur(18px) saturate(1.12) brightness(1.22)}
+
+/* --- 砍嵌套 backdrop：已模糊面板内的小元素不再自带模糊层 --- */
+.ui-themed .modal .btn,.ui-themed .drawer .btn,.ui-themed .control-panel .btn,
+.ui-themed .settings-panel .btn-primary,.ui-themed .cmd-panel .cmd-row,
+.ui-themed .atp-menu .atp-row{
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+
+/* --- 进出场只走 opacity/transform，不动画模糊半径 --- */
+.ui-themed .panel-enter-active,.ui-themed .panel-leave-active{
+  transition:opacity .30s cubic-bezier(.4,0,.2,1)}
+.ui-themed .panel-enter-active .modal,.ui-themed .panel-leave-active .modal{
+  transition:opacity .30s cubic-bezier(.4,0,.2,1),transform .30s var(--ease-out)}
+.ui-themed .panel-enter-from .modal,.ui-themed .panel-leave-to .modal{filter:none}
+
+/* --- 切包/切歌过渡缩短：多层渐变 background 不再 .6s 逐帧重绘 --- */
+.ui-themed .control-panel,.ui-themed .modal,.ui-themed .drawer,
+.ui-themed .cmd-panel,.ui-themed .atp-menu,
+.ui-themed .top-capsule,.ui-themed .player-capsule,
+.ui-themed .panel-fab,.ui-themed .blind-entry{
+  transition:background .32s var(--ease-standard),border-color .32s var(--ease-standard),
+    color .32s var(--ease-standard),opacity .32s var(--ease-standard),
+    transform .32s var(--ease-standard)}
+
+/* --- 长列表离屏行不渲染（搜索结果/命令/同步歌单） --- */
+.search-item,.cmd-row,.sync-item{
+  content-visibility:auto;contain-intrinsic-size:auto 54px}
+
+/* --- 系统级降级：减少动态/透明时直接关模糊与无限动画 --- */
+@media (prefers-reduced-transparency:reduce){
+  .ui-themed .top-capsule,.ui-themed .player-capsule,.ui-themed .panel-fab,
+  .ui-themed .blind-entry,.ui-themed .control-panel,.ui-themed .modal,
+  .ui-themed .drawer,.ui-themed .cmd-panel,.ui-themed .atp-menu{
+    backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{
+    animation-duration:.01ms!important;animation-iteration-count:1!important;
+    transition-duration:.01ms!important}
+}
+
+/* ===== PC 第二轮（2026-12-13 晚，对齐手机端今晚三修）=====
+   手机已修：预设整套形态切换 + 对比度令牌 + 砍 backdrop。
+   PC 核查未同步处：
+   1. 入库按钮：global.css:1856 四类选择器
+      .search-panel .modal-actions .btn-primary 的近透明渐变底
+      !important 压过 v9 三类选择器的封面色实底，字色
+      --cover-on-accent（黑/白）落在透明底上，深底黑字/浅底白字
+      都看不清。本层用同等四类选择器（perf.css 最后导入）夺回实底。
+   2. 常驻/面板 backdrop：上一轮只把常驻降到 10px，面板仍
+      blur(var(--ui-blur)) 且 --ui-surface 已是近透明渐变，靠模糊
+      撑可读性；动效背景每帧重采样 = 切 UI 卡 + 字发虚。
+      照手机做法：backdrop 整层关，底改近不透明实底垫在
+      --ui-surface 渐变之下，质感保留、合成层砍掉。
+   3. 预设「点了没区别」：共享 customSettings 已切形态包+场景雾+
+      字体变量，但面板开着时面板本身不变样、主页大字多为硬编码
+      字体栈，用户感知不到。本层吃 applyCustomSettings 写的
+      body[data-custom-preset]，给每套预设面板底/圆角/标题字体/
+      大字字重字距/场景雾强度整套拉开（形态包切换仍走原事件）。
+   动画纪律：本层涉及的过渡一律只走 opacity/transform，
+   不再动画 filter/backdrop/background 渐变。 */
+
+/* --- 1. 入库/搜索主按钮：封面色实底 + 按亮度黑白字 --- */
+.ui-themed .search-panel .modal-actions .btn-primary,
+.ui-themed .search-panel .search-row .btn-primary{
+  background:var(--cover-accent)!important;
+  border:1px solid var(--cover-accent)!important;
+  color:var(--cover-on-accent,#000)!important;
+  font-weight:650;letter-spacing:.08em;opacity:1;
+  text-shadow:none!important;
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 8px 20px var(--cover-soft)!important}
+.ui-themed .search-panel .modal-actions .btn-primary:disabled,
+.ui-themed .search-panel .search-row .btn-primary:disabled{opacity:.72}
+.ui-themed .search-panel .modal-actions .btn-primary:hover:not(:disabled),
+.ui-themed .search-panel .search-row .btn-primary:hover:not(:disabled){
+  background:color-mix(in srgb,var(--cover-accent) 88%,#fff)!important}
+
+/* --- 2. 砍 backdrop：常驻控件实底化 --- */
+.ui-themed .top-capsule,.ui-themed .player-capsule,
+.ui-themed .panel-fab,.ui-themed .blind-entry{
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+  background:var(--ui-surface),linear-gradient(color-mix(in srgb,var(--cover-deep,#0d1119) 94%,transparent),color-mix(in srgb,var(--cover-deep,#0d1119) 94%,transparent))!important;
+  transition:opacity .32s var(--ease-standard),transform .32s var(--ease-standard)!important}
+/* 播放胶囊展开是尺寸形变（原设计唯一一处 width/height 过渡），保留不跳变 */
+.ui-themed .player-capsule{
+  transition:width var(--dur-unfold) var(--ease-out),height var(--dur-unfold) var(--ease-out),
+    opacity .32s var(--ease-standard),transform .32s var(--ease-standard)!important}
+.ui-themed.pack-misthand .top-capsule,.ui-themed.pack-misthand .player-capsule,
+.ui-themed.pack-misthand .panel-fab,.ui-themed.pack-misthand .blind-entry{
+  background:var(--ui-surface),linear-gradient(rgba(246,248,246,.94),rgba(246,248,246,.94))!important}
+.ui-themed .panel-fab.is-open{background:#f4f6f5!important;color:#14181d!important}
+.ui-themed.pack-misthand .panel-fab.is-open{background:#191a1e!important;color:#f4f6f5!important}
+.pack-flash{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+  background:rgba(8,11,16,.92)!important}
+/* 顶胶囊分段/搜索雾面伪层不再自带模糊 */
+.ui-themed .top-capsule .tc-seg,.ui-themed .search-panel::before{
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+
+/* --- 2b. 砍 backdrop：面板/弹窗/抽屉/命令/菜单实底化 --- */
+.ui-themed .control-panel,.ui-themed .modal,.ui-themed .drawer,
+.ui-themed .cmd-panel,.ui-themed .atp-menu{
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+  background:var(--ui-surface),linear-gradient(color-mix(in srgb,var(--cover-deep,#0b0f16) 95%,transparent),color-mix(in srgb,var(--cover-deep,#0b0f16) 95%,transparent))!important;
+  transition:opacity .28s var(--ease-standard),transform .28s var(--ease-standard)!important}
+.ui-themed.pack-misthand .control-panel,.ui-themed.pack-misthand .modal,
+.ui-themed.pack-misthand .drawer,.ui-themed.pack-misthand .cmd-panel,
+.ui-themed.pack-misthand .atp-menu{
+  background:var(--ui-surface),linear-gradient(rgba(246,248,246,.96),rgba(246,248,246,.96))!important}
+/* mask 只压暗不模糊（全屏 backdrop 是最贵一层） */
+.modal-mask,.drawer-mask,.cmd-mask,
+.modal-mask:has(.search-panel),.pack-misthand .modal-mask:has(.search-panel){
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+/* 搜索 mask 压暗色随封面（2026-12-14）：deep 先混黑保住原压暗强度，
+   只换色相来源；雾字包浅色 mask 是其身份，保持不动 */
+.modal-mask:has(.search-panel){
+  background:radial-gradient(72% 66% at 50% 48%,
+    color-mix(in srgb,color-mix(in srgb,var(--cover-deep,#04060a) 55%,#000) 42%,transparent),
+    color-mix(in srgb,color-mix(in srgb,var(--cover-deep,#030509) 65%,#000) 64%,transparent) 82%)!important}
+.pack-misthand .modal-mask:has(.search-panel){
+  background:radial-gradient(72% 66% at 50% 48%,rgba(244,246,244,.34),rgba(20,24,22,.50) 85%)!important}
+
+/* --- 2c. 进出场只走 opacity/transform（搜索面板此前仍动画 filter:blur） --- */
+.ui-themed .panel-enter-active:has(.search-panel) .modal,
+.ui-themed .panel-leave-active:has(.search-panel) .modal{
+  transition:opacity .22s cubic-bezier(.2,.8,.25,1),transform .22s cubic-bezier(.2,.8,.25,1)!important}
+.ui-themed .panel-enter-from:has(.search-panel) .modal,
+.ui-themed .panel-leave-to:has(.search-panel) .modal{filter:none!important}
+/* 墙包展开/收回：整墙只淡出，不动画 filter（亮度靠 opacity 达成） */
+.bravais-wall,.rhythm-wall,.bravais-vignette,.rhythm-vignette{
+  transition:opacity .5s cubic-bezier(.4,0,.2,1)!important}
+.home-stage.phase-opening .bravais-wall,.home-stage.phase-opening .rhythm-wall,
+.home-stage.phase-closing .bravais-wall,.home-stage.phase-closing .rhythm-wall{
+  filter:none!important}
+/* 氛围层压在 UI 之上：关 mix-blend 全屏重合成 + 雪粒 filter，字不再发虚 */
+.ui-atmosphere{mix-blend-mode:normal!important;opacity:.34}
+.ui-atmosphere::before{filter:none}
+/* UI 字去发光字影（字糊来源之一），可读性靠实底+令牌 */
+.ui-themed .cp-tab.is-on,.ui-themed .cs-section-tab.is-on,
+.ui-themed .pb-btn--main,.ui-themed .panel-fab.is-open,
+.ui-themed .modal-title,.ui-themed .modal-hint,.ui-themed .cp-tab{
+  text-shadow:none!important}
+
+/* --- 3. 预设整套形态：面板底/圆角/标题字体/大字/场景雾一起拉开 --- */
+body[data-custom-preset="mist"] .ui-themed{
+  --ui-radius:26px;--ui-btn-radius:999px;
+  --ui-title-font:"Ma Shan Zheng","KaiTi",serif}
+body[data-custom-preset="blackgold"] .ui-themed{
+  --ui-radius:6px;--ui-btn-radius:4px;
+  --ui-title-font:"Noto Serif CJK SC","Songti SC",SimSun,serif}
+body[data-custom-preset="clear"] .ui-themed{
+  --ui-radius:18px;--ui-btn-radius:999px;
+  --ui-title-font:-apple-system,"Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif}
+body[data-custom-preset="stage"] .ui-themed{
+  --ui-radius:3px;--ui-btn-radius:2px;
+  --ui-title-font:"Noto Serif CJK SC","Songti SC",SimSun,serif}
+/* 面板开着点预设立刻变样（此前只变面板背后的舞台） */
+body[data-custom-preset="mist"] .ui-themed.pack-rhythm .control-panel{
+  background:linear-gradient(165deg,rgba(52,58,96,.96),rgba(24,28,52,.97))!important;
+  border-color:rgba(196,202,238,.45)!important}
+body[data-custom-preset="blackgold"] .ui-themed.pack-free .control-panel{
+  background:linear-gradient(165deg,rgba(20,15,6,.97),rgba(5,5,6,.98))!important;
+  border-color:rgba(212,164,64,.55)!important}
+body[data-custom-preset="clear"] .ui-themed.pack-misthand .control-panel{
+  background:linear-gradient(165deg,rgba(250,252,250,.97),rgba(232,240,235,.97))!important;
+  border-color:rgba(120,150,135,.40)!important}
+body[data-custom-preset="stage"] .ui-themed.pack-bravais .control-panel{
+  background:linear-gradient(135deg,rgba(58,22,66,.96),rgba(14,22,64,.97))!important;
+  border-color:rgba(232,121,198,.45)!important}
+/* 主页/播放大字随预设换字体、字重、字距（不只是换色） */
+body[data-custom-preset="mist"] .home-title,
+body[data-custom-preset="mist"] .np-stage-line,
+body[data-custom-preset="mist"] .np-classic-line{
+  font-family:"Ma Shan Zheng","KaiTi",serif!important;
+  font-weight:400!important;letter-spacing:.22em!important}
+body[data-custom-preset="blackgold"] .home-title,
+body[data-custom-preset="blackgold"] .np-stage-line,
+body[data-custom-preset="blackgold"] .np-classic-line{
+  font-family:"Noto Serif CJK SC","Songti SC",SimSun,serif!important;
+  font-weight:900!important;letter-spacing:0!important}
+body[data-custom-preset="clear"] .home-title,
+body[data-custom-preset="clear"] .np-stage-line,
+body[data-custom-preset="clear"] .np-classic-line{
+  font-family:-apple-system,"Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif!important;
+  font-weight:500!important;letter-spacing:.06em!important}
+body[data-custom-preset="stage"] .home-title,
+body[data-custom-preset="stage"] .np-stage-line,
+body[data-custom-preset="stage"] .np-classic-line{
+  font-family:"Noto Serif CJK SC","Songti SC",SimSun,serif!important;
+  font-weight:900!important;letter-spacing:-.02em!important}
+body[data-custom-preset="stage"] .home-title{transform:rotate(-1.5deg)}
+body[data-custom-preset="clear"] .home-giant{opacity:.30!important}
+body[data-custom-preset="blackgold"] .home-giant{opacity:.85!important}
+/* 场景雾加强一档：底部三套（黑金/清透/舞台）与忧郁雾感在主页也一眼分开 */
+body[data-custom-preset="mist"]::after{
+  background:radial-gradient(90% 70% at 50% 0%,rgba(196,202,238,.44),transparent 62%),
+    linear-gradient(180deg,rgba(214,218,240,.22),rgba(168,176,220,.38) 78%,rgba(140,150,205,.48)),
+    radial-gradient(120% 90% at 50% 45%,transparent 50%,rgba(70,78,130,.44))}
+body[data-custom-preset="blackgold"]::after{
+  background:radial-gradient(80% 60% at 50% 42%,transparent 34%,rgba(0,0,0,.82) 100%),
+    linear-gradient(180deg,rgba(58,42,14,.42),rgba(0,0,0,.62)),
+    radial-gradient(62% 34% at 50% 108%,rgba(212,164,64,.40),transparent 70%)}
+body[data-custom-preset="stage"]::after{
+  background:radial-gradient(55% 40% at 8% 0%,rgba(232,121,198,.40),transparent 65%),
+    radial-gradient(55% 40% at 92% 100%,rgba(90,140,255,.40),transparent 65%),
+    radial-gradient(120% 90% at 50% 45%,transparent 48%,rgba(5,4,18,.62))}

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dist-electron/
+release/
+*.log
+.DS_Store
+# binary assets not in repo, see ASSETS.md
+src/renderer/assets/ort/*.wasm
+src/renderer/assets/fonts/*.woff2
+src/renderer/assets/default-wallpaper.mp4
+build/icon.ico
+build/icon.png
+build/tools/*.exe
+docs/*.png

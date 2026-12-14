@@ -1,0 +1,1987 @@
+/* 马善政手写体（OFL 1.1，见 assets/fonts/MaShanZheng-OFL.txt）：雾面玻璃专用，
+   打包本地字体，桌面/手机/云端预览一致，不再衬线 fallback。 */
+@font-face{font-family:"Ma Shan Zheng";src:url("../assets/fonts/MaShanZheng.woff2") format("woff2");font-weight:400;font-style:normal;font-display:swap}
+/* ===== Xmusic 设计令牌（Folia 式气质的 clean-room 借鉴，原创实现） =====
+   忧郁、克制、低饱和：冷灰墨绿深底 + 灰度层级 + 一点鼠尾草绿。
+   主过渡统一 220ms cubic-bezier(.4,0,.2,1)，hover 只改颜色/透明度。 */
+:root {
+  --bg-0: #0b0e12;
+  --bg-1: #10141a;
+  --bg-2: #12161c;
+  --bg-panel: rgba(18, 22, 28, 0.92);
+  --scrim: rgba(11, 14, 18, 0.58);
+  --glass: rgba(255, 255, 255, 0.04);
+  --glass-strong: rgba(255, 255, 255, 0.07);
+  --line: rgba(255, 255, 255, 0.06);
+  --line-strong: rgba(255, 255, 255, 0.12);
+  --text-0: rgba(244, 246, 245, 0.94);
+  --text-1: rgba(244, 246, 245, 0.62);
+  --text-2: rgba(244, 246, 245, 0.42);
+  --text-3: rgba(244, 246, 245, 0.28);
+  --accent: #a8b8ad;
+  --accent-strong: #c9d6cc;
+  --accent-weak: rgba(168, 184, 173, 0.14);
+  --danger: #e2685f;
+  --danger-weak: rgba(226, 104, 95, 0.12);
+  /* 0.5.0 主界面唯一强调色：粉紫（中央卡描边 #E879C6 / 已唱歌词 #F0A6D8 /
+     正在播放标签），其余界面保持黑、深蓝灰、灰白；鼠尾草绿退为次级强调。
+     --cover-* 由封面取色 composable 运行时覆盖（600ms 插值过渡），
+     这里的粉紫是取色失败时的回退值。 */
+  --pink: #e879c6;
+  --pink-strong: #f0a6d8;
+  --pink-weak: rgba(232, 121, 198, 0.16);
+  --pink-glow: rgba(232, 121, 198, 0.4);
+  --cover-accent: #e879c6;
+  --cover-glow: rgba(232, 121, 198, 0.42);
+  --cover-soft: rgba(232, 121, 198, 0.16);
+  --radius-cover: 10px;
+  --radius-input: 6px;
+  --radius-panel: 16px;
+  /* 0.4.0 底部胶囊收起态高度；弹层底部预留按此值 + 边距计算，不遮挡 */
+  --capsule-height: 48px;
+  --poppy: #d93a2b;
+  /* ===== 统一动效词表（全应用唯一时长/缓动来源，clean-room）=====
+     四档时长：fast 变色/按压 · move 短距离移动 · unfold 展开收起 · show 揭开/长距离。
+     三条缓动：out 揭开 · standard 状态 · inout 双向。禁止私自写 duration。 */
+  --dur-fast: 0.12s;
+  --dur-move: 0.22s;
+  --dur-unfold: 0.30s;
+  --dur-show: 0.48s;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-inout: cubic-bezier(0.65, 0, 0.35, 1);
+  /* 旧变量名映射到词表，未改区域自动收敛到同一手感 */
+  --ease: var(--ease-standard);
+  --ease-soft: var(--ease-out);
+  --ease-stage: var(--ease-out);
+  --ease-exit: var(--ease-standard);
+  --dur-press: var(--dur-fast);
+  --dur: var(--dur-move);
+  --dur-slow: var(--dur-unfold);
+  /* 三处控件锁死位置（主页/播放页/全风格包一致） */
+  --chrome-top: 18px;
+  --chrome-bottom: 18px;
+  --chrome-side: 18px;
+  --panel-w: 360px;
+  --font-ui: -apple-system, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-serif: "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", STSong, SimSun, serif;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--text-0);
+  background: var(--bg-0);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  user-select: none;
+}
+
+button {
+  font-family: inherit;
+}
+
+:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ===== 舞台骨架：顶栏 + 中央封面舞台，胶囊播放条 fixed 悬浮，粒子雾在最底 ===== */
+.app-shell {
+  position: relative;
+  /* 不要给 app-shell 设 z-index：那会形成层叠上下文，把里面的弹层
+     （modal z-60 / drawer z-70）困在 z-1 层，底部胶囊（z-30，shell 的
+     兄弟节点）反而盖住面板页脚（0.3.0 真机反馈）。shell 无 z-index 时
+     弹层与胶囊在同一层叠上下文比较，弹层正常在上。 */
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+.region-main {
+  flex: 1;
+  min-height: 0;
+}
+
+.glass {
+  background: var(--glass);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--line);
+}
+
+.empty-hint {
+  padding: 28px 20px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.8;
+  text-align: center;
+}
+
+.dim {
+  color: var(--text-2);
+}
+
+/* ===== 正在播放电平条（舞台封面徽标与曲目列表共用） ===== */
+.playing-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 10px;
+}
+
+.playing-bars i {
+  width: 2px;
+  transform-origin: bottom;
+  background: var(--accent-strong);
+  animation: bars-pulse 1.1s var(--ease) infinite alternate;
+}
+
+.playing-bars i:nth-child(1) { height: 5px; }
+.playing-bars i:nth-child(2) { height: 10px; animation-delay: 0.18s; }
+.playing-bars i:nth-child(3) { height: 7px; animation-delay: 0.36s; }
+
+.playing-bars.is-paused i {
+  animation-play-state: paused;
+  height: 3px;
+}
+
+@keyframes bars-pulse {
+  from { transform: scaleY(0.45); }
+  to { transform: scaleY(1); }
+}
+
+/* 细线 range：已播 rgba(255,255,255,.75) / 未播 .12，hover 线变 2px + 6px 圆点 */
+.thin-range {
+  --fill: 0%;
+  flex: 1;
+  height: 14px;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  outline: none;
+  cursor: pointer;
+}
+
+.thin-range::-webkit-slider-runnable-track {
+  height: 1px;
+  background: linear-gradient(
+    to right,
+    rgba(255, 255, 255, 0.75) var(--fill),
+    rgba(255, 255, 255, 0.12) var(--fill)
+  );
+  transition:opacity var(--dur-unfold) var(--ease-standard);
+}
+
+.thin-range:hover::-webkit-slider-runnable-track,
+.thin-range:focus-visible::-webkit-slider-runnable-track {
+  height: 2px;
+}
+
+.thin-range::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 6px;
+  height: 6px;
+  margin-top: -2.5px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.9);
+  opacity: 0;
+  transition: opacity var(--dur) var(--ease);
+}
+
+.thin-range:hover::-webkit-slider-thumb,
+.thin-range:focus-visible::-webkit-slider-thumb {
+  opacity: 1;
+}
+
+.thin-range:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* ===== 滚动条：极细、低对比 ===== */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ===== 通用按钮：无渐变、无彩色，主按钮为浅灰实底 ===== */
+.btn {
+  height: 32px;
+  padding: 0 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-input);
+  background: transparent;
+  color: var(--text-1);
+  font-size: 12.5px;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: color var(--dur) var(--ease-soft), background var(--dur) var(--ease-soft),
+    border-color var(--dur) var(--ease-soft), transform var(--dur-fast) var(--ease-soft);
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.btn:hover:not(:disabled) {
+  color: var(--text-0);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  border-color: transparent;
+  background: rgba(244, 246, 245, 0.92);
+  color: #14181d;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #ffffff;
+  color: #14181d;
+}
+
+.btn-small {
+  height: 27px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+
+.btn-icon {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: color var(--dur) var(--ease-soft), background var(--dur) var(--ease-soft),
+    transform var(--dur-fast) var(--ease-soft);
+}
+
+.btn-icon:active {
+  transform: scale(0.92);
+}
+
+.btn-icon svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+.btn-icon:hover {
+  color: var(--text-0);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+/* ===== 弹层：克制玻璃，进出场统一柔缓动（Transition name=panel） ===== */
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  /* 底部预留悬浮胶囊高度+边距：面板整体上移，页脚按钮不与胶囊重叠 */
+  padding: 24px 24px calc(var(--capsule-height) + 46px);
+  background: rgba(5, 8, 12, 0.66);
+  backdrop-filter: blur(22px) saturate(1.05) brightness(.8);
+  -webkit-backdrop-filter: blur(22px) saturate(1.05) brightness(.8);
+}
+
+.panel-enter-active,
+.panel-leave-active {
+  transition: opacity var(--dur-unfold) var(--ease-out);
+}
+
+.panel-enter-active .modal,
+.panel-leave-active .modal {
+  transition: opacity var(--dur-unfold) var(--ease-out), transform var(--dur-unfold) var(--ease-out);
+}
+
+.panel-enter-from,
+.panel-leave-to {
+  opacity: 0;
+}
+
+.panel-enter-from .modal {
+  opacity: 0;
+  transform: translateY(18px) scale(0.985);
+}
+
+.panel-leave-to .modal {
+  opacity: 0;
+  transform: translateY(6px) scale(0.995);
+}
+
+.modal {
+  width: 520px;
+  max-width: calc(100vw - 48px);
+  max-height: calc(100vh - var(--capsule-height) - 94px);
+  overflow-y: auto;
+  padding: 28px;
+  border-radius: var(--radius-panel);
+  background: linear-gradient(168deg, rgba(25,32,44,.98), rgba(14,19,28,.99) 60%);
+  backdrop-filter: blur(28px) saturate(1.25);
+  -webkit-backdrop-filter: blur(28px) saturate(1.25);
+  border: 1px solid var(--line);
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.5);
+  scrollbar-gutter: stable;
+}
+
+.modal-title {
+  font-size: 17px;
+  font-weight: 400;
+  letter-spacing: 0.03em;
+  margin-bottom: 8px;
+}
+
+.modal-hint {
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.75;
+  margin-bottom: 16px;
+}
+
+.modal-hint strong {
+  color: var(--text-1);
+  font-weight: 500;
+}
+
+.import-input,
+.settings-input {
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-input);
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--text-0);
+  font-size: 13px;
+  line-height: 1.65;
+  resize: vertical;
+  user-select: text;
+  transition: border-color var(--dur) var(--ease-soft);
+}
+
+.import-input::placeholder,
+.settings-input::placeholder {
+  color: var(--text-3);
+}
+
+.import-input:focus,
+.settings-input:focus {
+  outline: none;
+  border-color: rgba(168, 184, 173, 0.55);
+}
+
+.parse-status {
+  min-height: 18px;
+  margin: 10px 0 2px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.parse-status.parse-ok {
+  color: var(--accent-strong);
+}
+
+.platform-pick {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: 6px 0 4px;
+  font-size: 12.5px;
+  color: var(--text-1);
+}
+
+.platform-pick label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.platform-pick input[type="radio"],
+.drawer-row input[type="checkbox"],
+.search-item input[type="checkbox"] {
+  accent-color: var(--accent);
+}
+
+.import-error {
+  margin: 12px 0 2px;
+  padding: 10px 12px;
+  border-radius: var(--radius-input);
+  background: var(--danger-weak);
+  border: 1px solid rgba(226, 104, 95, 0.32);
+  color: #eda49e;
+  font-size: 12.5px;
+  line-height: 1.65;
+  word-break: break-all;
+}
+
+.search-info {
+  margin: 10px 0 2px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--accent-strong);
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+/* ===== 导入预览抽屉 ===== */
+.drawer-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  justify-content: flex-end;
+  background: rgba(6, 8, 11, 0.42);
+  backdrop-filter: blur(12px) saturate(1.2);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+}
+
+.drawer-enter-active,
+.drawer-leave-active {
+  transition: opacity var(--dur-unfold) var(--ease-out);
+}
+
+.drawer-enter-active .drawer,
+.drawer-leave-active .drawer {
+  transition: transform var(--dur-unfold) var(--ease-out), opacity var(--dur-unfold) var(--ease-out);
+}
+
+.drawer-enter-from,
+.drawer-leave-to {
+  opacity: 0;
+}
+
+.drawer-enter-from .drawer,
+.drawer-leave-to .drawer {
+  opacity: 0.4;
+  transform: translateX(28px);
+}
+
+.drawer {
+  display: flex;
+  flex-direction: column;
+  width: 460px;
+  max-width: calc(100vw - 80px);
+  height: 100vh;
+  background: rgba(16, 20, 26, 0.88);
+  backdrop-filter: blur(28px) saturate(1.25);
+  -webkit-backdrop-filter: blur(28px) saturate(1.25);
+  border-left: 1px solid var(--line);
+  box-shadow: -28px 0 72px rgba(0, 0, 0, 0.5);
+}
+
+.drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 24px 24px 18px;
+}
+
+.drawer-cover {
+  width: 64px;
+  height: 64px;
+  border-radius: var(--radius-cover);
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--bg-2);
+}
+
+.drawer-cover--empty {
+  display: grid;
+  place-items: center;
+  font-family: var(--font-serif);
+  font-size: 22px;
+  color: var(--text-3);
+  background: linear-gradient(145deg, rgba(168, 184, 173, 0.16), rgba(255, 255, 255, 0.03));
+}
+
+.drawer-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.drawer-title {
+  font-size: 16px;
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawer-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.platform-tag {
+  color: var(--accent-strong);
+  letter-spacing: 0.08em;
+}
+
+.drawer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 24px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.drawer-filter {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-input);
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--text-0);
+  font-size: 12.5px;
+  transition: border-color var(--dur) var(--ease-soft);
+}
+
+.drawer-filter::placeholder {
+  color: var(--text-3);
+}
+
+.drawer-filter:focus {
+  outline: none;
+  border-color: rgba(168, 184, 173, 0.55);
+}
+
+.drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding: 8px 14px;
+}
+
+.drawer-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 2fr) minmax(0, 1.35fr) 52px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  height: 38px;
+  border-radius: var(--radius-cover);
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--text-1);
+  transition: background var(--dur) var(--ease-soft), color var(--dur) var(--ease-soft);
+}
+
+.drawer-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.drawer-row:not(.is-checked) .dr-title {
+  color: var(--text-3);
+}
+
+.drawer-row input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+}
+
+.dr-title,
+.dr-artist {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dr-artist {
+  color: var(--text-2);
+}
+
+.dr-duration {
+  color: var(--text-2);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.drawer .import-error {
+  margin: 0 24px 12px;
+}
+
+.drawer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 16px 24px 20px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.drawer-foot > div {
+  display: flex;
+  gap: 10px;
+}
+
+/* 窄窗口（最小 1024×640）收紧留白，避免错位 */
+@media (max-width: 1150px) {
+  .modal {
+    max-width: calc(100vw - 36px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+
+/* 0.8.0 圆环光标开启时：舞台区隐藏原生指针（输入框保留文本光标） */
+.ring-cursor-on .home-stage,
+.ring-cursor-on .home-stage button,
+.ring-cursor-on .now-playing,
+.ring-cursor-on .now-playing button {
+  cursor: none;
+}
+.ring-cursor-on input[type='text'],
+.ring-cursor-on input:not([type]),
+.ring-cursor-on textarea {
+  cursor: text;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cover-wall {
+    animation: none !important;
+  }
+}
+
+/* ===== 3.1.0 第二轮打磨：全局按钮反馈/焦点/弹层避让 =====
+   按压 120ms 即时缩放（此前部分按钮只有颜色变化像没点中）；
+   弹层 mask blur 14→10 降合成成本；modal 底边与胶囊留足间距。 */
+button{-webkit-tap-highlight-color:transparent}
+.btn,.btn-icon{transition:color var(--dur-press) var(--ease-soft),background var(--dur-press) var(--ease-soft),border-color var(--dur-press) var(--ease-soft),transform var(--dur-press) var(--ease-soft)}
+:focus-visible{outline:1.5px solid rgba(244,246,245,.75);outline-offset:2px}
+.modal-mask{backdrop-filter:blur(22px) saturate(1.05) brightness(.8);-webkit-backdrop-filter:blur(22px) saturate(1.05) brightness(.8)}
+.drawer-mask{backdrop-filter:blur(8px) saturate(1.15);-webkit-backdrop-filter:blur(8px) saturate(1.15)}
+.modal{backdrop-filter:blur(22px) saturate(1.2);-webkit-backdrop-filter:blur(22px) saturate(1.2)}
+.empty-hint{line-height:1.9}
+
+/* ===== 3.1.3a 按钮系统（用户 2026-12-12 21:46：按钮 UI 没跟上主页/播放页）=====
+   统一语言：胶囊玻璃 + 细边框 + 雾感内高光，hover 浮起一档、按下微缩，
+   主按钮为柔光雾白（不再生硬实白块），次按钮透玻璃，图标按钮玻璃圆。
+   只动控件层，不动五套定版形态。scoped 组件用同名覆盖，必要处 !important。 */
+:root{
+  --btn-glass:linear-gradient(160deg,rgba(255,255,255,.09),rgba(255,255,255,.03));
+  --btn-glass-hover:linear-gradient(160deg,rgba(255,255,255,.15),rgba(255,255,255,.06));
+  --btn-line:rgba(255,255,255,.13);
+  --btn-line-hover:rgba(255,255,255,.26);
+  --btn-shadow:inset 0 1px 0 rgba(255,255,255,.10),0 6px 18px rgba(0,0,0,.22);
+  --btn-primary-bg:linear-gradient(160deg,rgba(250,251,250,.96),rgba(216,224,219,.92));
+}
+.btn{
+  height:34px;padding:0 18px;border-radius:999px;
+  border:1px solid var(--btn-line);background:var(--btn-glass);
+  color:var(--text-1);font-size:12.5px;letter-spacing:.05em;
+  box-shadow:var(--btn-shadow);/* 性能：按钮不加毛玻璃，玻璃只留面板/胶囊大面 */
+  transition:color var(--dur-fast) var(--ease-out),background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),transform var(--dur-fast) var(--ease-out);
+}
+.btn:hover:not(:disabled){color:var(--text-0);background:var(--btn-glass-hover);
+  border-color:var(--btn-line-hover);transform:translateY(-1px);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.14),0 10px 24px rgba(0,0,0,.30)}
+.btn:active:not(:disabled){transform:translateY(0) scale(.965);box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 3px 10px rgba(0,0,0,.24)}
+.btn-primary{border-color:rgba(255,255,255,.35);background:var(--btn-primary-bg);color:#171c22;font-weight:500;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 8px 22px rgba(0,0,0,.32),0 0 18px rgba(232,121,198,.10)}
+.btn-primary:hover:not(:disabled){background:linear-gradient(160deg,#fff,rgba(232,238,234,.96));color:#171c22;
+  box-shadow:inset 0 1px 0 #fff,0 12px 28px rgba(0,0,0,.36),0 0 24px rgba(232,121,198,.16)}
+.btn-small{height:29px;padding:0 14px;font-size:12px}
+.btn-icon{width:32px;height:32px;border:1px solid transparent;color:var(--text-2);
+  transition:color var(--dur-fast) var(--ease-out),background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),transform var(--dur-fast) var(--ease-out)}
+.btn-icon:hover{color:var(--text-0);background:var(--btn-glass-hover);border-color:var(--btn-line)}
+.btn-icon:active{transform:scale(.9)}
+
+/* 弹窗卡片：大圆角雾玻璃 + 内高光，标题细排 */
+.modal{border-radius:24px;border:1px solid rgba(255,255,255,.10);
+  background:linear-gradient(165deg,rgba(27,34,47,.94),rgba(13,18,27,.96) 62%);
+  box-shadow:0 36px 90px rgba(0,0,0,.58),inset 0 1px 0 rgba(255,255,255,.09)}
+.modal-title{font-size:16px;font-weight:500;letter-spacing:.06em}
+.modal-hint{color:var(--text-2);font-size:12px;line-height:1.8}
+.drawer{border-radius:24px 0 0 24px;border-left:1px solid rgba(255,255,255,.10);
+  background:linear-gradient(200deg,rgba(24,31,43,.92),rgba(12,17,25,.95));
+  box-shadow:-36px 0 90px rgba(0,0,0,.55),inset 1px 0 0 rgba(255,255,255,.07)}
+
+/* 输入框：胶囊/圆角玻璃，聚焦雾光 */
+.import-input,.settings-input,.drawer-filter{border-radius:14px;border:1px solid var(--btn-line);
+  background:rgba(255,255,255,.045);box-shadow:inset 0 1px 0 rgba(255,255,255,.05);
+  transition:border-color var(--dur-fast) var(--ease-out),background var(--dur-fast) var(--ease-out),box-shadow var(--dur-move) var(--ease-out)}
+.drawer-filter{border-radius:999px;padding:0 14px}
+.import-input:focus,.settings-input:focus,.drawer-filter:focus{border-color:rgba(240,166,216,.45);
+  background:rgba(255,255,255,.07);box-shadow:0 0 0 3px rgba(232,121,198,.12)}
+
+/* 开关/勾选：玻璃小圆，选中雾粉 */
+input[type="checkbox"],input[type="radio"]{appearance:none;-webkit-appearance:none;width:17px;height:17px;flex:none;
+  border-radius:50%;border:1px solid rgba(255,255,255,.28);background:rgba(255,255,255,.05);cursor:pointer;
+  display:inline-grid;place-items:center;vertical-align:-3px;
+  transition:background var(--dur-fast) var(--ease-out),border-color var(--dur-fast) var(--ease-out),transform var(--dur-fast) var(--ease-out)}
+input[type="checkbox"]:hover,input[type="radio"]:hover{border-color:rgba(255,255,255,.5);transform:scale(1.08)}
+input[type="checkbox"]:checked,input[type="radio"]:checked{background:linear-gradient(150deg,#f0a6d8,#e879c6);
+  border-color:rgba(255,255,255,.4);box-shadow:0 0 12px rgba(232,121,198,.45)}
+input[type="checkbox"]:checked::after{content:"✓";font-size:10px;line-height:1;color:#fff;font-weight:700}
+input[type="radio"]:checked::after{content:"";width:6px;height:6px;border-radius:50%;background:#fff}
+
+/* 滑杆：细雾轨 + 玻璃珠（thin-range 之外的原生 range 一并统一） */
+input[type="range"]:not(.thin-range):not(.bb-tear){appearance:none;-webkit-appearance:none;height:22px;background:transparent;cursor:pointer}
+input[type="range"]:not(.thin-range):not(.bb-tear)::-webkit-slider-runnable-track{height:3px;border-radius:99px;
+  background:linear-gradient(90deg,rgba(240,166,216,.75),rgba(255,255,255,.22))}
+input[type="range"]:not(.thin-range):not(.bb-tear)::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;
+  width:15px;height:15px;margin-top:-6px;border-radius:50%;border:1px solid rgba(255,255,255,.5);
+  background:linear-gradient(150deg,rgba(255,255,255,.95),rgba(205,215,210,.9));
+  box-shadow:0 4px 12px rgba(0,0,0,.35),inset 0 1px 0 #fff;
+  transition:transform var(--dur-fast) var(--ease-out),box-shadow var(--dur-fast) var(--ease-out)}
+input[type="range"]:not(.thin-range):not(.bb-tear):hover::-webkit-slider-thumb{transform:scale(1.18);
+  box-shadow:0 6px 16px rgba(0,0,0,.4),0 0 14px rgba(232,121,198,.4)}
+input[type="range"]:not(.thin-range):not(.bb-tear):active::-webkit-slider-thumb{transform:scale(1.05)}
+
+/* 控制面板：tab 行简洁胶囊容器，选中雾白；行/动作玻璃化 */
+.control-panel{border-radius:24px!important;border:1px solid rgba(255,255,255,.10)!important;
+  background:linear-gradient(170deg,rgba(25,32,45,.88),rgba(12,17,25,.92))!important;
+  box-shadow:0 36px 90px rgba(0,0,0,.58),inset 0 1px 0 rgba(255,255,255,.09)!important}
+.cp-tabs{gap:3px!important;padding:10px 12px 4px!important;border-bottom:none!important}
+.cp-tab{height:29px!important;font-size:12px!important;letter-spacing:.08em!important;color:var(--text-2)!important;
+  transition:color var(--dur-fast) var(--ease-out),background var(--dur-fast) var(--ease-out),transform var(--dur-fast) var(--ease-out)!important}
+.cp-tab:hover{color:var(--text-0)!important;background:rgba(255,255,255,.06)!important}
+.cp-tab:active{transform:scale(.95)}
+.cp-tab.is-on{color:#171c22!important;background:var(--btn-primary-bg)!important;font-weight:500;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 6px 16px rgba(0,0,0,.3)}
+.cp-row{border-radius:14px!important;transition:background var(--dur-fast) var(--ease-out),transform var(--dur-fast) var(--ease-out)!important}
+.cp-row:hover{background:rgba(255,255,255,.055)!important}
+.cp-row:active{transform:scale(.99)}
+.cp-action{border-radius:14px!important;transition:background var(--dur-fast) var(--ease-out),transform var(--dur-fast) var(--ease-out)!important}
+.cp-action:hover{background:rgba(255,255,255,.06)!important}
+.cp-action:active{transform:scale(.99)}
+.cp-mini-btn{border:1px solid var(--btn-line)!important;background:var(--btn-glass)!important;padding:4px 11px!important}
+.cp-mini-btn:hover{border-color:var(--btn-line-hover)!important;background:var(--btn-glass-hover)!important}
+.cp-pack{border-radius:16px!important;border:1px solid rgba(255,255,255,.08)!important;
+  transition:border-color var(--dur-fast) var(--ease-out),background var(--dur-fast) var(--ease-out),transform var(--dur-fast) var(--ease-out)!important}
+.cp-pack:hover{transform:translateY(-1px);border-color:rgba(255,255,255,.2)!important}
+.panel-fab{border:1px solid rgba(255,255,255,.13)!important;
+  background:linear-gradient(155deg,rgba(30,38,52,.72),rgba(12,17,25,.78))!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.10),0 14px 34px rgba(0,0,0,.42)!important}
+.panel-fab.is-open{background:var(--btn-primary-bg)!important;color:#171c22!important}
+
+/* 扫码/会员卡：雾玻璃卡 + 柔白扫码框收小 */
+.auth-card{border:1px solid rgba(255,255,255,.09)!important;border-radius:20px!important;
+  background:linear-gradient(165deg,rgba(255,255,255,.055),rgba(255,255,255,.018))!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 18px 44px rgba(0,0,0,.28)!important}
+.auth-qr-box{width:148px!important;height:148px!important;border-radius:18px!important;
+  background:linear-gradient(160deg,#fbfcfb,#e8edea)!important;
+  box-shadow:inset 0 0 0 1px rgba(20,26,34,.06),0 14px 36px rgba(0,0,0,.34)!important}
+.auth-platform{font-weight:500!important;letter-spacing:.08em!important}
+.settings-row,.bb-entry-row{border-radius:16px!important;border:1px solid rgba(255,255,255,.08)!important;
+  background:linear-gradient(165deg,rgba(255,255,255,.05),rgba(255,255,255,.016))!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.06)!important}
+.sync-item{border-radius:14px!important;transition:background var(--dur-fast) var(--ease-out)!important}
+.sync-item:hover{background:rgba(255,255,255,.05)!important}
+
+/* 自定义/搜索/命令/分离/可视化面板控件同语言 */
+.cs-preset,.cs-font{border-radius:16px!important;border:1px solid rgba(255,255,255,.09)!important;
+  background:linear-gradient(165deg,rgba(255,255,255,.05),rgba(255,255,255,.016))!important;
+  transition:border-color var(--dur-fast) var(--ease-out),transform var(--dur-fast) var(--ease-out),background var(--dur-fast) var(--ease-out)!important}
+.cs-preset:hover,.cs-font:hover{transform:translateY(-1px);border-color:rgba(255,255,255,.22)!important}
+.cs-section-tab{border-radius:999px!important;transition:color var(--dur-fast) var(--ease-out),background var(--dur-fast) var(--ease-out),transform var(--dur-fast) var(--ease-out)!important}
+.cs-section-tab:active{transform:scale(.95)}
+.cmd-panel{border-radius:22px!important;border:1px solid rgba(255,255,255,.10)!important;
+  background:linear-gradient(170deg,rgba(26,33,46,.94),rgba(12,17,25,.96))!important;
+  box-shadow:0 36px 90px rgba(0,0,0,.58),inset 0 1px 0 rgba(255,255,255,.09)!important}
+.cmd-row{border-radius:13px!important;transition:background var(--dur-fast) var(--ease-out)!important}
+.atp-menu{border-radius:18px!important;border:1px solid rgba(255,255,255,.10)!important;
+  background:linear-gradient(170deg,rgba(26,33,46,.94),rgba(12,17,25,.96))!important;
+  box-shadow:0 28px 70px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.09)!important}
+.atp-row,.atp-btn{border-radius:12px!important;transition:background var(--dur-fast) var(--ease-out),transform var(--dur-fast) var(--ease-out)!important}
+.atp-row:active,.atp-btn:active{transform:scale(.98)}
+
+/* 播放胶囊按钮：玻璃圆 + 主按钮柔光 */
+.pb-btn{border:1px solid transparent!important;border-radius:50%!important;
+  transition:color var(--dur-fast) var(--ease-out),background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),transform var(--dur-fast) var(--ease-out)!important}
+.pb-btn:hover{background:rgba(255,255,255,.08)!important;border-color:rgba(255,255,255,.12)!important}
+.pb-btn:active{transform:scale(.9)}
+.pb-btn--main{background:var(--btn-primary-bg)!important;color:#171c22!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 8px 22px rgba(0,0,0,.34)!important}
+.player-capsule{border:1px solid rgba(255,255,255,.11)!important;
+  box-shadow:0 24px 60px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.09)!important}
+
+/* ===== 按钮系统 v2（小马同学 Folia 参考）：幽灵胶囊透明底+细描边+小字，
+   选中/主按钮只用主题色描边+微光，不实心填充。性能：无新增 blur，
+   动画仅 transform/opacity/颜色。 */
+.btn{background:rgba(255,255,255,.025);border-color:rgba(255,255,255,.16);
+  box-shadow:none;font-size:12px;height:32px;padding:0 16px}
+.btn:hover:not(:disabled){background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.34);
+  box-shadow:none;transform:translateY(-1px)}
+.btn:active:not(:disabled){transform:scale(.965);box-shadow:none}
+.btn-primary{background:rgba(232,121,198,.07);border-color:rgba(240,166,216,.55);color:var(--pink-strong);font-weight:500;
+  box-shadow:0 0 14px rgba(232,121,198,.14)}
+.btn-primary:hover:not(:disabled){background:rgba(232,121,198,.13);border-color:rgba(240,166,216,.85);color:#f7c3e6;
+  box-shadow:0 0 20px rgba(232,121,198,.24)}
+.btn-small{height:28px;padding:0 13px;font-size:11.5px}
+.cp-tab.is-on{background:rgba(232,121,198,.08)!important;border:1px solid rgba(240,166,216,.55)!important;
+  color:var(--pink-strong)!important;box-shadow:0 0 12px rgba(232,121,198,.14)!important}
+.cp-tab{border:1px solid transparent!important}
+.panel-fab.is-open{background:rgba(232,121,198,.10)!important;border-color:rgba(240,166,216,.55)!important;color:var(--pink-strong)!important}
+.pb-btn--main{background:rgba(255,255,255,.06)!important;border-color:rgba(240,166,216,.5)!important;color:var(--text-0)!important;
+  box-shadow:0 0 16px rgba(232,121,198,.18)!important}
+.cs-preset.is-on,.cs-font.is-on,.cp-pack-on{border-color:rgba(240,166,216,.6)!important;
+  background:rgba(232,121,198,.07)!important;box-shadow:0 0 14px rgba(232,121,198,.14)!important}
+input[type="checkbox"]:checked,input[type="radio"]:checked{background:transparent;
+  border-color:rgba(240,166,216,.85);color:var(--pink-strong);box-shadow:0 0 10px rgba(232,121,198,.3)}
+input[type="checkbox"]:checked::after{color:var(--pink-strong)}
+input[type="radio"]:checked::after{background:var(--pink-strong)}
+input[type="range"]:not(.thin-range):not(.bb-tear)::-webkit-slider-runnable-track{height:2px;
+  background:linear-gradient(90deg,rgba(240,166,216,.8),rgba(255,255,255,.18))}
+input[type="range"]:not(.thin-range):not(.bb-tear)::-webkit-slider-thumb{width:11px;height:11px;margin-top:-4.5px;
+  background:rgba(20,24,32,.9);border:1.5px solid rgba(240,166,216,.85);box-shadow:0 0 10px rgba(232,121,198,.35)}
+/* 顶部极简：更透、细描边，图标小圆幽灵钮 */
+.top-capsule{background:rgba(9,12,17,.26)!important;border-color:rgba(255,255,255,.08)!important;
+  box-shadow:0 10px 28px rgba(0,0,0,.24),inset 0 1px 0 rgba(255,255,255,.06)!important}
+.top-capsule .tc-ico{border:1px solid rgba(255,255,255,.10);background:rgba(255,255,255,.03)}
+.top-capsule .tc-ico:hover{border-color:rgba(240,166,216,.5);color:var(--pink-strong);background:rgba(232,121,198,.07)}
+.cs-section-tab.is-on{background:rgba(232,121,198,.08)!important;border:1px solid rgba(240,166,216,.55)!important;
+  color:var(--pink-strong)!important;box-shadow:0 0 12px rgba(232,121,198,.14)!important}
+.cs-section-tab{border:1px solid transparent!important;background:rgba(255,255,255,.03)!important}
+
+/* ===== UI 融合 v3（用户 2026-12-12 22:48：整体 UI 太强抢、和背景不融合）=====
+   面板/弹窗/队列/会员账号从大块实底改成：缩小 + 半透明封面取色雾玻璃 +
+   边缘羽化（内发光+外柔影代替硬边框）+ 对比降低 + 文字细，像融在背景里。
+   性能：backdrop blur 36→18、mask blur 22→14，面积同步缩小，靠优化不堆效果。
+   盲盒 v5 不动；五套定版形态不动。 */
+:root{--panel-w:320px}
+.control-panel{width:min(320px,calc(100vw - 36px))!important;max-height:min(560px,calc(100vh - 150px))!important;
+  border-radius:22px!important;border:1px solid color-mix(in srgb,var(--cover-accent) 16%,rgba(255,255,255,.05))!important;
+  background:radial-gradient(120% 90% at 85% -10%,var(--cover-soft),transparent 55%),
+    linear-gradient(168deg,rgba(20,26,36,.60),rgba(11,15,22,.68) 62%)!important;
+  backdrop-filter:blur(18px) saturate(1.35)!important;-webkit-backdrop-filter:blur(18px) saturate(1.35)!important;
+  box-shadow:0 24px 60px rgba(0,0,0,.38),0 0 44px var(--cover-soft),
+    inset 0 1px 0 rgba(255,255,255,.07),inset 0 0 32px rgba(0,0,0,.18)!important}
+.cp-tabs{gap:2px!important;padding:9px 10px 2px!important;background:transparent!important}
+.cp-tab{height:27px!important;font-size:11.5px!important;font-weight:300;letter-spacing:.1em!important;color:rgba(238,243,248,.5)!important}
+.cp-body{padding:10px 10px 12px!important}
+.cp-head{margin:2px 6px 7px!important;font-size:10px!important;font-weight:400!important;letter-spacing:.26em!important;color:rgba(238,243,248,.38)!important}
+.cp-action,.cp-toggle,.cp-row{padding:9px 11px!important;border-radius:12px!important;font-size:12.5px!important;font-weight:300;
+  color:rgba(242,246,250,.78)!important;background:rgba(255,255,255,.02)!important;border:1px solid rgba(255,255,255,.035)!important}
+.cp-action:hover:not(:disabled),.cp-toggle:hover,.cp-row:hover{background:rgba(255,255,255,.055)!important;color:rgba(255,255,255,.94)!important;border-color:rgba(255,255,255,.07)!important}
+.cp-action svg{width:26px!important;height:26px!important;padding:6px!important;border-radius:9px!important;background:rgba(255,255,255,.05)!important;color:rgba(242,246,250,.75)!important}
+.cp-pack{padding:11px 13px!important;border-radius:14px!important;background:rgba(255,255,255,.025)!important;border-color:rgba(255,255,255,.05)!important;margin-bottom:6px!important}
+.cp-row-cover{width:32px!important;height:32px!important;opacity:.92}
+.panel-fab{width:42px!important;height:42px!important;background:rgba(14,19,27,.42)!important;
+  border-color:rgba(255,255,255,.09)!important;box-shadow:0 12px 30px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.07)!important;
+  backdrop-filter:blur(14px) saturate(1.3)!important;-webkit-backdrop-filter:blur(14px) saturate(1.3)!important}
+
+/* 弹窗/会员账号：缩小、透、封面色雾 */
+.modal-mask{background:rgba(5,8,12,.38)!important;backdrop-filter:blur(14px) saturate(1.15) brightness(.88)!important;
+  -webkit-backdrop-filter:blur(14px) saturate(1.15) brightness(.88)!important}
+.modal{width:460px;padding:22px;border-radius:22px!important;
+  border:1px solid color-mix(in srgb,var(--cover-accent) 15%,rgba(255,255,255,.05))!important;
+  background:radial-gradient(110% 80% at 88% -8%,var(--cover-soft),transparent 52%),
+    linear-gradient(165deg,rgba(21,27,38,.62),rgba(11,15,22,.70) 62%)!important;
+  backdrop-filter:blur(18px) saturate(1.35)!important;-webkit-backdrop-filter:blur(18px) saturate(1.35)!important;
+  box-shadow:0 26px 64px rgba(0,0,0,.40),0 0 48px var(--cover-soft),inset 0 1px 0 rgba(255,255,255,.07),inset 0 0 36px rgba(0,0,0,.16)!important}
+.settings-panel{width:min(560px,calc(100vw - 48px))!important;padding:24px 24px 20px!important}
+.modal-title{font-size:15px!important;font-weight:400!important;letter-spacing:.08em!important;color:rgba(244,246,245,.9)}
+.modal-hint{font-size:11.5px!important;font-weight:300;line-height:1.75!important;color:rgba(244,246,245,.44)!important}
+.auth-card{padding:16px 15px!important;border-radius:17px!important;background:rgba(255,255,255,.028)!important;
+  border-color:rgba(255,255,255,.055)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.05)!important}
+.auth-qr-box{width:124px!important;height:124px!important;border-radius:15px!important;opacity:.95;
+  box-shadow:0 10px 26px rgba(0,0,0,.26)!important}
+.settings-row,.bb-entry-row{background:rgba(255,255,255,.026)!important;border-color:rgba(255,255,255,.05)!important;box-shadow:none!important}
+.sync-item{font-weight:300}
+
+/* 抽屉/命令/菜单同融合语言 */
+.drawer-mask{background:rgba(6,8,11,.30)!important;backdrop-filter:blur(10px) saturate(1.2)!important;-webkit-backdrop-filter:blur(10px) saturate(1.2)!important}
+.drawer{width:400px;background:radial-gradient(100% 70% at 100% 0%,var(--cover-soft),transparent 55%),
+    linear-gradient(200deg,rgba(19,25,35,.62),rgba(11,15,22,.70))!important;
+  backdrop-filter:blur(18px) saturate(1.35)!important;-webkit-backdrop-filter:blur(18px) saturate(1.35)!important;
+  border-left:1px solid color-mix(in srgb,var(--cover-accent) 14%,rgba(255,255,255,.04))!important;
+  box-shadow:-24px 0 60px rgba(0,0,0,.38),inset 1px 0 0 rgba(255,255,255,.06)!important}
+.drawer-title{font-size:15px;font-weight:300}
+.cmd-panel,.atp-menu{border:1px solid color-mix(in srgb,var(--cover-accent) 14%,rgba(255,255,255,.04))!important;
+  background:radial-gradient(110% 80% at 88% -8%,var(--cover-soft),transparent 52%),
+    linear-gradient(168deg,rgba(20,26,36,.64),rgba(11,15,22,.72) 62%)!important;
+  backdrop-filter:blur(18px) saturate(1.35)!important;-webkit-backdrop-filter:blur(18px) saturate(1.35)!important;
+  box-shadow:0 24px 60px rgba(0,0,0,.40),0 0 40px var(--cover-soft),inset 0 1px 0 rgba(255,255,255,.07)!important}
+.cs-preset,.cs-font{background:rgba(255,255,255,.026)!important;border-color:rgba(255,255,255,.05)!important;font-weight:300}
+.player-capsule{box-shadow:0 16px 42px rgba(0,0,0,.34),inset 0 1px 0 rgba(255,255,255,.07)!important}
+.cp-tab{white-space:nowrap!important;padding:0 2px!important}
+
+/* ===== UI 融合 v4（用户 2026-12-12 23:34：还是抢）=====
+   面板几乎隐形：取消大块底板，文字/按钮直接浮在背景上，
+   极淡雾底只垫在文字行下，边框全去，字更细更小，图标幽灵。
+   性能：面板 backdrop 全撤（只剩 mask 一层 blur 8），无新增动画层。 */
+.control-panel,.modal,.drawer,.cmd-panel,.atp-menu{
+  background:transparent!important;border:none!important;box-shadow:none!important;
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+.control-panel{width:min(300px,calc(100vw - 32px))!important}
+.modal{width:440px}.settings-panel{width:min(520px,calc(100vw - 44px))!important;padding:18px 20px 14px!important}
+.drawer{width:360px}
+.modal-mask{background:rgba(4,6,10,.22)!important;backdrop-filter:blur(8px) saturate(1.1) brightness(.92)!important;
+  -webkit-backdrop-filter:blur(8px) saturate(1.1) brightness(.92)!important}
+.drawer-mask{background:rgba(4,6,10,.16)!important;backdrop-filter:blur(6px)!important;-webkit-backdrop-filter:blur(6px)!important}
+/* 文字直接浮：靠字影保可读，不靠底板 */
+.control-panel,.modal,.drawer,.cmd-panel,.atp-menu{text-shadow:0 1px 10px rgba(0,0,0,.55),0 0 22px rgba(0,0,0,.35)}
+.modal-title{font-size:14px!important;font-weight:300!important;letter-spacing:.12em!important;color:rgba(244,246,245,.82)}
+.modal-hint{font-size:11px!important;color:rgba(244,246,245,.38)!important}
+.cp-tabs{padding:6px 8px 0!important}
+.cp-tab{height:24px!important;font-size:11px!important;font-weight:300;letter-spacing:.12em!important;
+  color:rgba(238,243,248,.42)!important;border:none!important;background:transparent!important;box-shadow:none!important}
+.cp-tab:hover{color:rgba(255,255,255,.85)!important;background:transparent!important}
+.cp-tab.is-on{color:var(--pink-strong)!important;background:transparent!important;border:none!important;
+  box-shadow:none!important;text-shadow:0 0 12px rgba(232,121,198,.65)}
+.cp-body{padding:6px 8px 10px!important}
+.cp-head{font-size:9.5px!important;color:rgba(238,243,248,.32)!important}
+/* 行：极淡雾只在文字下（径向渐隐），无边框 */
+.cp-action,.cp-toggle,.cp-row,.sync-item,.settings-row,.bb-entry-row,.auth-card,.cs-preset,.cs-font,.cp-pack,.cmd-row,.atp-row{
+  background:radial-gradient(90% 130% at 18% 50%,rgba(10,14,20,.34),rgba(10,14,20,.10) 58%,transparent 82%)!important;
+  border:none!important;box-shadow:none!important;border-radius:10px!important}
+.cp-action,.cp-toggle,.cp-row{padding:8px 10px!important;font-size:12px!important;font-weight:300;color:rgba(242,246,250,.72)!important}
+.cp-action:hover:not(:disabled),.cp-toggle:hover,.cp-row:hover,.sync-item:hover,.cmd-row:hover,.atp-row:hover{
+  background:radial-gradient(90% 130% at 18% 50%,rgba(255,255,255,.10),rgba(255,255,255,.03) 58%,transparent 82%)!important;
+  color:rgba(255,255,255,.95)!important;border:none!important}
+.cp-action svg{width:22px!important;height:22px!important;padding:4px!important;background:transparent!important;
+  color:rgba(242,246,250,.55)!important;opacity:.8}
+.auth-card{padding:12px 13px!important}
+.auth-qr-box{width:112px!important;height:112px!important;opacity:.92;box-shadow:0 8px 22px rgba(0,0,0,.22)!important}
+.cs-preset,.cs-font,.cp-pack{font-size:12px!important;font-weight:300;color:rgba(242,246,250,.72)!important}
+.cs-preset.is-on,.cs-font.is-on,.cp-pack-on{background:radial-gradient(90% 130% at 18% 50%,rgba(232,121,198,.14),transparent 80%)!important;
+  border:none!important;box-shadow:none!important;color:var(--pink-strong)!important}
+.cs-section-tab{border:none!important;background:transparent!important;font-size:11px!important;font-weight:300;
+  color:rgba(238,243,248,.45)!important;box-shadow:none!important}
+.cs-section-tab.is-on{border:none!important;background:transparent!important;color:var(--pink-strong)!important;
+  box-shadow:none!important;text-shadow:0 0 12px rgba(232,121,198,.65)}
+/* 按钮/图标幽灵：无边框无底，选中只发光 */
+.btn,.btn-primary,.btn-small{border:none!important;background:transparent!important;box-shadow:none!important;
+  font-size:11.5px!important;font-weight:300;height:30px;padding:0 12px;color:rgba(242,246,250,.72)}
+.btn:hover:not(:disabled){background:radial-gradient(80% 120% at 50% 50%,rgba(255,255,255,.10),transparent 78%)!important;
+  border:none!important;color:#fff;box-shadow:none!important}
+.btn-primary{color:var(--pink-strong)!important;text-shadow:0 0 12px rgba(232,121,198,.55)}
+.btn-primary:hover:not(:disabled){background:radial-gradient(80% 120% at 50% 50%,rgba(232,121,198,.16),transparent 78%)!important;color:#f7c3e6}
+.cp-mini-btn,.atp-btn{border:none!important;background:transparent!important;box-shadow:none!important;font-weight:300}
+.panel-fab{width:38px!important;height:38px!important;background:transparent!important;border:none!important;
+  box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+  color:rgba(242,246,250,.65)!important;text-shadow:0 1px 10px rgba(0,0,0,.6)}
+.panel-fab:hover{color:#fff!important}
+.panel-fab.is-open{background:transparent!important;border:none!important;color:var(--pink-strong)!important;
+  text-shadow:0 0 14px rgba(232,121,198,.7)}
+.top-capsule{background:transparent!important;border:none!important;box-shadow:none!important;
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important;text-shadow:0 1px 10px rgba(0,0,0,.55)}
+.top-capsule .tc-ico{border:none!important;background:transparent!important;color:rgba(242,246,250,.6)}
+.top-capsule .tc-ico:hover{border:none!important;background:transparent!important;color:var(--pink-strong)}
+.player-capsule{background:transparent!important;border:none!important;box-shadow:none!important;
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important;text-shadow:0 1px 10px rgba(0,0,0,.55)}
+.pb-btn{border:none!important;background:transparent!important;color:rgba(242,246,250,.7)!important}
+.pb-btn:hover{background:transparent!important;border:none!important;color:#fff!important}
+.pb-btn--main{background:transparent!important;border:none!important;box-shadow:none!important;color:var(--pink-strong)!important;
+  text-shadow:0 0 14px rgba(232,121,198,.7)}
+input[type="checkbox"],input[type="radio"]{border-color:rgba(255,255,255,.22);background:transparent}
+
+/* ===== UI 融合 v5（用户 2026-12-13 01:15：整体再隐藏、更深层次感、弹窗占比少）=====
+   常驻 UI 默认更淡、静止自动隐退（App.vue chromeIdle 全场生效，hover/移动浮起）；
+   弹窗再收成窄条小浮层；景深三层：背景压暗渐隐 → 中景封面墙 → 前景文字雾层，
+   前景更透。性能：mask blur 8→5、面积再缩，无新增动画层。盲盒不动。 */
+/* 常驻默认淡：不操作时只是背景上的一层雾字 */
+.chrome-layer .top-capsule,.chrome-layer .player-capsule-wrap,.chrome-layer .panel-fab{opacity:.58}
+.chrome-layer:hover .top-capsule,.chrome-layer:hover .player-capsule-wrap,.chrome-layer:hover .panel-fab{opacity:1}
+.chrome-layer .top-capsule,.chrome-layer .player-capsule-wrap,.chrome-layer .panel-fab{
+  transition:opacity .6s var(--ease-standard),transform .6s var(--ease-standard),color .3s}
+/* 静止隐退：顶部沉入背景、底部只剩一线、圆钮几乎消失 */
+.chrome-layer.is-idle .top-capsule{opacity:0!important;pointer-events:none;transform:translate(-50%,-16px)}
+.chrome-layer.is-idle .player-capsule-wrap{opacity:.14}
+.chrome-layer.is-idle.is-player .player-capsule-wrap{opacity:.42}
+.chrome-layer.is-idle .panel-fab{opacity:.16;transform:translateY(6px)}
+.chrome-layer.is-idle:hover .top-capsule{opacity:1!important;pointer-events:auto;transform:translate(-50%,0)}
+.chrome-layer.is-idle:hover .player-capsule-wrap,.chrome-layer.is-idle:hover .panel-fab{opacity:1;transform:none}
+/* 弹窗占比大幅缩小：窄条小浮层，不再占画面 */
+:root{--panel-w:248px}
+.control-panel{width:min(248px,calc(100vw - 32px))!important;max-height:min(430px,calc(100vh - 200px))!important}
+.modal{width:360px;max-width:calc(100vw - 64px);padding:14px 16px 12px}
+.settings-panel{width:min(420px,calc(100vw - 64px))!important;padding:14px 16px 10px!important}
+.drawer{width:300px;max-width:calc(100vw - 120px)}
+.cmd-panel{width:min(380px,calc(100vw - 96px))!important}
+.atp-menu{min-width:176px!important;max-height:240px!important;padding:5px!important}
+.auth-qr-box{width:96px!important;height:96px!important}
+.cp-tab{height:22px!important;font-size:10.5px!important}
+.cp-action,.cp-toggle,.cp-row{padding:6.5px 9px!important;font-size:11.5px!important}
+.cp-row-cover{width:26px!important;height:26px!important}
+.modal-title{font-size:13px!important}
+.modal-hint{font-size:10.5px!important}
+/* 景深：mask 中心透、四周沉暗，封面墙在中景浮着，前景文字更透一层 */
+.modal-mask,.drawer-mask{
+  background:radial-gradient(72% 64% at 50% 46%,rgba(4,6,10,.10),rgba(3,5,9,.46) 78%,rgba(2,4,7,.62))!important;
+  backdrop-filter:blur(5px) saturate(1.08) brightness(.94)!important;
+  -webkit-backdrop-filter:blur(5px) saturate(1.08) brightness(.94)!important}
+.control-panel,.modal,.drawer,.cmd-panel,.atp-menu{opacity:.94;
+  text-shadow:0 1px 8px rgba(0,0,0,.6),0 0 18px rgba(0,0,0,.4)}
+.cp-action,.cp-toggle,.cp-row,.sync-item,.settings-row,.auth-card,.cs-preset,.cs-font,.cp-pack,.cmd-row,.atp-row{
+  background:radial-gradient(90% 130% at 18% 50%,rgba(10,14,20,.26),rgba(10,14,20,.07) 58%,transparent 82%)!important}
+
+/* ===== 会员账号扫码卡（2026-12-13）：居中精致小卡，融合背景但可读。
+   此前融合 v3 把它压成无底浮字太暗太空；本卡例外恢复雾玻璃底，
+   双栏柔光（QQ 青蓝 / 网易云暖红），扫码框纯白清晰。 ===== */
+.settings-panel{width:min(520px,calc(100vw - 56px))!important;padding:26px 28px 20px!important;
+  border-radius:24px!important;opacity:1!important;text-shadow:none!important;
+  background:radial-gradient(120% 90% at 15% 0%,rgba(90,170,220,.14),transparent 55%),
+    radial-gradient(120% 90% at 85% 0%,rgba(230,110,110,.12),transparent 55%),
+    linear-gradient(165deg,rgba(24,29,40,.78),rgba(13,17,25,.82))!important;
+  border:1px solid rgba(255,255,255,.13)!important;
+  box-shadow:0 30px 80px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.10)!important;
+  backdrop-filter:blur(18px) saturate(1.25)!important;-webkit-backdrop-filter:blur(18px) saturate(1.25)!important}
+.settings-panel .modal-title{font-size:17px!important;font-weight:500!important;letter-spacing:.14em!important;
+  text-align:center;color:rgba(248,250,249,.96)!important}
+.settings-panel .modal-hint{font-size:12px!important;font-weight:300;text-align:center;
+  color:rgba(244,246,245,.62)!important;margin-top:8px}
+.settings-panel .auth-cards{gap:14px;margin-top:20px}
+.settings-panel .auth-card{padding:20px 16px 18px!important;border-radius:18px!important;
+  background:linear-gradient(170deg,rgba(255,255,255,.065),rgba(255,255,255,.025))!important;
+  border:1px solid rgba(255,255,255,.10)!important;position:relative;overflow:hidden}
+.settings-panel .auth-card::before{content:'';position:absolute;inset:0 0 auto;height:64px;pointer-events:none;
+  background:radial-gradient(80% 100% at 50% 0%,var(--auth-glow,rgba(255,255,255,.10)),transparent 70%)}
+.settings-panel .auth-card.is-qq{--auth-glow:rgba(70,190,170,.20)}
+.settings-panel .auth-card.is-netease{--auth-glow:rgba(235,90,90,.18)}
+.settings-panel .auth-platform{font-size:13.5px;font-weight:500;letter-spacing:.1em;color:rgba(248,250,249,.94)}
+.settings-panel .auth-qr-box{width:148px!important;height:148px!important;border-radius:16px!important;
+  background:#fff!important;opacity:1!important;padding:8px;box-sizing:border-box;
+  box-shadow:0 12px 32px rgba(0,0,0,.38),0 0 0 1px rgba(255,255,255,.18)!important}
+.settings-panel .auth-qr-placeholder{color:#3c4652;font-size:13px;letter-spacing:.16em}
+.settings-panel .auth-qr-message{color:rgba(244,246,245,.72);font-size:12px}
+.settings-panel .auth-paste-toggle{color:rgba(244,246,245,.5)}
+.settings-panel .modal-actions{justify-content:center;margin-top:16px}
+.settings-panel{scrollbar-width:none}.settings-panel::-webkit-scrollbar{display:none}
+.settings-panel .auth-qr-box{width:132px!important;height:132px!important}
+.settings-panel .auth-card{padding:16px 16px 14px!important}
+.settings-panel{padding:22px 28px 16px!important}
+.settings-panel .auth-cards{margin-top:16px}
+.settings-panel .auth-qr-box{width:120px!important;height:120px!important}
+.settings-panel .auth-paste-toggle{margin-top:14px}
+.settings-panel .modal-actions{margin-top:10px}
+
+/* ===== 会员扫码 v2（2026-12-13）：兔子+双品牌+封面取色+液态玻璃借鉴。
+   颜色全走 --cover-*（当前封面取色）融背景；玻璃只借折射高光/边缘亮边/透亮，
+   不照搬 iOS26。入场错落、扫码框四角取景框、呼吸感排版。 ===== */
+.settings-panel{width:min(540px,calc(100vw - 56px))!important;padding:28px 30px 20px!important;
+  border-radius:28px!important;
+  background:
+    radial-gradient(130% 95% at 12% -6%,var(--cover-soft),transparent 56%),
+    radial-gradient(120% 90% at 88% -4%,color-mix(in srgb,var(--cover-accent) 13%,transparent),transparent 55%),
+    linear-gradient(158deg,rgba(255,255,255,.13),rgba(255,255,255,.035) 42%,rgba(10,13,20,.30) 100%),
+    linear-gradient(165deg,rgba(26,31,42,.62),rgba(12,16,24,.72))!important;
+  border:1px solid color-mix(in srgb,var(--cover-accent) 26%,rgba(255,255,255,.16))!important;
+  box-shadow:0 34px 90px rgba(0,0,0,.52),0 0 56px var(--cover-soft),
+    inset 0 1px 0 rgba(255,255,255,.34),inset 0 -1px 0 rgba(255,255,255,.06),
+    inset 1px 0 0 rgba(255,255,255,.10),inset -1px 0 0 rgba(255,255,255,.05),
+    inset 0 0 42px rgba(255,255,255,.045)!important;
+  backdrop-filter:blur(20px) saturate(1.45) brightness(1.04)!important;
+  -webkit-backdrop-filter:blur(20px) saturate(1.45) brightness(1.04)!important}
+.settings-panel::before{content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:linear-gradient(115deg,rgba(255,255,255,.20),transparent 34%),
+    radial-gradient(60% 26% at 50% -4%,rgba(255,255,255,.16),transparent 70%)}
+.settings-panel>*{position:relative}
+.auth-hero{display:flex;flex-direction:column;align-items:center;text-align:center;
+  animation:auth-rise .55s var(--ease-soft) both}
+.auth-bunny{width:54px;height:54px;border-radius:19px;display:grid;place-items:center;margin-bottom:12px;
+  background:linear-gradient(150deg,rgba(255,255,255,.20),rgba(255,255,255,.05));
+  border:1px solid color-mix(in srgb,var(--cover-accent) 30%,rgba(255,255,255,.22));
+  box-shadow:0 14px 34px rgba(0,0,0,.34),0 0 30px var(--cover-soft),inset 0 1px 0 rgba(255,255,255,.42);
+  animation:auth-bunny-float 3.6s ease-in-out infinite}
+.auth-bunny img{width:44px;height:44px;border-radius:14px;object-fit:cover}
+.settings-panel .modal-title{margin:0}
+.settings-panel .modal-hint{max-width:400px}
+.settings-panel .auth-cards{gap:16px;margin-top:22px}
+.settings-panel .auth-card{padding:20px 18px 18px!important;border-radius:22px!important;
+  background:linear-gradient(165deg,rgba(255,255,255,.11),rgba(255,255,255,.03) 55%,rgba(8,11,17,.18))!important;
+  border:1px solid color-mix(in srgb,var(--cover-accent) 18%,rgba(255,255,255,.14))!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.26),inset 0 -12px 26px rgba(0,0,0,.14),0 18px 42px rgba(0,0,0,.26);
+  animation:auth-rise .6s var(--ease-soft) both}
+.settings-panel .auth-card:nth-child(2){animation-delay:.09s}
+.settings-panel .auth-card::before{height:88px;
+  background:radial-gradient(85% 100% at 50% 0%,var(--auth-glow),transparent 72%),
+    linear-gradient(112deg,rgba(255,255,255,.14),transparent 42%)}
+.settings-panel .auth-card.is-qq{--auth-glow:rgba(64,196,178,.24);--auth-brand:#3ec6b2}
+.settings-panel .auth-card.is-netease{--auth-glow:rgba(238,96,96,.22);--auth-brand:#ee6060}
+.auth-brand{display:inline-flex;align-items:center;gap:9px}
+.auth-mark{width:27px;height:27px;border-radius:50%;display:grid;place-items:center;flex:none;
+  font-size:13px;font-weight:700;color:#fff;letter-spacing:0;
+  background:radial-gradient(120% 120% at 30% 22%,rgba(255,255,255,.55),transparent 46%),var(--auth-brand,#888);
+  box-shadow:0 8px 20px rgba(0,0,0,.32),0 0 18px var(--auth-glow),inset 0 1px 0 rgba(255,255,255,.5)}
+.auth-qr-frame{position:relative;padding:11px}
+.auth-corner{position:absolute;width:19px;height:19px;pointer-events:none;opacity:.95;
+  border:2px solid color-mix(in srgb,var(--cover-accent) 72%,#fff);filter:drop-shadow(0 0 6px var(--cover-glow))}
+.auth-corner.tl{top:0;left:0;border-right:none;border-bottom:none;border-radius:9px 0 0 0}
+.auth-corner.tr{top:0;right:0;border-left:none;border-bottom:none;border-radius:0 9px 0 0}
+.auth-corner.bl{bottom:0;left:0;border-right:none;border-top:none;border-radius:0 0 0 9px}
+.auth-corner.br{bottom:0;right:0;border-left:none;border-top:none;border-radius:0 0 9px 0}
+.settings-panel .auth-qr-box{width:132px!important;height:132px!important;border-radius:17px!important;
+  background:linear-gradient(160deg,#ffffff,#eef1ee)!important;padding:9px;
+  box-shadow:0 16px 38px rgba(0,0,0,.36),0 0 26px var(--cover-soft),inset 0 1px 0 #fff!important}
+.settings-panel .auth-qr-message{margin-top:2px}
+.settings-panel .btn-primary{border:1px solid color-mix(in srgb,var(--cover-accent) 55%,rgba(255,255,255,.25))!important;
+  background:linear-gradient(160deg,color-mix(in srgb,var(--cover-accent) 26%,transparent),rgba(255,255,255,.05))!important;
+  color:#fff!important;box-shadow:0 10px 26px rgba(0,0,0,.28),0 0 20px var(--cover-soft),inset 0 1px 0 rgba(255,255,255,.35)!important;
+  border-radius:999px!important;padding:8px 20px!important}
+@keyframes auth-rise{from{opacity:0;transform:translateY(14px) scale(.985);filter:blur(4px)}to{opacity:1;transform:none;filter:none}}
+@keyframes auth-bunny-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
+@media (prefers-reduced-motion:reduce){.auth-hero,.auth-bunny,.settings-panel .auth-card{animation:none}}
+/* v2 收高：整卡完整入画不裁底 */
+.settings-panel{padding:22px 28px 16px!important}
+.auth-bunny{width:46px;height:46px;border-radius:16px;margin-bottom:9px}
+.auth-bunny img{width:38px;height:38px;border-radius:12px}
+.settings-panel .auth-cards{margin-top:16px}
+.settings-panel .auth-card{padding:16px 16px 14px!important}
+.settings-panel .auth-qr-box{width:118px!important;height:118px!important}
+.auth-qr-frame{padding:9px}
+
+/* ===== 全局 UI 主题 v6（2026-12-13 用户：换风格 UI 也要跟背景走）=====
+   所有面板/弹窗/按钮随当前风格包（pack-*）+ 当前封面取色（--cover-*）变色变质感，
+   不再固定一套。令牌 --ui-* 按包定义，组件只吃令牌；切包/切歌 600ms 柔和过渡。
+   占比保持小（扫码卡 540→452、二维码 118→104）；层次：封面氛围层+雾玻璃+内卡+取景框。
+   性能：只动 background/color/border 过渡，blur 不增反降（20→16），无新动画层。 */
+.ui-themed{
+  --ui-radius:20px;--ui-btn-radius:999px;--ui-ink:rgba(246,248,247,.94);
+  --ui-sub:rgba(246,248,247,.52);--ui-faint:rgba(246,248,247,.36);
+  --ui-line:color-mix(in srgb,var(--cover-accent) 24%,rgba(255,255,255,.13));
+  --ui-surface:radial-gradient(125% 95% at 12% -6%,var(--cover-soft),transparent 56%),
+    linear-gradient(160deg,rgba(255,255,255,.10),rgba(255,255,255,.03) 45%,rgba(8,11,17,.26)),
+    linear-gradient(165deg,rgba(24,29,40,.66),rgba(11,15,22,.76));
+  --ui-card:linear-gradient(165deg,rgba(255,255,255,.09),rgba(255,255,255,.025) 58%,rgba(8,11,17,.16));
+  --ui-row:radial-gradient(90% 130% at 18% 50%,color-mix(in srgb,var(--cover-accent) 10%,rgba(10,14,20,.30)),transparent 82%);
+  --ui-title-font:inherit;--ui-title-spacing:.14em;--ui-blur:16px;
+  --ui-shadow:0 28px 72px rgba(0,0,0,.50),0 0 44px var(--cover-soft),inset 0 1px 0 rgba(255,255,255,.26),inset 0 -1px 0 rgba(255,255,255,.05);
+}
+/* 斜切舞台：墨蓝斜切、锐角、斜向封面色带、编号式字距 */
+.ui-themed.pack-slant{--ui-radius:7px;--ui-btn-radius:4px;--ui-title-spacing:.22em;
+  --ui-surface:linear-gradient(105deg,color-mix(in srgb,var(--cover-accent) 20%,transparent) 0,transparent 34%),
+    linear-gradient(165deg,rgba(10,14,22,.78),rgba(5,7,11,.86));
+  --ui-card:linear-gradient(105deg,rgba(255,255,255,.07),rgba(255,255,255,.015) 60%);
+  --ui-line:color-mix(in srgb,var(--cover-accent) 42%,rgba(255,255,255,.10))}
+/* 雾字跳动：奶白雾面、深墨字、衬线标题、薄荷/封面色点缀（浅色面板融浅雾背景） */
+.ui-themed.pack-misthand{--ui-radius:24px;--ui-btn-radius:999px;--ui-blur:20px;
+  --ui-ink:rgba(26,29,33,.92);--ui-sub:rgba(26,29,33,.56);--ui-faint:rgba(26,29,33,.40);
+  --ui-title-font:Georgia,"Songti SC","STSong",serif;--ui-title-spacing:.10em;
+  --ui-surface:radial-gradient(125% 95% at 12% -6%,color-mix(in srgb,var(--cover-accent) 22%,transparent),transparent 58%),
+    linear-gradient(165deg,rgba(244,246,244,.86),rgba(226,230,227,.80));
+  --ui-card:linear-gradient(165deg,rgba(255,255,255,.55),rgba(255,255,255,.18));
+  --ui-row:radial-gradient(90% 130% at 18% 50%,rgba(255,255,255,.55),transparent 82%);
+  --ui-line:color-mix(in srgb,var(--cover-accent) 34%,rgba(26,29,33,.14));
+  --ui-shadow:0 28px 72px rgba(30,36,34,.28),0 0 40px var(--cover-soft),inset 0 1px 0 rgba(255,255,255,.75)}
+/* 律动海报：深蓝海报框、手写标题、封面色描框 */
+.ui-themed.pack-rhythm{--ui-radius:9px;--ui-btn-radius:6px;
+  --ui-title-font:"Ma Shan Zheng",Georgia,serif;--ui-title-spacing:.08em;
+  --ui-ink:rgba(234,240,255,.95);--ui-sub:rgba(200,212,245,.55);--ui-faint:rgba(200,212,245,.38);
+  --ui-surface:radial-gradient(120% 90% at 50% -8%,color-mix(in srgb,var(--cover-accent) 26%,transparent),transparent 58%),
+    linear-gradient(170deg,rgba(24,38,78,.72),rgba(5,9,20,.86));
+  --ui-card:linear-gradient(170deg,rgba(160,180,255,.10),rgba(255,255,255,.02) 60%);
+  --ui-line:color-mix(in srgb,var(--cover-accent) 48%,rgba(170,190,255,.28));
+  --ui-shadow:0 28px 72px rgba(0,0,0,.55),0 0 0 3px rgba(3,5,12,.55),0 0 48px var(--cover-soft),inset 0 0 0 1px var(--ui-line)}
+/* 雾中展柜：深色展柜、大圆角、封面辉光+底部倒影光 */
+.ui-themed.pack-free{--ui-radius:28px;--ui-btn-radius:999px;
+  --ui-surface:radial-gradient(125% 95% at 50% -10%,var(--cover-glow),transparent 55%),
+    linear-gradient(180deg,rgba(255,255,255,.09),rgba(255,255,255,.02) 46%,color-mix(in srgb,var(--cover-accent) 14%,rgba(8,10,16,.30))),
+    linear-gradient(165deg,rgba(22,24,34,.62),rgba(10,12,20,.76));
+  --ui-shadow:0 32px 84px rgba(0,0,0,.55),0 0 64px var(--cover-glow),inset 0 1px 0 rgba(255,255,255,.32),inset 0 -18px 34px var(--cover-soft)}
+/* 无界拼贴：磁贴方角、拼贴网格线、封面色块 */
+.ui-themed.pack-bravais{--ui-radius:3px;--ui-btn-radius:2px;--ui-title-spacing:.18em;
+  --ui-surface:linear-gradient(color-mix(in srgb,var(--cover-accent) 12%,transparent) 1px,transparent 1px),
+    linear-gradient(90deg,color-mix(in srgb,var(--cover-accent) 12%,transparent) 1px,transparent 1px),
+    radial-gradient(120% 90% at 88% -6%,var(--cover-soft),transparent 55%),
+    linear-gradient(165deg,rgba(18,20,28,.74),rgba(8,10,16,.86));
+  --ui-card:linear-gradient(150deg,color-mix(in srgb,var(--cover-accent) 12%,rgba(255,255,255,.05)),rgba(255,255,255,.015) 62%)}
+/* 面板/弹窗/抽屉/命令/菜单：统一吃令牌（覆盖 v4 隐形底，打开时有主题质感，常驻仍靠 idle 隐退） */
+.ui-themed .control-panel,.ui-themed .modal,.ui-themed .drawer,.ui-themed .cmd-panel,.ui-themed .atp-menu{
+  background:var(--ui-surface)!important;border:1px solid var(--ui-line)!important;
+  border-radius:var(--ui-radius)!important;box-shadow:var(--ui-shadow)!important;
+  backdrop-filter:blur(var(--ui-blur)) saturate(1.4)!important;-webkit-backdrop-filter:blur(var(--ui-blur)) saturate(1.4)!important;
+  color:var(--ui-ink);text-shadow:none!important;opacity:1;
+  transition:background .6s var(--ease-standard),border-color .6s var(--ease-standard),color .6s var(--ease-standard)}
+.ui-themed.pack-bravais .control-panel,.ui-themed.pack-bravais .modal,.ui-themed.pack-bravais .drawer{background-size:44px 44px,44px 44px,auto,auto!important}
+.ui-themed .auth-card,.ui-themed .sync-picker,.ui-themed .cs-preset,.ui-themed .cs-font,.ui-themed .cp-pack{
+  background:var(--ui-card)!important;border:1px solid var(--ui-line)!important;border-radius:calc(var(--ui-radius) - 4px)!important;color:var(--ui-ink);
+  transition:background .6s var(--ease-standard),border-color .6s var(--ease-standard)}
+.ui-themed .cp-action,.ui-themed .cp-toggle,.ui-themed .cp-row,.ui-themed .sync-item,.ui-themed .settings-row,.ui-themed .cmd-row,.ui-themed .atp-row{
+  background:var(--ui-row)!important;color:var(--ui-ink)!important;border-radius:calc(var(--ui-btn-radius) + 4px)!important}
+.ui-themed .cp-action:hover:not(:disabled),.ui-themed .cp-toggle:hover,.ui-themed .cp-row:hover,.ui-themed .sync-item:hover,.ui-themed .cmd-row:hover,.ui-themed .atp-row:hover{
+  background:radial-gradient(90% 130% at 18% 50%,color-mix(in srgb,var(--cover-accent) 22%,transparent),transparent 82%)!important;color:var(--ui-ink)!important}
+.ui-themed .modal-title,.ui-themed .drawer-title,.ui-themed .sync-picker-head h3{
+  font-family:var(--ui-title-font);letter-spacing:var(--ui-title-spacing);color:var(--ui-ink)!important}
+.ui-themed .modal-hint,.ui-themed .cp-head,.ui-themed .settings-label,.ui-themed .auth-status-line,.ui-themed .sync-sub,.ui-themed .sync-picker-platform{color:var(--ui-sub)!important}
+.ui-themed .auth-platform,.ui-themed .auth-nickname,.ui-themed .sync-name{color:var(--ui-ink)!important}
+.ui-themed .auth-qr-message{color:var(--ui-sub)}
+.ui-themed .cp-tab{color:var(--ui-faint)!important}
+.ui-themed .cp-tab:hover{color:var(--ui-ink)!important}
+.ui-themed .cp-tab.is-on,.ui-themed .cs-section-tab.is-on{color:var(--cover-accent)!important;text-shadow:0 0 12px var(--cover-glow)}
+.ui-themed .cs-preset.is-on,.ui-themed .cs-font.is-on,.ui-themed .cp-pack-on{
+  border-color:var(--cover-accent)!important;color:var(--ui-ink)!important;box-shadow:0 0 18px var(--cover-soft)!important}
+/* 按钮：随包圆角+封面色，主按钮封面色玻璃，次按钮幽灵描边 */
+.ui-themed .btn,.ui-themed .btn-small{border:1px solid var(--ui-line)!important;border-radius:var(--ui-btn-radius)!important;
+  background:color-mix(in srgb,var(--cover-accent) 7%,transparent)!important;color:var(--ui-ink)!important;
+  transition:background .35s var(--ease-standard),border-color .6s var(--ease-standard),color .35s}
+.ui-themed .btn:hover:not(:disabled){background:color-mix(in srgb,var(--cover-accent) 16%,transparent)!important;color:var(--ui-ink)}
+.ui-themed .btn-primary{border-color:color-mix(in srgb,var(--cover-accent) 62%,transparent)!important;
+  background:linear-gradient(160deg,color-mix(in srgb,var(--cover-accent) 34%,transparent),color-mix(in srgb,var(--cover-accent) 12%,transparent))!important;
+  color:var(--ui-ink)!important;text-shadow:none;box-shadow:0 10px 26px rgba(0,0,0,.24),0 0 20px var(--cover-soft),inset 0 1px 0 rgba(255,255,255,.30)!important}
+.ui-themed.pack-misthand .btn-primary{color:#fff!important;background:linear-gradient(160deg,color-mix(in srgb,var(--cover-accent) 78%,#2a2e33),color-mix(in srgb,var(--cover-accent) 52%,#2a2e33))!important}
+.ui-themed input[type="checkbox"]:checked,.ui-themed input[type="radio"]:checked{border-color:var(--cover-accent);color:var(--cover-accent);box-shadow:0 0 10px var(--cover-soft)}
+.ui-themed input[type="checkbox"]:checked::after{color:var(--cover-accent)}
+.ui-themed .settings-input{background:color-mix(in srgb,var(--cover-accent) 6%,rgba(0,0,0,.18));border:1px solid var(--ui-line);color:var(--ui-ink);border-radius:calc(var(--ui-radius) - 8px)}
+.ui-themed.pack-misthand .settings-input{background:rgba(255,255,255,.55)}
+/* 常驻控件：顶胶囊/播放胶囊/圆钮/盲盒入口同主题（idle 隐退不变） */
+.ui-themed .top-capsule,.ui-themed .player-capsule,.ui-themed .panel-fab,.ui-themed .blind-entry{
+  background:var(--ui-surface)!important;border:1px solid var(--ui-line)!important;color:var(--ui-ink)!important;
+  box-shadow:var(--ui-shadow)!important;backdrop-filter:blur(14px) saturate(1.35)!important;-webkit-backdrop-filter:blur(14px) saturate(1.35)!important;
+  transition:background .6s var(--ease-standard),border-color .6s var(--ease-standard),opacity .6s var(--ease-standard),transform .6s var(--ease-standard)}
+.ui-themed .top-capsule{border-radius:var(--ui-btn-radius)}
+.ui-themed .panel-fab{border-radius:calc(var(--ui-radius) + 6px)}
+.ui-themed .pb-btn,.ui-themed .top-capsule .tc-ico{color:var(--ui-sub)!important}
+.ui-themed .pb-btn:hover,.ui-themed .top-capsule .tc-ico:hover{color:var(--cover-accent)!important}
+.ui-themed .pb-btn--main{color:var(--cover-accent)!important;text-shadow:0 0 14px var(--cover-glow)}
+.ui-themed .panel-fab.is-open{color:var(--cover-accent)!important}
+/* ===== 会员扫码 v3：占比再少、封面氛围层、随包质感 ===== */
+.settings-panel{width:min(452px,calc(100vw - 64px))!important;padding:16px 18px 12px!important;overflow:hidden}
+.auth-ambient{position:absolute;inset:-40px;width:calc(100% + 80px);height:calc(100% + 80px);object-fit:cover;
+  filter:blur(34px) saturate(1.5);opacity:.34;pointer-events:none}
+.pack-misthand .auth-ambient{opacity:.22;filter:blur(34px) saturate(1.1) brightness(1.25)}
+.settings-panel>*{position:relative}
+.auth-hero{flex-direction:row!important;align-items:center;text-align:left!important;gap:12px}
+.auth-bunny{width:38px!important;height:38px!important;border-radius:calc(var(--ui-radius) - 6px)!important;margin:0!important;flex:none;
+  border-color:var(--ui-line);box-shadow:0 10px 26px rgba(0,0,0,.28),0 0 24px var(--cover-soft),inset 0 1px 0 rgba(255,255,255,.4)}
+.auth-bunny img{width:31px!important;height:31px!important;border-radius:calc(var(--ui-radius) - 10px)!important}
+.auth-hero-text{min-width:0}
+.settings-panel .modal-title{font-size:15.5px!important;text-align:left}
+.settings-panel .modal-hint{font-size:10.5px!important;text-align:left;margin-top:3px!important;max-width:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.settings-panel .auth-cards{gap:10px;margin-top:13px}
+.settings-panel .auth-card{padding:12px 12px 11px!important}
+.settings-panel .auth-card-head{margin-bottom:8px}
+.auth-mark{width:23px;height:23px;font-size:11.5px}
+.settings-panel .auth-platform{font-size:12.5px}
+.auth-qr-frame{padding:8px}
+.auth-corner{width:15px;height:15px;border-color:color-mix(in srgb,var(--cover-accent) 78%,#fff)}
+.pack-slant .auth-corner,.pack-bravais .auth-corner{border-radius:0!important}
+.settings-panel .auth-qr-box{width:104px!important;height:104px!important;border-radius:calc(var(--ui-radius) - 6px)!important;padding:7px}
+.settings-panel .auth-qr-zone{gap:8px}
+.settings-panel .auth-qr-message{font-size:11px;min-height:15px}
+.settings-panel .auth-paste-toggle{margin-top:10px;font-size:11.5px;color:var(--ui-faint)}
+.settings-panel .modal-actions{margin-top:8px}
+.settings-panel .auth-avatar{width:52px;height:52px;border-color:var(--cover-accent);box-shadow:0 0 24px var(--cover-soft)}
+.settings-panel>.auth-ambient{position:absolute!important;z-index:0}
+.settings-panel>*:not(.auth-ambient){position:relative;z-index:1}
+
+/* ===== 扫码/UI随主题 v4（2026-12-13 用户还要改）：更透、更小、去内卡、层次靠景深 =====
+   v3 病：雾字包奶白实底 .86 在深背景上是一块抢眼的板子，内卡套内卡、按钮实色发褐。
+   v4：表面 alpha 全线降（背景封面墙透出来当底）、扫码卡 452→396、二维码 104→92、
+   双栏去卡框只留品牌光晕浮着、主按钮改封面色玻璃描边不实填、边缘羽化靠大柔影+内高光。
+   全局令牌同步降 alpha，切包质感仍各异；blur 不增（16→14，面积更小合成更省）。 */
+.ui-themed{--ui-blur:14px;
+  --ui-surface:radial-gradient(125% 95% at 12% -6%,var(--cover-soft),transparent 58%),
+    linear-gradient(160deg,rgba(255,255,255,.07),rgba(255,255,255,.02) 45%,rgba(8,11,17,.16)),
+    linear-gradient(165deg,rgba(24,29,40,.44),rgba(11,15,22,.54));
+  --ui-card:linear-gradient(165deg,rgba(255,255,255,.06),rgba(255,255,255,.015) 58%,rgba(8,11,17,.08));
+  --ui-shadow:0 36px 90px rgba(0,0,0,.46),0 0 60px var(--cover-soft),inset 0 1px 0 rgba(255,255,255,.22),inset 0 -24px 44px rgba(0,0,0,.18)}
+.ui-themed.pack-slant{--ui-surface:linear-gradient(105deg,color-mix(in srgb,var(--cover-accent) 18%,transparent) 0,transparent 36%),
+    linear-gradient(165deg,rgba(10,14,22,.52),rgba(5,7,11,.62))}
+.ui-themed.pack-misthand{--ui-blur:18px;
+  --ui-surface:radial-gradient(125% 95% at 12% -6%,color-mix(in srgb,var(--cover-accent) 20%,transparent),transparent 60%),
+    linear-gradient(165deg,rgba(244,246,244,.62),rgba(226,230,227,.54));
+  --ui-card:linear-gradient(165deg,rgba(255,255,255,.34),rgba(255,255,255,.10));
+  --ui-shadow:0 36px 90px rgba(20,26,24,.34),0 0 52px var(--cover-soft),inset 0 1px 0 rgba(255,255,255,.65),inset 0 -24px 44px rgba(90,100,95,.14)}
+.ui-themed.pack-rhythm{--ui-surface:radial-gradient(120% 90% at 50% -8%,color-mix(in srgb,var(--cover-accent) 24%,transparent),transparent 60%),
+    linear-gradient(170deg,rgba(24,38,78,.50),rgba(5,9,20,.62))}
+.ui-themed.pack-free{--ui-surface:radial-gradient(125% 95% at 50% -10%,var(--cover-glow),transparent 57%),
+    linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,.015) 46%,color-mix(in srgb,var(--cover-accent) 12%,rgba(8,10,16,.20))),
+    linear-gradient(165deg,rgba(22,24,34,.42),rgba(10,12,20,.54))}
+.ui-themed.pack-bravais{--ui-surface:linear-gradient(color-mix(in srgb,var(--cover-accent) 10%,transparent) 1px,transparent 1px),
+    linear-gradient(90deg,color-mix(in srgb,var(--cover-accent) 10%,transparent) 1px,transparent 1px),
+    radial-gradient(120% 90% at 88% -6%,var(--cover-soft),transparent 57%),
+    linear-gradient(165deg,rgba(18,20,28,.50),rgba(8,10,16,.62))}
+/* 扫码卡再收：396 宽、内边距减、标题一行 */
+.settings-panel{width:min(396px,calc(100vw - 72px))!important;padding:14px 16px 10px!important}
+.auth-ambient{opacity:.42}
+.pack-misthand .auth-ambient{opacity:.30}
+.auth-bunny{width:32px!important;height:32px!important}
+.auth-bunny img{width:26px!important;height:26px!important}
+.settings-panel .modal-title{font-size:14.5px!important;font-weight:500}
+.settings-panel .modal-hint{font-size:10px!important;opacity:.85}
+.settings-panel .auth-cards{gap:6px;margin-top:10px}
+/* 双栏去卡框：只剩品牌光晕+浮字，中间一条封面色细分隔 */
+.settings-panel .auth-card{background:none!important;border:none!important;box-shadow:none!important;padding:8px 8px 6px!important}
+.settings-panel .auth-card+.auth-card{border-left:1px solid var(--ui-line)!important;border-radius:0!important}
+.settings-panel .auth-card::before{height:64px;opacity:.8}
+.auth-mark{width:20px;height:20px;font-size:10.5px}
+.settings-panel .auth-platform{font-size:12px;font-weight:500}
+.auth-qr-frame{padding:7px}
+.auth-corner{width:13px;height:13px;opacity:.85}
+.settings-panel .auth-qr-box{width:92px!important;height:92px!important;padding:6px;
+  box-shadow:0 14px 34px rgba(0,0,0,.34),0 0 30px var(--cover-soft),inset 0 1px 0 #fff!important}
+.settings-panel .auth-qr-placeholder{font-size:11.5px;letter-spacing:.12em}
+.settings-panel .auth-qr-message{font-size:10.5px;min-height:14px}
+.settings-panel .auth-paste-toggle{margin-top:8px;font-size:11px}
+/* 主按钮玻璃描边，不实填发褐；雾字包同理 */
+.ui-themed .btn-primary,.settings-panel .btn-primary{
+  background:linear-gradient(160deg,color-mix(in srgb,var(--cover-accent) 20%,transparent),color-mix(in srgb,var(--cover-accent) 7%,transparent))!important;
+  color:var(--ui-ink)!important;padding:6px 18px!important;font-size:12px}
+.ui-themed.pack-misthand .btn-primary{color:rgba(26,29,33,.92)!important;
+  background:linear-gradient(160deg,color-mix(in srgb,var(--cover-accent) 30%,rgba(255,255,255,.55)),color-mix(in srgb,var(--cover-accent) 14%,rgba(255,255,255,.35)))!important}
+.settings-panel .modal-actions{margin-top:6px}
+.settings-panel .modal-actions .btn{padding:5px 16px!important;font-size:11.5px}
+/* 全局面板占比再少一档 */
+.ui-themed .control-panel{width:min(236px,calc(100vw - 32px))!important}
+.ui-themed .modal:not(.settings-panel){width:min(336px,calc(100vw - 64px))}
+.ui-themed .drawer{width:min(284px,calc(100vw - 120px))}
+
+/* ===== Toro Mineradio 借鉴（2026-12-13 参考 https://v.douyin.com/-LihdVtlyKM/）=====
+   雪夜全屏、UI 极少退边缘、右上玻璃账号胶囊、底部长胶囊玻璃播放条进度内嵌上沿、
+   蓝灰磨砂透背景、1px 白描边+上沿高光+边缘微色散、强调色只给小面积（主按钮/选中）。
+   同一玻璃配方 --glass-* 全局共用，底色仍随封面/风格包取色；歌词主视觉，控件退边缘。 */
+.ui-themed{--glass-tint:color-mix(in srgb,var(--cover-accent) 10%,rgba(148,168,196,.16));
+  --glass-edge:rgba(255,255,255,.34);
+  --glass-shadow:0 30px 80px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.42),
+    inset 1px 0 0 rgba(140,220,255,.10),inset -1px 0 0 rgba(255,150,200,.10),inset 0 -18px 36px rgba(10,16,26,.16)}
+.ui-themed.pack-misthand{--glass-tint:color-mix(in srgb,var(--cover-accent) 12%,rgba(255,255,255,.30));--glass-edge:rgba(255,255,255,.55)}
+.ui-themed .control-panel,.ui-themed .modal,.ui-themed .drawer,.ui-themed .cmd-panel,.ui-themed .atp-menu,
+.ui-themed .top-capsule,.ui-themed .player-capsule,.ui-themed .panel-fab,.ui-themed .blind-entry{
+  border:1px solid var(--glass-edge)!important;box-shadow:var(--glass-shadow)!important;
+  backdrop-filter:blur(18px) saturate(1.25) brightness(1.03)!important;-webkit-backdrop-filter:blur(18px) saturate(1.25) brightness(1.03)!important}
+/* 底部长胶囊玻璃播放条：进度内嵌上沿（range 贴顶边，时间退到两端小字） */
+.ui-themed .player-capsule{overflow:visible}
+.ui-themed .player-capsule .pb-progress .thin-range{position:absolute;top:-1px;left:22px;right:22px;height:12px;margin:0;z-index:2}
+.ui-themed .player-capsule .pb-progress .thin-range::-webkit-slider-runnable-track{height:2px;border-radius:2px;
+  background:linear-gradient(to right,rgba(255,255,255,.92) var(--fill),rgba(255,255,255,.16) var(--fill))}
+.ui-themed .player-capsule .pb-time{font-size:10px;opacity:.62;font-variant-numeric:tabular-nums}
+.ui-themed .player-capsule.is-expanded{width:min(660px,calc(100vw - 56px))}
+/* 强调限量：普通 hover 只亮白，封面色只留主按钮/选中/主播放钮 */
+.ui-themed .pb-btn:hover,.ui-themed .top-capsule .tc-ico:hover{color:var(--ui-ink)!important}
+.ui-themed .cp-action:hover:not(:disabled),.ui-themed .cp-row:hover,.ui-themed .sync-item:hover{
+  background:radial-gradient(90% 130% at 18% 50%,rgba(255,255,255,.10),transparent 82%)!important}
+.ui-themed.pack-misthand .cp-action:hover:not(:disabled),.ui-themed.pack-misthand .cp-row:hover{
+  background:radial-gradient(90% 130% at 18% 50%,rgba(255,255,255,.45),transparent 82%)!important}
+
+/* ===== 扫码/UI v5（2026-12-13 用户：还是不够融合、扫码页关闭有 bug）=====
+   关闭 bug 根因：.ui-themed .modal 的 opacity:1 与 background/color 过渡
+   与 .panel-enter/leave 规则同权重且更靠后，把进出场的 opacity/transform
+   整个盖掉——关闭时卡不缩不沉、实着飘在变清晰的背景上，最后一下 pop 掉。
+   修：进出场规则提到主题层之后并加重权重，opacity/transform/backdrop
+   同步过渡，leave 期间不挡点击。融合：表面 alpha 再降一档、mask 暗角
+   放轻、边缘描边变淡、封面氛围层更浓、二维码占位白方块改玻璃。 */
+.ui-themed .panel-enter-active,.ui-themed .panel-leave-active{
+  transition:opacity .34s cubic-bezier(.4,0,.2,1),backdrop-filter .34s var(--ease-out),-webkit-backdrop-filter .34s var(--ease-out)}
+.ui-themed .panel-leave-active{pointer-events:none}
+.ui-themed .panel-enter-active .modal,.ui-themed .panel-leave-active .modal{
+  transition:opacity .34s cubic-bezier(.4,0,.2,1),transform .34s var(--ease-out),background .6s var(--ease-standard),border-color .6s var(--ease-standard),color .6s var(--ease-standard)}
+.ui-themed .panel-enter-from,.ui-themed .panel-leave-to{opacity:0;
+  backdrop-filter:blur(0) saturate(1) brightness(1)!important;-webkit-backdrop-filter:blur(0) saturate(1) brightness(1)!important}
+.ui-themed .panel-enter-from .modal{opacity:0!important;transform:translateY(16px) scale(.97)}
+.ui-themed .panel-leave-to .modal{opacity:0!important;transform:translateY(10px) scale(.965)}
+/* 融合再深：底色几乎只剩封面色雾，背景直接当底 */
+.ui-themed{--glass-edge:rgba(255,255,255,.20);
+  --glass-shadow:0 44px 120px rgba(0,0,0,.36),0 0 90px var(--cover-soft),inset 0 1px 0 rgba(255,255,255,.30),
+    inset 1px 0 0 rgba(140,220,255,.07),inset -1px 0 0 rgba(255,150,200,.07),inset 0 -22px 44px rgba(10,16,26,.12);
+  --ui-surface:radial-gradient(125% 95% at 12% -6%,var(--cover-soft),transparent 60%),
+    linear-gradient(160deg,rgba(255,255,255,.05),rgba(255,255,255,.01) 45%,rgba(8,11,17,.10)),
+    linear-gradient(165deg,rgba(24,29,40,.27),rgba(11,15,22,.37))}
+.ui-themed.pack-slant{--ui-surface:linear-gradient(105deg,color-mix(in srgb,var(--cover-accent) 16%,transparent) 0,transparent 38%),
+    linear-gradient(165deg,rgba(10,14,22,.35),rgba(5,7,11,.45))}
+.ui-themed.pack-misthand{--glass-edge:rgba(255,255,255,.38);
+  --ui-surface:radial-gradient(125% 95% at 12% -6%,color-mix(in srgb,var(--cover-accent) 18%,transparent),transparent 62%),
+    linear-gradient(165deg,rgba(244,246,244,.42),rgba(226,230,227,.34))}
+.ui-themed.pack-rhythm{--ui-surface:radial-gradient(120% 90% at 50% -8%,color-mix(in srgb,var(--cover-accent) 22%,transparent),transparent 62%),
+    linear-gradient(170deg,rgba(24,38,78,.33),rgba(5,9,20,.45))}
+.ui-themed.pack-free{--ui-surface:radial-gradient(125% 95% at 50% -10%,var(--cover-glow),transparent 59%),
+    linear-gradient(180deg,rgba(255,255,255,.04),rgba(255,255,255,.01) 46%,color-mix(in srgb,var(--cover-accent) 10%,rgba(8,10,16,.14))),
+    linear-gradient(165deg,rgba(22,24,34,.26),rgba(10,12,20,.37))}
+.ui-themed.pack-bravais{--ui-surface:linear-gradient(color-mix(in srgb,var(--cover-accent) 8%,transparent) 1px,transparent 1px),
+    linear-gradient(90deg,color-mix(in srgb,var(--cover-accent) 8%,transparent) 1px,transparent 1px),
+    radial-gradient(120% 90% at 88% -6%,var(--cover-soft),transparent 59%),
+    linear-gradient(165deg,rgba(18,20,28,.34),rgba(8,10,16,.45))}
+/* mask 暗角放轻：四周不再压黑，背景整面透进来 */
+.modal-mask,.drawer-mask{
+  background:radial-gradient(76% 68% at 50% 46%,rgba(4,6,10,.03),rgba(3,5,9,.20) 80%,rgba(2,4,7,.32))!important;
+  backdrop-filter:blur(4px) saturate(1.06) brightness(.97)!important;
+  -webkit-backdrop-filter:blur(4px) saturate(1.06) brightness(.97)!important}
+/* 扫码卡：封面氛围更浓，卡内就是封面本身的雾 */
+.auth-ambient{opacity:.58;filter:blur(44px) saturate(1.65)}
+.pack-misthand .auth-ambient{opacity:.40;filter:blur(44px) saturate(1.2) brightness(1.3)}
+/* 二维码占位不再是白方块：玻璃面+浮字；真二维码出现时才垫近白静区保扫码 */
+.settings-panel .auth-qr-box{background:color-mix(in srgb,var(--cover-accent) 12%,rgba(255,255,255,.10))!important;
+  border:1px solid var(--glass-edge);box-shadow:0 14px 34px rgba(0,0,0,.26),0 0 30px var(--cover-soft),inset 0 1px 0 rgba(255,255,255,.35)!important}
+.settings-panel .auth-qr-box:has(.auth-qr-img){background:rgba(246,248,247,.94)!important}
+.settings-panel .auth-qr-placeholder{color:var(--ui-sub)!important}
+.pack-misthand .settings-panel .auth-qr-box{background:color-mix(in srgb,var(--cover-accent) 14%,rgba(255,255,255,.38))!important}
+
+/* ===== 扫码/UI v6（2026-12-13 用户还要改，UI 学习日志「无底板五法」）=====
+   v5 仍是均匀色填充+均匀描边+大投影，读作贴上去的板。v6 五法一起上：
+   ①氛围层压 UI（.ui-atmosphere 雪粒/光晕盖在控件之上，背景＜控件＜氛围）
+   ②填充改背景对齐采样：面板填充近透明，靠 backdrop blur+saturate 把身后
+     背景原样透进来（图案边框内外连续），扫码卡内封面层放大 1.06 造折射位移
+   ③局部渐变蒙版代替整块压暗：mask 全透明无模糊，面板内上暗下透渐变，
+     行/文字后羽化椭圆暗斑，无矩形硬边
+   ④填充分级只描边：常驻小件填充 0–8%+描边 ~18%，hover 升档；
+     面板内禁止实色子卡，子项只发丝线分隔
+   ⑤不对称高光无投影：顶边内高光 .35、底边 .12、侧边渐隐，去外投影
+     只留封面色柔影（alpha .18 / blur 24）。
+   五套定版形态与盲盒不动；关闭进出场沿用 v5 修复不回退。 */
+
+/* ① 氛围层：同源雪粒+封面光晕压在所有 UI 之上（z85，盲盒 90 之下、开屏 200 之下） */
+.ui-atmosphere{position:fixed;inset:-12%;z-index:85;pointer-events:none;overflow:hidden;
+  background:
+    radial-gradient(58% 44% at 18% 8%,var(--cover-soft),transparent 70%),
+    radial-gradient(46% 38% at 86% 92%,var(--cover-soft),transparent 72%);
+  opacity:.55;mix-blend-mode:screen}
+.ui-atmosphere::before,.ui-atmosphere::after{content:'';position:absolute;inset:-18% 0;
+  background-repeat:repeat;will-change:transform}
+.ui-atmosphere::before{ /* 近层：大而虚的雪点，慢飘 */
+  background-image:
+    radial-gradient(circle at 22% 18%,rgba(255,255,255,.34) 0 2.6px,transparent 4.6px),
+    radial-gradient(circle at 68% 42%,rgba(255,255,255,.26) 0 2px,transparent 3.8px),
+    radial-gradient(circle at 44% 74%,rgba(255,255,255,.30) 0 3px,transparent 5.2px),
+    radial-gradient(circle at 88% 84%,rgba(255,255,255,.20) 0 1.8px,transparent 3.4px),
+    radial-gradient(circle at 8% 58%,rgba(255,255,255,.22) 0 2.2px,transparent 4px);
+  background-size:340px 420px;filter:blur(1.1px);opacity:.5;
+  animation:ui-atmo-drift 26s linear infinite}
+.ui-atmosphere::after{ /* 远层：细雪粒，快一档 */
+  background-image:
+    radial-gradient(circle at 14% 30%,rgba(255,255,255,.30) 0 1.1px,transparent 2px),
+    radial-gradient(circle at 52% 12%,rgba(255,255,255,.24) 0 1px,transparent 1.9px),
+    radial-gradient(circle at 78% 62%,rgba(255,255,255,.28) 0 1.2px,transparent 2.1px),
+    radial-gradient(circle at 34% 88%,rgba(255,255,255,.20) 0 1px,transparent 1.8px),
+    radial-gradient(circle at 94% 24%,rgba(255,255,255,.22) 0 1px,transparent 1.9px);
+  background-size:210px 260px;opacity:.42;
+  animation:ui-atmo-drift 15s linear infinite}
+@keyframes ui-atmo-drift{from{transform:translate3d(0,-6%,0)}to{transform:translate3d(-2.5%,6%,0)}}
+.ui-atmosphere.pack-misthand{mix-blend-mode:normal;opacity:.34}
+.ui-atmosphere.pack-misthand::before,.ui-atmosphere.pack-misthand::after{opacity:.30}
+@media (prefers-reduced-motion:reduce){.ui-atmosphere::before,.ui-atmosphere::after{animation:none}}
+
+/* ②③④⑤ 面板：填充近透明+上暗下透局部蒙版，只剩描边与不对称高光，无外投影 */
+.ui-themed{--glass-edge:rgba(255,255,255,.18);
+  --glass-shadow:inset 0 1px 0 rgba(255,255,255,.35),inset 0 -1px 0 rgba(255,255,255,.12),
+    inset 1px 0 0 rgba(255,255,255,.06),inset -1px 0 0 rgba(255,255,255,.06),
+    0 12px 24px color-mix(in srgb,var(--cover-accent) 18%,transparent);
+  --ui-surface:linear-gradient(180deg,rgba(4,7,12,.30),rgba(4,7,12,.10) 42%,rgba(4,7,12,.03) 78%),
+    radial-gradient(120% 90% at 12% -6%,var(--cover-soft),transparent 60%)}
+.ui-themed.pack-slant{--ui-surface:linear-gradient(105deg,color-mix(in srgb,var(--cover-accent) 14%,transparent) 0,transparent 38%),
+    linear-gradient(180deg,rgba(4,7,12,.36),rgba(4,7,12,.14) 45%,rgba(4,7,12,.05) 80%)}
+.ui-themed.pack-misthand{--glass-edge:rgba(255,255,255,.34);
+  --glass-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(255,255,255,.22),
+    inset 1px 0 0 rgba(255,255,255,.14),inset -1px 0 0 rgba(255,255,255,.14),
+    0 12px 24px color-mix(in srgb,var(--cover-accent) 16%,transparent);
+  --ui-surface:linear-gradient(180deg,rgba(244,246,244,.27),rgba(244,246,244,.12) 45%,rgba(244,246,244,.05) 82%),
+    radial-gradient(120% 90% at 12% -6%,color-mix(in srgb,var(--cover-accent) 16%,transparent),transparent 62%)}
+.ui-themed.pack-rhythm{--ui-surface:radial-gradient(115% 85% at 50% -8%,color-mix(in srgb,var(--cover-accent) 20%,transparent),transparent 62%),
+    linear-gradient(180deg,rgba(6,10,24,.34),rgba(6,10,24,.12) 45%,rgba(6,10,24,.04) 80%)}
+.ui-themed.pack-free{--ui-surface:radial-gradient(120% 90% at 50% -10%,var(--cover-glow),transparent 59%),
+    linear-gradient(180deg,rgba(5,7,14,.29),rgba(5,7,14,.10) 45%,rgba(5,7,14,.03) 80%)}
+.ui-themed.pack-bravais{--ui-surface:linear-gradient(color-mix(in srgb,var(--cover-accent) 7%,transparent) 1px,transparent 1px),
+    linear-gradient(90deg,color-mix(in srgb,var(--cover-accent) 7%,transparent) 1px,transparent 1px),
+    linear-gradient(180deg,rgba(5,7,12,.32),rgba(5,7,12,.11) 45%,rgba(5,7,12,.04) 80%)}
+/* 对齐采样：backdrop 把身后背景透进来，饱和抬高保色区连续；blur 不增 */
+.ui-themed .control-panel,.ui-themed .modal,.ui-themed .drawer,.ui-themed .cmd-panel,.ui-themed .atp-menu{
+  backdrop-filter:blur(16px) saturate(1.3)!important;-webkit-backdrop-filter:blur(16px) saturate(1.3)!important}
+/* ③ mask 全透明：不再整块压暗/模糊背景，可读性交给面板局部蒙版 */
+.modal-mask,.drawer-mask{background:transparent!important;
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+/* ④ 子项去填充：只发丝线分隔，行后羽化椭圆暗斑（无矩形硬边） */
+.ui-themed .auth-card,.ui-themed .sync-picker,.ui-themed .cs-preset,.ui-themed .cs-font,.ui-themed .cp-pack{
+  background:transparent!important;border:1px solid rgba(255,255,255,.14)!important;box-shadow:none!important}
+.ui-themed.pack-misthand .auth-card,.ui-themed.pack-misthand .sync-picker,
+.ui-themed.pack-misthand .cs-preset,.ui-themed.pack-misthand .cs-font,.ui-themed.pack-misthand .cp-pack{
+  border-color:rgba(26,29,33,.14)!important}
+.settings-panel .auth-card{border:none!important}
+.settings-panel .auth-card+.auth-card{border-left:1px solid rgba(255,255,255,.16)!important}
+.pack-misthand .settings-panel .auth-card+.auth-card{border-left-color:rgba(26,29,33,.16)!important}
+.ui-themed .cp-action,.ui-themed .cp-toggle,.ui-themed .cp-row,.ui-themed .sync-item,
+.ui-themed .settings-row,.ui-themed .cmd-row,.ui-themed .atp-row{
+  background:radial-gradient(78% 120% at 50% 50%,rgba(4,7,12,.20),transparent 78%)!important;
+  box-shadow:inset 0 -1px 0 rgba(255,255,255,.07)}
+.ui-themed.pack-misthand .cp-action,.ui-themed.pack-misthand .cp-toggle,.ui-themed.pack-misthand .cp-row,
+.ui-themed.pack-misthand .sync-item,.ui-themed.pack-misthand .settings-row,
+.ui-themed.pack-misthand .cmd-row,.ui-themed.pack-misthand .atp-row{
+  background:radial-gradient(78% 120% at 50% 50%,rgba(255,255,255,.30),transparent 78%)!important;
+  box-shadow:inset 0 -1px 0 rgba(26,29,33,.08)}
+/* ④ 常驻小件：填充 0–8% 只描边，hover 升档；主胶囊保留一档填充 */
+.ui-themed .top-capsule,.ui-themed .panel-fab,.ui-themed .blind-entry{
+  background:linear-gradient(180deg,color-mix(in srgb,var(--cover-fog,#fff) 11%,transparent),color-mix(in srgb,var(--cover-fog,#fff) 4%,transparent))!important;
+  backdrop-filter:blur(14px) saturate(1.3)!important;-webkit-backdrop-filter:blur(14px) saturate(1.3)!important}
+.ui-themed .top-capsule:hover,.ui-themed .panel-fab:hover,.ui-themed .blind-entry:hover{
+  background:linear-gradient(180deg,color-mix(in srgb,var(--cover-accent) 20%,rgba(255,255,255,.10)),color-mix(in srgb,var(--cover-accent) 10%,transparent))!important}
+.ui-themed .player-capsule{
+  background:linear-gradient(180deg,color-mix(in srgb,var(--cover-deep,#0a0f18) 42%,transparent),color-mix(in srgb,var(--cover-deep,#0a0f18) 26%,transparent))!important;
+  backdrop-filter:blur(16px) saturate(1.3)!important;-webkit-backdrop-filter:blur(16px) saturate(1.3)!important}
+.ui-themed.pack-misthand .player-capsule{
+  background:linear-gradient(180deg,rgba(244,246,244,.38),rgba(244,246,244,.22))!important}
+.ui-themed .btn,.ui-themed .btn-small{background:rgba(255,255,255,.04)!important;
+  border-color:rgba(255,255,255,.18)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.28),inset 0 -1px 0 rgba(255,255,255,.10)!important}
+.ui-themed .btn:hover:not(:disabled){background:color-mix(in srgb,var(--cover-accent) 22%,rgba(255,255,255,.08))!important}
+.ui-themed .btn-primary{background:linear-gradient(160deg,color-mix(in srgb,var(--cover-accent) 18%,transparent),color-mix(in srgb,var(--cover-accent) 6%,transparent))!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35),inset 0 -1px 0 rgba(255,255,255,.12)!important}
+/* ② 扫码卡内封面层：少模糊+放大 1.06 折射位移，图案与卡外背景连续 */
+.auth-ambient{opacity:.25;filter:blur(16px) saturate(1.3);transform:scale(1.06)}
+.pack-misthand .auth-ambient{opacity:.17;filter:blur(16px) saturate(1.15) brightness(1.22)}
+/* 二维码：占位只描边无填充无投影；真码仍垫近白静区保扫码 */
+.settings-panel .auth-qr-box{background:transparent!important;border:1px solid rgba(255,255,255,.18);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.32),inset 0 -1px 0 rgba(255,255,255,.12)!important}
+.pack-misthand .settings-panel .auth-qr-box{background:transparent!important;border-color:rgba(26,29,33,.18)}
+.settings-panel .auth-qr-box:has(.auth-qr-img){background:rgba(246,248,247,.94)!important}
+/* 文字局部兜底：羽化暗影代替底板 */
+.ui-themed .modal-title,.ui-themed .modal-hint,.ui-themed .auth-platform,
+.ui-themed .auth-qr-message,.ui-themed .cp-tab{text-shadow:0 1px 12px rgba(3,5,9,.55),0 0 26px rgba(3,5,9,.35)}
+.ui-themed.pack-misthand .modal-title,.ui-themed.pack-misthand .modal-hint,
+.ui-themed.pack-misthand .auth-platform,.ui-themed.pack-misthand .auth-qr-message,
+.ui-themed.pack-misthand .cp-tab{text-shadow:0 1px 12px rgba(244,246,244,.65),0 0 26px rgba(244,246,244,.45)}
+
+/* ===== 扫码登录 v7（2026-12-13 用户：登录界面还要改）=====
+   v6 仍是一块矩形板（描边+均匀填充+四角）浮在背景上。v7 把板子整个去掉：
+   面板本身无底无边无影，改为一团羽化椭圆雾（::before 封面色+backdrop 模糊，
+   mask 径向羽化到全透明）溶进背景，内容浮在雾里；双栏分隔改两端渐隐发丝线，
+   二维码只剩取景角标，关闭改幽灵文字。进出场加 blur 溶散，沿用 v5 关闭修复。
+   雾色随风格包+封面走：雾字奶白雾、斜切斜向色带、律动深蓝、展柜辉光、拼贴网格。 */
+.ui-themed .settings-panel{width:min(372px,calc(100vw - 88px))!important;padding:20px 22px 14px!important;
+  background:transparent!important;border:none!important;box-shadow:none!important;
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important;overflow:visible}
+.ui-themed .settings-panel::before{content:'';position:absolute;inset:-76px -96px;z-index:0;pointer-events:none;
+  border-radius:50%;
+  background:radial-gradient(52% 46% at 50% 46%,var(--cover-soft),transparent 72%),
+    radial-gradient(58% 52% at 50% 48%,rgba(5,8,13,.52),rgba(5,8,13,.28) 58%,transparent 78%);
+  backdrop-filter:blur(18px) saturate(1.35);-webkit-backdrop-filter:blur(18px) saturate(1.35);
+  -webkit-mask-image:radial-gradient(58% 52% at 50% 48%,#000 52%,transparent 78%);
+  mask-image:radial-gradient(58% 52% at 50% 48%,#000 52%,transparent 78%)}
+.ui-themed.pack-misthand .settings-panel::before{
+  background:radial-gradient(52% 46% at 50% 46%,color-mix(in srgb,var(--cover-accent) 18%,transparent),transparent 72%),
+    radial-gradient(58% 52% at 50% 48%,rgba(244,246,244,.58),rgba(238,242,239,.34) 58%,transparent 78%)}
+.ui-themed.pack-slant .settings-panel::before{
+  background:linear-gradient(105deg,color-mix(in srgb,var(--cover-accent) 22%,transparent) 0,transparent 42%),
+    radial-gradient(58% 52% at 50% 48%,rgba(4,7,12,.56),rgba(4,7,12,.30) 58%,transparent 78%)}
+.ui-themed.pack-rhythm .settings-panel::before{
+  background:radial-gradient(52% 46% at 50% 42%,color-mix(in srgb,var(--cover-accent) 26%,transparent),transparent 72%),
+    radial-gradient(58% 52% at 50% 48%,rgba(6,10,26,.54),rgba(6,10,26,.30) 58%,transparent 78%)}
+.ui-themed.pack-free .settings-panel::before{
+  background:radial-gradient(54% 48% at 50% 44%,var(--cover-glow),transparent 74%),
+    radial-gradient(58% 52% at 50% 48%,rgba(5,7,14,.50),rgba(5,7,14,.26) 58%,transparent 78%)}
+.ui-themed.pack-bravais .settings-panel::before{
+  background:linear-gradient(color-mix(in srgb,var(--cover-accent) 9%,transparent) 1px,transparent 1px),
+    linear-gradient(90deg,color-mix(in srgb,var(--cover-accent) 9%,transparent) 1px,transparent 1px),
+    radial-gradient(58% 52% at 50% 48%,rgba(5,7,12,.54),rgba(5,7,12,.30) 58%,transparent 78%);
+  background-size:44px 44px,44px 44px,auto}
+/* 封面氛围层同样羽化，不再是矩形裁切 */
+.ui-themed .settings-panel>.auth-ambient{inset:-60px -80px;width:calc(100% + 160px);height:calc(100% + 120px);
+  opacity:.30;filter:blur(26px) saturate(1.45);transform:scale(1.04);
+  -webkit-mask-image:radial-gradient(56% 50% at 50% 48%,#000 40%,transparent 74%);
+  mask-image:radial-gradient(56% 50% at 50% 48%,#000 40%,transparent 74%)}
+.ui-themed.pack-misthand .settings-panel>.auth-ambient{opacity:.20}
+/* 头部居中浮着，兔子只剩光晕无框 */
+.ui-themed .auth-hero{justify-content:center}
+.ui-themed .auth-bunny{background:radial-gradient(circle at 50% 42%,var(--cover-soft),transparent 72%)!important;
+  border:none!important;box-shadow:none!important}
+.ui-themed .settings-panel .modal-title{font-size:15px!important}
+.ui-themed .settings-panel .modal-hint{opacity:.75}
+/* 双栏：去分隔实线，改两端渐隐发丝线；品牌光晕羽化不结块 */
+.ui-themed .settings-panel .auth-cards{position:relative;gap:4px;margin-top:14px}
+.ui-themed .settings-panel .auth-cards::before{content:'';position:absolute;left:50%;top:6%;bottom:8%;width:1px;
+  background:linear-gradient(180deg,transparent,var(--ui-line) 30%,var(--ui-line) 70%,transparent);pointer-events:none}
+.ui-themed .settings-panel .auth-card+.auth-card{border-left:none!important}
+.ui-themed .settings-panel .auth-card::before{height:96px;opacity:.55;filter:blur(16px)}
+/* 二维码：只剩取景角标+一团淡光，无框无底；真码仍垫近白静区保扫码 */
+.ui-themed .settings-panel .auth-qr-box{width:88px!important;height:88px!important;background:radial-gradient(circle at 50% 50%,color-mix(in srgb,var(--cover-accent) 10%,rgba(255,255,255,.05)),transparent 72%)!important;
+  border:none!important;box-shadow:none!important}
+.ui-themed .settings-panel .auth-qr-box:has(.auth-qr-img){background:rgba(246,248,247,.95)!important;
+  box-shadow:0 0 34px var(--cover-soft)!important}
+.ui-themed .auth-corner{width:16px;height:16px;opacity:.95;
+  filter:drop-shadow(0 0 6px var(--cover-glow))}
+/* 按钮：雾中玻璃小胶囊；关闭幽灵文字 */
+.ui-themed .settings-panel .btn-primary{backdrop-filter:blur(10px) saturate(1.3);-webkit-backdrop-filter:blur(10px) saturate(1.3)}
+.ui-themed .settings-panel>.modal-actions{margin-top:10px}
+.ui-themed .settings-panel>.modal-actions .btn{background:transparent!important;border:none!important;
+  box-shadow:none!important;opacity:.62;letter-spacing:.22em;padding:6px 14px!important}
+.ui-themed .settings-panel>.modal-actions .btn:hover{opacity:1;color:var(--cover-accent)!important}
+.ui-themed .settings-panel .auth-paste-toggle{opacity:.55}
+.ui-themed .settings-panel .auth-paste-toggle:hover{opacity:.95}
+/* 进出场溶散：blur+淡出+微沉，关闭无 pop（v5 修复不回退） */
+.ui-themed .panel-enter-active .modal,.ui-themed .panel-leave-active .modal{
+  transition:opacity .36s cubic-bezier(.4,0,.2,1),transform .36s var(--ease-out),filter .36s var(--ease-out),background .6s var(--ease-standard),border-color .6s var(--ease-standard),color .6s var(--ease-standard)}
+.ui-themed .panel-enter-from .modal{opacity:0!important;transform:translateY(14px) scale(.98);filter:blur(10px)}
+.ui-themed .panel-leave-to .modal{opacity:0!important;transform:translateY(8px) scale(.975);filter:blur(9px)}
+/* v7 修正：说明一行完整显示（不截断），兔子圆形羽化无方块 */
+.ui-themed .settings-panel{width:min(388px,calc(100vw - 80px))!important}
+.ui-themed .settings-panel .modal-hint{font-size:9.5px!important;letter-spacing:.01em}
+.ui-themed .auth-bunny img{border-radius:50%!important;
+  -webkit-mask-image:radial-gradient(circle,#000 62%,transparent 78%);
+  mask-image:radial-gradient(circle,#000 62%,transparent 78%)}
+
+/* ===== 扫码登录 v8（2026-12-13 用户还要改）=====
+   v7 病：一团大椭圆奶雾罩住整屏，背景被洗白、内容发灰，像贴了毛玻璃贴纸。
+   v8：整屏雾撤掉，只在每栏二维码后留一小团羽化光池（品牌色+封面色），
+   头部靠羽化暗影浮字，背景整面可见；二维码放大回 96、取景角标染品牌色，
+   按钮改品牌色玻璃胶囊。雾色仍随风格包+封面走，关闭溶散沿用 v5/v7 不回退。 */
+.ui-themed .settings-panel::before{inset:-24px -36px;
+  background:radial-gradient(46% 40% at 50% 44%,var(--cover-soft),transparent 70%),
+    radial-gradient(52% 46% at 50% 46%,rgba(5,8,13,.34),rgba(5,8,13,.16) 56%,transparent 76%);
+  backdrop-filter:blur(10px) saturate(1.25);-webkit-backdrop-filter:blur(10px) saturate(1.25);
+  -webkit-mask-image:radial-gradient(54% 48% at 50% 46%,#000 46%,transparent 76%);
+  mask-image:radial-gradient(54% 48% at 50% 46%,#000 46%,transparent 76%)}
+.ui-themed.pack-misthand .settings-panel::before{
+  background:radial-gradient(46% 40% at 50% 44%,color-mix(in srgb,var(--cover-accent) 16%,transparent),transparent 70%),
+    radial-gradient(52% 46% at 50% 46%,rgba(244,246,244,.40),rgba(238,242,239,.20) 56%,transparent 76%)}
+.ui-themed.pack-slant .settings-panel::before{
+  background:linear-gradient(105deg,color-mix(in srgb,var(--cover-accent) 18%,transparent) 0,transparent 40%),
+    radial-gradient(52% 46% at 50% 46%,rgba(4,7,12,.38),rgba(4,7,12,.18) 56%,transparent 76%)}
+.ui-themed.pack-rhythm .settings-panel::before{
+  background:radial-gradient(46% 40% at 50% 42%,color-mix(in srgb,var(--cover-accent) 22%,transparent),transparent 70%),
+    radial-gradient(52% 46% at 50% 46%,rgba(6,10,26,.36),rgba(6,10,26,.17) 56%,transparent 76%)}
+.ui-themed.pack-free .settings-panel::before{
+  background:radial-gradient(48% 42% at 50% 44%,var(--cover-glow),transparent 72%),
+    radial-gradient(52% 46% at 50% 46%,rgba(5,7,14,.33),rgba(5,7,14,.15) 56%,transparent 76%)}
+.ui-themed.pack-bravais .settings-panel::before{
+  background:linear-gradient(color-mix(in srgb,var(--cover-accent) 8%,transparent) 1px,transparent 1px),
+    linear-gradient(90deg,color-mix(in srgb,var(--cover-accent) 8%,transparent) 1px,transparent 1px),
+    radial-gradient(52% 46% at 50% 46%,rgba(5,7,12,.36),rgba(5,7,12,.17) 56%,transparent 76%);
+  background-size:44px 44px,44px 44px,auto}
+.ui-themed .settings-panel>.auth-ambient{inset:-30px -44px;width:calc(100% + 88px);height:calc(100% + 60px);
+  opacity:.14;filter:blur(22px) saturate(1.4)}
+.ui-themed.pack-misthand .settings-panel>.auth-ambient{opacity:.10}
+/* 每栏一小团品牌光池，只托二维码，不罩整屏 */
+.ui-themed .settings-panel .auth-card{position:relative}
+.ui-themed .settings-panel .auth-card::before{inset:18% -6% 6%;height:auto;opacity:.9;filter:blur(18px);
+  background:radial-gradient(52% 46% at 50% 52%,var(--auth-glow),transparent 74%)}
+.ui-themed .settings-panel .auth-cards::before{opacity:.5}
+/* 头部浮字：羽化暗影兜底，不靠底板 */
+.ui-themed .settings-panel .modal-title{font-size:16px!important;letter-spacing:.18em;
+  text-shadow:0 2px 18px rgba(3,5,9,.65),0 0 34px rgba(3,5,9,.45)}
+.ui-themed.pack-misthand .settings-panel .modal-title{text-shadow:0 2px 18px rgba(244,246,244,.8),0 0 34px rgba(244,246,244,.55)}
+.ui-themed .settings-panel .modal-hint{font-size:10px!important;opacity:.82;
+  text-shadow:0 1px 12px rgba(3,5,9,.6)}
+.ui-themed.pack-misthand .settings-panel .modal-hint{text-shadow:0 1px 12px rgba(244,246,244,.75)}
+/* 二维码放大、角标染品牌色 */
+.ui-themed .settings-panel .auth-qr-box{width:96px!important;height:96px!important}
+.ui-themed .auth-card.is-qq .auth-corner{border-color:rgba(62,198,178,.9);filter:drop-shadow(0 0 7px rgba(62,198,178,.55))}
+.ui-themed .auth-card.is-netease .auth-corner{border-color:rgba(238,96,96,.9);filter:drop-shadow(0 0 7px rgba(238,96,96,.55))}
+.ui-themed .settings-panel .auth-platform{font-size:13px;letter-spacing:.14em}
+/* 按钮品牌色玻璃胶囊 */
+.ui-themed .auth-card.is-qq .btn-primary{border-color:rgba(62,198,178,.55)!important;
+  background:linear-gradient(160deg,rgba(62,198,178,.30),rgba(62,198,178,.10))!important}
+.ui-themed .auth-card.is-netease .btn-primary{border-color:rgba(238,96,96,.55)!important;
+  background:linear-gradient(160deg,rgba(238,96,96,.30),rgba(238,96,96,.10))!important}
+.ui-themed .settings-panel .btn-primary{padding:7px 22px!important;border-radius:999px!important}
+.ui-themed.pack-slant .settings-panel .btn-primary,.ui-themed.pack-bravais .settings-panel .btn-primary{border-radius:5px!important}
+
+/* ===== v8 追加（2026-12-13 用户：不同主页雾大小不一样、最上面搜索框丑）=====
+   雾统一：五套主页下登录雾几何/浓度/羽化完全一致，只换一层淡淡的包色调，
+   不再一套大一套小。搜索框重做：顶部胶囊改随主题玻璃长条，搜索段做成
+   带提示字的内嵌小胶囊；搜索面板输入框同语言（封面色描边+内高光+聚焦光晕）。 */
+.ui-themed{--fog-tint:rgba(5,8,13,.34);--fog-tint-soft:rgba(5,8,13,.16)}
+.ui-themed.pack-misthand{--fog-tint:rgba(244,246,244,.40);--fog-tint-soft:rgba(238,242,239,.20)}
+.ui-themed.pack-slant{--fog-tint:rgba(4,7,12,.34);--fog-tint-soft:rgba(4,7,12,.16)}
+.ui-themed.pack-rhythm{--fog-tint:rgba(6,10,26,.34);--fog-tint-soft:rgba(6,10,26,.16)}
+.ui-themed.pack-free{--fog-tint:rgba(5,7,14,.34);--fog-tint-soft:rgba(5,7,14,.16)}
+.ui-themed.pack-bravais{--fog-tint:rgba(5,7,12,.34);--fog-tint-soft:rgba(5,7,12,.16)}
+.ui-themed .settings-panel::before,.ui-themed.pack-misthand .settings-panel::before,
+.ui-themed.pack-slant .settings-panel::before,.ui-themed.pack-rhythm .settings-panel::before,
+.ui-themed.pack-free .settings-panel::before,.ui-themed.pack-bravais .settings-panel::before{
+  inset:-24px -36px;background-size:auto;
+  background:radial-gradient(46% 40% at 50% 44%,var(--cover-soft),transparent 70%),
+    radial-gradient(52% 46% at 50% 46%,var(--fog-tint),var(--fog-tint-soft) 56%,transparent 76%);
+  backdrop-filter:blur(10px) saturate(1.25);-webkit-backdrop-filter:blur(10px) saturate(1.25);
+  -webkit-mask-image:radial-gradient(54% 48% at 50% 46%,#000 46%,transparent 76%);
+  mask-image:radial-gradient(54% 48% at 50% 46%,#000 46%,transparent 76%)}
+/* 顶部搜索胶囊：随风格包圆角+封面色，玻璃描边+不对称高光，无厚重底板 */
+.ui-themed .top-capsule{padding:4px!important;gap:2px!important;opacity:.78;
+  background:linear-gradient(180deg,rgba(255,255,255,.09),rgba(255,255,255,.03)),
+    color-mix(in srgb,var(--cover-accent) 9%,rgba(8,11,17,.30))!important;
+  border:1px solid var(--glass-edge)!important;border-radius:var(--ui-btn-radius)!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35),inset 0 -1px 0 rgba(255,255,255,.12),
+    0 12px 24px color-mix(in srgb,var(--cover-accent) 18%,transparent)!important;
+  backdrop-filter:blur(16px) saturate(1.3)!important;-webkit-backdrop-filter:blur(16px) saturate(1.3)!important}
+.ui-themed.pack-misthand .top-capsule{
+  background:linear-gradient(180deg,rgba(255,255,255,.42),rgba(255,255,255,.18)),
+    color-mix(in srgb,var(--cover-accent) 10%,transparent)!important}
+.ui-themed .top-capsule:hover{opacity:1}
+.ui-themed .top-capsule .tc-seg{height:30px;color:var(--ui-sub);border-radius:var(--ui-btn-radius)}
+.ui-themed .top-capsule .tc-seg:hover{background:rgba(255,255,255,.10);color:var(--ui-ink)}
+.ui-themed.pack-misthand .top-capsule .tc-seg:hover{background:rgba(255,255,255,.5)}
+.ui-themed .top-capsule .tc-name{color:var(--ui-ink);font-weight:500;letter-spacing:.06em}
+.ui-themed .top-capsule .tc-sep{background:var(--ui-line);height:16px}
+.ui-themed .top-capsule .tc-search{padding:0 14px 0 11px;gap:6px;
+  background:color-mix(in srgb,var(--cover-accent) 12%,rgba(255,255,255,.05));
+  border:1px solid color-mix(in srgb,var(--cover-accent) 30%,rgba(255,255,255,.14));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.30)}
+.ui-themed .top-capsule .tc-search:hover{background:color-mix(in srgb,var(--cover-accent) 22%,rgba(255,255,255,.08));color:var(--ui-ink)}
+.ui-themed .top-capsule .tc-search-hint{font-size:11.5px;letter-spacing:.14em;color:var(--ui-faint)}
+.ui-themed .top-capsule .tc-search:hover .tc-search-hint{color:var(--ui-sub)}
+/* 搜索面板输入框同语言 */
+.ui-themed .search-panel .search-row{gap:8px}
+.ui-themed .search-panel .search-input{height:40px;padding:0 16px;font-size:13.5px;letter-spacing:.03em;
+  color:var(--ui-ink);background:color-mix(in srgb,var(--cover-accent) 8%,rgba(255,255,255,.04))!important;
+  border:1px solid color-mix(in srgb,var(--cover-accent) 28%,rgba(255,255,255,.16))!important;
+  border-radius:var(--ui-btn-radius)!important;outline:none;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.28),inset 0 -1px 0 rgba(255,255,255,.08);
+  backdrop-filter:blur(12px) saturate(1.3);-webkit-backdrop-filter:blur(12px) saturate(1.3);
+  transition:border-color .3s var(--ease-standard),box-shadow .3s var(--ease-standard),background .3s var(--ease-standard)}
+.ui-themed .search-panel .search-input::placeholder{color:var(--ui-faint);letter-spacing:.06em}
+.ui-themed .search-panel .search-input:focus{
+  border-color:color-mix(in srgb,var(--cover-accent) 65%,rgba(255,255,255,.25))!important;
+  background:color-mix(in srgb,var(--cover-accent) 14%,rgba(255,255,255,.06))!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 0 0 3px var(--cover-soft),0 0 24px var(--cover-soft)}
+.ui-themed.pack-misthand .search-panel .search-input{background:rgba(255,255,255,.45)!important}
+.ui-themed.pack-misthand .search-panel .search-input:focus{background:rgba(255,255,255,.62)!important}
+.ui-themed .search-panel .search-row .btn-primary{height:40px;padding:0 22px!important;border-radius:var(--ui-btn-radius)!important}
+
+/* ===== 搜索+顶部 v9（2026-12-13 用户：搜索界面还要改、顶部 UI 不好看）=====
+   病根：①顶部是一整条胶囊板横在画面上，段与段挤在一起；②搜索面板被全局
+   .modal 宽度 336 压成窄高条，标题+长说明+左栏+列表全挤着。
+   v9：顶部去整条板，控件退到左右边缘+中央搜索小胶囊，各自浮着；
+   搜索面板恢复宽幅但无板，羽化雾托底，输入改下划线大字，平台筛选改顶部
+   横排小字，结果行只发丝线。占比少、层次靠雾与字阶，随包+封面走。 */
+/* 顶部：无整条底板，左右边缘+中央搜索 */
+.ui-themed .top-capsule{width:min(900px,94vw);justify-content:space-between;padding:0!important;gap:12px!important;
+  background:transparent!important;border:none!important;box-shadow:none!important;
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important;opacity:.82}
+.ui-themed .top-capsule:hover{opacity:1;background:transparent!important}
+.ui-themed .top-capsule .tc-sep{display:none}
+.ui-themed .top-capsule .tc-seg{height:32px;padding:0 14px;
+  background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.02));
+  border:1px solid var(--glass-edge);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.32),inset 0 -1px 0 rgba(255,255,255,.10),
+    0 10px 22px color-mix(in srgb,var(--cover-accent) 14%,transparent);
+  backdrop-filter:blur(14px) saturate(1.3);-webkit-backdrop-filter:blur(14px) saturate(1.3);
+  text-shadow:0 1px 10px rgba(3,5,9,.45)}
+.ui-themed.pack-misthand .top-capsule .tc-seg{
+  background:linear-gradient(180deg,rgba(255,255,255,.44),rgba(255,255,255,.20));text-shadow:none}
+.ui-themed .top-capsule .tc-seg:hover{background:color-mix(in srgb,var(--cover-accent) 18%,rgba(255,255,255,.08))}
+.ui-themed .top-capsule .tc-left{max-width:230px}
+.ui-themed .top-capsule .tc-name{font-size:12.5px;letter-spacing:.10em}
+.ui-themed .top-capsule .tc-search{width:min(300px,38vw);justify-content:flex-start;padding:0 16px;gap:8px;
+  background:linear-gradient(180deg,color-mix(in srgb,var(--cover-accent) 10%,rgba(255,255,255,.06)),rgba(255,255,255,.02));
+  border-color:color-mix(in srgb,var(--cover-accent) 26%,rgba(255,255,255,.14))}
+.ui-themed .top-capsule .tc-search-hint{font-size:12px;letter-spacing:.18em}
+.ui-themed .top-capsule .tc-ico{width:32px;padding:0;justify-content:center}
+/* 搜索面板：宽幅无板，羽化雾（几何与登录雾统一） */
+.ui-themed .modal.search-panel{width:min(680px,92vw)!important;
+  height:min(540px,calc(100vh - 150px))!important;padding:26px 34px 18px!important;
+  background:transparent!important;border:none!important;box-shadow:none!important;
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important;overflow:visible}
+.ui-themed .search-panel::before{content:'';position:absolute;inset:-30px -46px;z-index:0;pointer-events:none;
+  background:radial-gradient(48% 42% at 50% 42%,var(--cover-soft),transparent 70%),
+    radial-gradient(54% 48% at 50% 46%,var(--fog-tint),var(--fog-tint-soft) 56%,transparent 76%);
+  backdrop-filter:blur(12px) saturate(1.28);-webkit-backdrop-filter:blur(12px) saturate(1.28);
+  -webkit-mask-image:radial-gradient(56% 50% at 50% 46%,#000 48%,transparent 77%);
+  mask-image:radial-gradient(56% 50% at 50% 46%,#000 48%,transparent 77%)}
+.ui-themed .search-panel>*{position:relative;z-index:1}
+.ui-themed .search-panel .modal-title{font-size:13px!important;letter-spacing:.34em!important;opacity:.85;margin:0}
+.ui-themed .search-panel .modal-hint{font-size:10.5px!important;opacity:.66;margin:6px 0 0;max-width:520px}
+/* 输入：下划线大字，无框 */
+.ui-themed .search-panel .search-row{align-items:flex-end;gap:14px;margin-top:20px;
+  border-bottom:1px solid var(--ui-line);padding-bottom:8px;transition:border-color .35s var(--ease-standard)}
+.ui-themed .search-panel .search-row:focus-within{border-bottom-color:var(--cover-accent)}
+.ui-themed .search-panel .search-input{height:40px;padding:0 2px;font-size:19px;letter-spacing:.04em;
+  background:transparent!important;border:none!important;border-radius:0!important;box-shadow:none!important;
+  backdrop-filter:none;-webkit-backdrop-filter:none}
+.ui-themed .search-panel .search-input::placeholder{font-size:15px;letter-spacing:.10em}
+.ui-themed .search-panel .search-input:focus{background:transparent!important;box-shadow:none!important}
+.ui-themed.pack-misthand .search-panel .search-input,.ui-themed.pack-misthand .search-panel .search-input:focus{background:transparent!important}
+.ui-themed .search-panel .search-row .btn-primary{height:34px;padding:0 20px!important;flex:none}
+/* 平台筛选：顶部横排小字，去左栏 */
+.ui-themed .search-panel .search-body{display:flex;flex-direction:column;gap:0;margin-top:8px;border-top:none;padding-top:0}
+.ui-themed .search-panel .search-rail{flex-direction:row;align-items:center;gap:22px;padding:8px 2px 10px}
+.ui-themed .search-panel .search-rail-item{height:auto;padding:2px 0;border-radius:0;gap:6px;font-size:12.5px;letter-spacing:.16em}
+.ui-themed .search-panel .search-rail-item::before{left:0;right:0;top:auto;bottom:-3px;width:auto;height:1.5px;
+  transform:none;background:var(--cover-accent)}
+.ui-themed .search-panel .search-rail-item.is-active{background:transparent;color:var(--ui-ink)}
+.ui-themed .search-panel .search-rail-item.is-active::before{height:1.5px}
+.ui-themed .search-panel .search-rail-item:hover{background:transparent;color:var(--ui-ink)}
+.ui-themed .search-panel .search-rail-note{display:none}
+.ui-themed .search-panel .search-result-head{margin-top:14px;font-size:11px;letter-spacing:.12em;opacity:.8}
+/* 结果行：只发丝线，封面圆角随包 */
+.ui-themed .search-panel .search-item{height:54px;border-bottom:1px solid rgba(255,255,255,.06);border-radius:0;padding:0 6px}
+.ui-themed.pack-misthand .search-panel .search-item{border-bottom-color:rgba(26,29,33,.08)}
+.ui-themed .search-panel .search-item:hover{background:radial-gradient(80% 130% at 30% 50%,color-mix(in srgb,var(--cover-accent) 12%,transparent),transparent 80%)}
+.ui-themed .search-panel .search-song-cover{border-radius:calc(var(--ui-radius) - 8px)}
+.ui-themed .search-panel .search-song-title{font-size:13.5px;letter-spacing:.03em;color:var(--ui-ink)}
+.ui-themed .search-panel .search-song-sub{color:var(--ui-sub)}
+.ui-themed .search-panel .search-song-src{border:none;background:transparent;padding:0;font-size:10.5px;letter-spacing:.14em;opacity:.85}
+.ui-themed .search-panel .search-idle-ghost{font-size:84px;opacity:.8}
+.ui-themed .search-panel .modal-actions{padding-top:12px}
+.ui-themed .search-panel .modal-actions .btn{background:transparent!important;border:none!important;box-shadow:none!important;opacity:.65;letter-spacing:.2em}
+.ui-themed .search-panel .modal-actions .btn-primary{border:1px solid color-mix(in srgb,var(--cover-accent) 45%,transparent)!important;opacity:1;
+  background:linear-gradient(160deg,color-mix(in srgb,var(--cover-accent) 18%,transparent),transparent)!important}
+/* v9 自核修正：雾太透背景封面穿进来抢字，搜索时 mask 加一层深雾+模糊，
+   面板雾中心加浓；顶部搜索胶囊收窄不发褐 */
+.modal-mask:has(.search-panel){background:radial-gradient(72% 66% at 50% 48%,rgba(4,6,10,.30),rgba(3,5,9,.52) 82%)!important;
+  backdrop-filter:blur(9px) saturate(1.1) brightness(.88)!important;-webkit-backdrop-filter:blur(9px) saturate(1.1) brightness(.88)!important}
+.ui-themed .search-panel::before{
+  background:radial-gradient(48% 42% at 50% 42%,var(--cover-soft),transparent 70%),
+    radial-gradient(56% 50% at 50% 46%,rgba(5,8,13,.58),rgba(5,8,13,.34) 58%,transparent 78%)}
+.ui-themed.pack-misthand .search-panel::before{
+  background:radial-gradient(48% 42% at 50% 42%,color-mix(in srgb,var(--cover-accent) 16%,transparent),transparent 70%),
+    radial-gradient(56% 50% at 50% 46%,rgba(244,246,244,.66),rgba(238,242,239,.40) 58%,transparent 78%)}
+.ui-themed .top-capsule .tc-search{width:min(248px,34vw)}
+/* v9 自核修正2：雾字包浅面板不能压深 mask，改奶白雾 mask */
+.pack-misthand .modal-mask:has(.search-panel){
+  background:radial-gradient(72% 66% at 50% 48%,rgba(244,246,244,.28),rgba(20,24,22,.42) 85%)!important;
+  backdrop-filter:blur(9px) saturate(1.05) brightness(1.02)!important;-webkit-backdrop-filter:blur(9px) saturate(1.05) brightness(1.02)!important}
+
+/* ===== v9 融入学习（2026-12-13 两条 UI 参考）=====
+   统一玻璃材质 blur20 + 1px 描边 + 顶高光；主操作实心；
+   搜索命令面板 200ms 缩放淡入；分类滑动分段 300ms；骨架屏；
+   避免廉价蓝紫渐变满屏卡片（封面色只小面积点缀，不铺渐变）。 */
+.ui-themed .top-capsule .tc-seg,.ui-themed .search-panel .search-row .btn-primary{
+  backdrop-filter:blur(20px) saturate(1.25);-webkit-backdrop-filter:blur(20px) saturate(1.25)}
+.ui-themed .search-panel::before{backdrop-filter:blur(20px) saturate(1.2);-webkit-backdrop-filter:blur(20px) saturate(1.2)}
+/* 主操作实心：搜索/入库封面色实底，深字 */
+.ui-themed .search-panel .btn-primary{
+  background:var(--cover-accent)!important;border:1px solid var(--cover-accent)!important;
+  color:#10131a!important;font-weight:600;box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 8px 20px var(--cover-soft)!important}
+.ui-themed .search-panel .btn-primary:hover:not(:disabled){filter:brightness(1.08)}
+.ui-themed .search-panel .btn-primary:disabled{opacity:.45}
+/* 命令面板式进出场：200ms 缩放+淡入（只搜索面板） */
+.ui-themed .panel-enter-active:has(.search-panel),.ui-themed .panel-leave-active:has(.search-panel){
+  transition:opacity .2s cubic-bezier(.2,.8,.25,1)}
+.ui-themed .panel-enter-active:has(.search-panel) .modal,.ui-themed .panel-leave-active:has(.search-panel) .modal{
+  transition:opacity .2s cubic-bezier(.2,.8,.25,1),transform .2s cubic-bezier(.2,.8,.25,1),filter .2s ease}
+.ui-themed .panel-enter-from:has(.search-panel) .modal{opacity:0!important;transform:translateY(8px) scale(.965);filter:blur(4px)}
+.ui-themed .panel-leave-to:has(.search-panel) .modal{opacity:0!important;transform:translateY(5px) scale(.98);filter:blur(3px)}
+/* 分类滑动分段：指示线 300ms 滑入，选中胶囊底平滑过渡 */
+.ui-themed .search-panel .search-rail-item{padding:5px 12px;border-radius:999px;
+  transition:color .3s cubic-bezier(.2,.8,.25,1),background .3s cubic-bezier(.2,.8,.25,1)}
+.ui-themed .search-panel .search-rail-item::before{left:12px;right:12px;bottom:1px;
+  transform:scaleX(0);transform-origin:left;transition:transform .3s cubic-bezier(.2,.8,.25,1),opacity .3s}
+.ui-themed .search-panel .search-rail-item.is-active{
+  background:color-mix(in srgb,var(--cover-accent) 16%,rgba(255,255,255,.05))}
+.ui-themed .search-panel .search-rail-item.is-active::before{transform:scaleX(1)}
+/* 骨架屏：行形占位，微光扫过（只 transform/opacity） */
+.search-skeleton{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:center;gap:6px;padding:8px 2px}
+.search-skeleton-row{display:flex;align-items:center;gap:14px;height:54px;
+  border-bottom:1px solid rgba(255,255,255,.05);overflow:hidden;position:relative}
+.search-skeleton-row::after{content:'';position:absolute;inset:0;
+  background:linear-gradient(100deg,transparent 30%,rgba(255,255,255,.07) 50%,transparent 70%);
+  transform:translateX(-100%);animation:search-skeleton-sweep 1.4s ease-in-out infinite}
+@keyframes search-skeleton-sweep{to{transform:translateX(100%)}}
+.search-skeleton-cover{width:40px;height:40px;border-radius:8px;flex:none;background:rgba(255,255,255,.08)}
+.search-skeleton-lines{flex:1;display:flex;flex-direction:column;gap:8px}
+.search-skeleton-lines i{display:block;height:10px;border-radius:5px;background:rgba(255,255,255,.09)}
+.search-skeleton-lines i:first-child{width:42%}
+.search-skeleton-lines i:last-child{width:26%;opacity:.6}
+.search-skeleton-dur{width:34px;height:10px;border-radius:5px;background:rgba(255,255,255,.07);flex:none}
+.pack-misthand .search-skeleton-cover,.pack-misthand .search-skeleton-lines i,.pack-misthand .search-skeleton-dur{background:rgba(26,29,33,.10)}
+@media (prefers-reduced-motion:reduce){.search-skeleton-row::after{animation:none}}
+
+/* ===== 搜索+顶部 v10 做减法（2026-12-13 用户：左上角多余、整体 UI 还是多）=====
+   删左上角歌单名段（歌单从右下圆钮面板进，不丢功能）；顶部只剩中央搜索
+   幽灵小胶囊+风格图标，无边无底；常驻再藏：顶 opacity .5、盲盒入口更淡
+   更小（位置不动）、圆钮淡；搜索面板删标题+长说明，只剩输入/筛选/结果。 */
+.ui-themed .top-capsule{width:auto;justify-content:center;gap:6px!important;opacity:.52}
+.ui-themed .top-capsule:hover{opacity:1}
+.ui-themed .top-capsule .tc-left{display:none!important}
+.ui-themed .top-capsule .tc-seg{background:transparent;border-color:transparent;box-shadow:none;
+  backdrop-filter:none;-webkit-backdrop-filter:none}
+.ui-themed .top-capsule .tc-search{width:min(220px,32vw);height:30px;
+  background:linear-gradient(180deg,color-mix(in srgb,var(--cover-fog,#fff) 10%,transparent),color-mix(in srgb,var(--cover-fog,#fff) 3%,transparent));
+  border:1px solid color-mix(in srgb,var(--cover-fog,#fff) 16%,transparent);
+  backdrop-filter:blur(16px) saturate(1.25);-webkit-backdrop-filter:blur(16px) saturate(1.25)}
+.ui-themed.pack-misthand .top-capsule .tc-search{background:linear-gradient(180deg,rgba(255,255,255,.34),rgba(255,255,255,.14));border-color:rgba(255,255,255,.30)}
+.ui-themed .top-capsule .tc-search-hint{opacity:.75}
+.ui-themed .top-capsule .tc-ico{width:30px;height:30px;opacity:.7}
+.ui-themed .top-capsule .tc-ico:hover{opacity:1;background:transparent}
+.ui-themed .blind-entry{height:26px;padding:0 10px 0 7px;font-size:10.5px;opacity:.5;border-color:rgba(255,255,255,.09)}
+.ui-themed .blind-entry:hover{opacity:1}
+.chrome-layer.is-idle .blind-entry{opacity:.16}
+.ui-themed .panel-fab{opacity:.55}
+.ui-themed .panel-fab:hover{opacity:1}
+/* 搜索面板再减：标题/说明删，只剩一行输入 */
+.ui-themed .search-panel .modal-title,.ui-themed .search-panel .modal-hint{display:none!important}
+.ui-themed .modal.search-panel{height:min(500px,calc(100vh - 150px))!important;padding:18px 34px 14px!important}
+.ui-themed .search-panel .search-row{margin-top:4px}
+.ui-themed .search-panel .search-result-head{margin-top:10px}
+.ui-themed .search-panel .search-item{height:50px;border-bottom-color:rgba(255,255,255,.035)}
+.ui-themed .search-panel .modal-actions{padding-top:8px}
+.modal-mask:has(.search-panel){background:radial-gradient(72% 66% at 50% 48%,rgba(4,6,10,.24),rgba(3,5,9,.44) 82%)!important}
+
+/* ===== 搜索 v11 修 bug（2026-12-13 用户截图：雾成一大团白椭圆盖住内容、字看不清）=====
+   病根：雾字包搜索雾 rgba(244,246,244,.66)+奶白 mask+blur20 三层叠加，
+   深背景上成实白椭圆；空态字又用 --text-2 浅色，白字压白雾。
+   修：搜索雾全包改深色低浓度（中心 .58/.66→.40、范围收小、blur 20→12），
+   雾字包搜索局部翻浅字令牌（深雾+浅字，随封面色点缀不变）；
+   空态/输入/结果/筛选/按钮一律吃 --ui-* 令牌保对比。 */
+.ui-themed .search-panel::before{inset:-14px -22px;
+  background:radial-gradient(44% 38% at 50% 40%,color-mix(in srgb,var(--cover-accent) 10%,transparent),transparent 68%),
+    radial-gradient(52% 46% at 50% 46%,rgba(5,8,13,.40),rgba(5,8,13,.20) 56%,transparent 76%);
+  backdrop-filter:blur(12px) saturate(1.18);-webkit-backdrop-filter:blur(12px) saturate(1.18);
+  -webkit-mask-image:radial-gradient(54% 48% at 50% 46%,#000 42%,transparent 74%);
+  mask-image:radial-gradient(54% 48% at 50% 46%,#000 42%,transparent 74%)}
+.ui-themed.pack-misthand .search-panel{
+  --ui-ink:rgba(246,248,247,.95);--ui-sub:rgba(246,248,247,.68);--ui-faint:rgba(246,248,247,.50);
+  --ui-line:color-mix(in srgb,var(--cover-accent) 30%,rgba(255,255,255,.18))}
+.ui-themed.pack-misthand .search-panel::before{
+  background:radial-gradient(44% 38% at 50% 40%,color-mix(in srgb,var(--cover-accent) 12%,transparent),transparent 68%),
+    radial-gradient(52% 46% at 50% 46%,rgba(10,13,18,.42),rgba(10,13,18,.22) 56%,transparent 76%)}
+.modal-mask:has(.search-panel),.pack-misthand .modal-mask:has(.search-panel){
+  background:radial-gradient(70% 64% at 50% 48%,rgba(4,6,10,.16),rgba(3,5,9,.38) 84%)!important;
+  backdrop-filter:blur(6px) saturate(1.08) brightness(.94)!important;
+  -webkit-backdrop-filter:blur(6px) saturate(1.08) brightness(.94)!important}
+.ui-themed .search-panel .search-idle-text{color:var(--ui-sub)}
+.ui-themed .search-panel .search-idle-ghost{-webkit-text-stroke:1px color-mix(in srgb,var(--cover-accent) 45%,rgba(255,255,255,.28));opacity:.55}
+.ui-themed .search-panel .search-input{color:var(--ui-ink)}
+.ui-themed .search-panel .search-input::placeholder{color:var(--ui-faint)}
+.ui-themed .search-panel .search-rail-item{color:var(--ui-faint)}
+.ui-themed .search-panel .search-rail-item.is-active,.ui-themed .search-panel .search-rail-item:hover{color:var(--ui-ink)}
+.ui-themed .search-panel .search-result-head{color:var(--ui-sub)}
+.ui-themed .search-panel .search-item{border-bottom-color:rgba(255,255,255,.07)}
+.ui-themed .search-panel .modal-actions .btn{color:var(--ui-sub)}
+
+/* ===== 主操作实心字色对比度（2026-12-13 用户：搜索页右下入库按钮字看不清）=====
+   病根：v9 实心封面色底写死深字 #10131a，封面色偏暗（深蓝/深红）时糊成一团。
+   修：字色吃 --cover-on-accent（useCoverColor 按相对亮度对比度选深字/白字，
+   App 根下发）；禁用态 opacity .45→.68，0 首时「入库 0 首」也读得出。 */
+.ui-themed .search-panel .btn-primary{color:var(--cover-on-accent,#10131a)!important;text-shadow:none!important}
+.ui-themed .search-panel .btn-primary:disabled{opacity:.68}
