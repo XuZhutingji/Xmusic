@@ -220,8 +220,6 @@ onBeforeUnmount(() => {
   border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.11));
   border-radius: 999px;
   background: var(--ui-surface, rgba(8, 11, 16, 0.5));
-  backdrop-filter: blur(26px) saturate(1.1);
-  -webkit-backdrop-filter: blur(26px) saturate(1.1);
   box-shadow: var(--ui-shadow, 0 18px 44px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.07));
   opacity: 0.78;
   transition: width var(--dur-unfold) var(--ease-out), height var(--dur-unfold) var(--ease-out),

@@ -157,8 +157,6 @@ function onMotionInput(event: Event) {
   background: var(--ui-surface, var(--bg-panel));
   border: 1px solid var(--ui-line, transparent);
   color: var(--ui-ink, var(--text-0));
-  backdrop-filter: blur(var(--ui-blur, 20px)) saturate(1.3);
-  -webkit-backdrop-filter: blur(var(--ui-blur, 20px)) saturate(1.3);
   box-shadow: var(--ui-shadow, 0 28px 72px rgba(0, 0, 0, 0.5));
   transition: background .6s var(--ease-soft), border-color .6s var(--ease-soft), color .6s var(--ease-soft);
   display: flex;

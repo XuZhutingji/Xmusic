@@ -86,7 +86,7 @@ async function createAndAdd() {
 .atp-btn:hover:not(:disabled){background:color-mix(in srgb,var(--cover-accent,#e879c6) 16%,transparent);border-color:color-mix(in srgb,var(--cover-accent,#e879c6) 45%,transparent)}
 .atp-btn:active:not(:disabled){transform:scale(.95)}
 .atp-btn:disabled{opacity:.4;cursor:default}
-.atp-menu{position:absolute;bottom:calc(100% + 8px);right:0;z-index:80;min-width:210px;max-height:300px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;padding:8px;border-radius:16px;background:var(--ui-surface,rgba(16,18,24,.92));border:1px solid var(--ui-line,rgba(255,255,255,.16));box-shadow:var(--ui-shadow,0 18px 50px rgba(0,0,0,.5));backdrop-filter:blur(18px)}
+.atp-menu{position:absolute;bottom:calc(100% + 8px);right:0;z-index:80;min-width:210px;max-height:300px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;padding:8px;border-radius:16px;background:var(--ui-surface,rgba(16,18,24,.92));border:1px solid var(--ui-line,rgba(255,255,255,.16));box-shadow:var(--ui-shadow,0 18px 50px rgba(0,0,0,.5))}
 /* 菜单底已被 global 融合层撤成透明，行文字须吃 --ui-* 令牌随风格包走，
    否则雾字浅色包下白字浮在浅底上看不见（与 ControlPanel 同口径） */
 .atp-row{display:flex;justify-content:space-between;gap:14px;border:0;background:none;color:var(--ui-ink,#fff);text-align:left;padding:9px 12px;border-radius:10px;cursor:pointer;font-size:13px;transition:background var(--dur-press) var(--ease-soft)}

@@ -42,8 +42,6 @@ const packName = computed(() => stylePackDef(uiStore.stylePackId).name)
   border-radius: 999px;
   border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.09));
   background: var(--ui-surface, rgba(9, 12, 17, 0.34));
-  backdrop-filter: blur(24px) saturate(1.15);
-  -webkit-backdrop-filter: blur(24px) saturate(1.15);
   box-shadow: var(--ui-shadow, 0 12px 32px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.07));
   /* 常驻退后：静止半透明贴顶，hover 浮起变实（0.74 保住 --ui-sub 小字/图标的对比度） */
   opacity: 0.74;

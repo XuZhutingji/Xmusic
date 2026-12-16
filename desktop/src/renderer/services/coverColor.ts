@@ -146,12 +146,52 @@ async function fetchCoverDataUrl(url: string): Promise<string | null> {
 
 const imageCache = new Map<string, Promise<HTMLImageElement | null>>()
 const paletteCache = new Map<string, CoverPalette>()
+/** 取色失败退避：同一 URL 冷却期内不重复下载/解码/采样（R6） */
+const paletteFailedAt = new Map<string, number>()
+const IMAGE_CACHE_MAX = 24
+const PALETTE_CACHE_MAX = 64
+const PALETTE_RETRY_MS = 60_000
+
+function lruTouch<K, V>(map: Map<K, V>, key: K): V | undefined {
+  if (!map.has(key)) return undefined
+  const value = map.get(key) as V
+  map.delete(key)
+  map.set(key, value)
+  return value
+}
+
+function lruSet<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
+  map.delete(key)
+  map.set(key, value)
+  while (map.size > max) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+function paletteInBackoff(url: string): boolean {
+  const until = paletteFailedAt.get(url)
+  if (!until) return false
+  if (Date.now() < until) return true
+  paletteFailedAt.delete(url)
+  return false
+}
+
+function markPaletteFailed(url: string): void {
+  if (paletteFailedAt.size >= 128) {
+    const oldest = paletteFailedAt.keys().next().value
+    if (oldest !== undefined) paletteFailedAt.delete(oldest)
+  }
+  paletteFailedAt.set(url, Date.now() + PALETTE_RETRY_MS)
+}
 
 /** 取封面图（主进程 data URL 优先，画布可读）；同 URL 只取一次 */
 export function fetchCoverImage(url: string): Promise<HTMLImageElement | null> {
-  const hit = imageCache.get(url)
+  const hit = lruTouch(imageCache, url)
   if (hit) return hit
-  const p = (async () => {
+  let entry: Promise<HTMLImageElement | null> | null = null
+  const core = (async () => {
     const httpsUrl = url.replace(/^http:\/\//i, 'https://')
     if (/^(data|blob):/i.test(httpsUrl)) return loadImage(httpsUrl, false)
     const dataUrl = await fetchCoverDataUrl(httpsUrl)
@@ -161,26 +201,35 @@ export function fetchCoverImage(url: string): Promise<HTMLImageElement | null> {
     }
     const corsImg = await loadImage(httpsUrl, true)
     if (corsImg) return corsImg
-    // 无 CORS 直载只能画不能读（画布污染）：不进缓存，下次重试主进程取图
-    imageCache.delete(url)
+    // 无 CORS 直载只能画不能读（画布污染）：仍缓存解码结果避免反复下载；
+    // 取色失败由 getCoverPalette 的失败退避控制，冷却后再重试主进程取图。
     return loadImage(httpsUrl, false)
   })()
-  imageCache.set(url, p)
-  if (imageCache.size > 24) {
-    const first = imageCache.keys().next().value
-    if (first && first !== url) imageCache.delete(first)
-  }
+  const p = core.then((img) => {
+    // 彻底失败的 Promise 不留在缓存里污染后续重试（成功/污染图均保留）
+    if (!img && entry && imageCache.get(url) === entry) imageCache.delete(url)
+    return img
+  })
+  entry = p
+  lruSet(imageCache, url, p, IMAGE_CACHE_MAX)
   return p
 }
 
 /** 封面色板（缓存）；取不到返回 null，调用方保留上一套/兜底 */
 export async function getCoverPalette(url: string): Promise<CoverPalette | null> {
-  const hit = paletteCache.get(url)
+  const hit = lruTouch(paletteCache, url)
   if (hit) return hit
+  if (paletteInBackoff(url)) return null
   const img = await fetchCoverImage(url)
   if (!img) return null
   const pal = sampleCoverPalette(img)
-  if (pal) paletteCache.set(url, pal)
-  else imageCache.delete(url) // 取色失败不留污染图缓存，下次切回来可重试主进程取图
+  if (pal) {
+    lruSet(paletteCache, url, pal, PALETTE_CACHE_MAX)
+    paletteFailedAt.delete(url)
+  } else {
+    // 画布污染/取色失败：保留已解码图供氛围绘制（不反复下载），
+    // 取色本身冷却 60s 后再重试，避免每次切回都重复 IPC+解码。
+    markPaletteFailed(url)
+  }
   return pal
 }

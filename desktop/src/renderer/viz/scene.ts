@@ -6,12 +6,17 @@
  * - BandSmoother 做 EMA 平滑 → PointCloud.applyFrame 写 uniform
  * - bass 驱动相机 z 推拉（平滑跟随，不打镜头）
  * - 未在播放（频谱全 0）时给一个极低的「待机呼吸」，粒子不僵死
- * - dpr 上限 1.5：高分屏粒子着色器像素量可控，不烧 GPU
+ * - 资源预算（3.14 R1）：dpr 封顶 1.25 + 总像素预算；常规 30fps、失焦 15fps 门控
  */
 
 import * as THREE from 'three'
 import { BandSmoother } from './dsp'
 import { PointCloud } from './particles'
+import {
+  VIZ_FRAME_MS,
+  VIZ_LOW_POWER_FRAME_MS,
+  pickVizPixelRatio,
+} from './budget'
 import type { VizMode } from './geometry'
 import type { VizTheme } from './themes'
 
@@ -57,7 +62,7 @@ export class VizScene implements VizHandle {
     getSpectrum: (bins: number) => Uint8Array,
   ) {
     this.getSpectrum = getSpectrum
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5)
+    const dpr = this.pickDpr()
     this.renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: false, powerPreference: 'low-power' })
     this.renderer.setClearColor(0x000000, 0) // 透明底：CSS 星空底色透出来
     this.cloud = new PointCloud(dpr)
@@ -71,12 +76,14 @@ export class VizScene implements VizHandle {
   start(): void {
     if (this.running || this.disposed) return
     this.running = true
+    this.lastFrameAt = 0
     this.clock.getDelta() // 重置基准，防止 tab 切换后 dt 巨跳
     const loop = (time: number) => {
       if (!this.running) return
       this.rafId = requestAnimationFrame(loop)
-      // 失焦降帧（资源占用）：只在到达 ~15fps 间隔时渲染，隐藏时由外层直接 stop
-      if (this.lowPower && this.lastFrameAt && time - this.lastFrameAt < 66) return
+      // 帧率门控（资源占用 R1）：常规 30fps 上限，失焦 ~15fps；隐藏时由外层直接 stop
+      const minInterval = this.lowPower ? VIZ_LOW_POWER_FRAME_MS : VIZ_FRAME_MS
+      if (this.lastFrameAt && time - this.lastFrameAt < minInterval) return
       this.lastFrameAt = time
       this.frame()
     }
@@ -123,12 +130,19 @@ export class VizScene implements VizHandle {
   resize(): void {
     const w = this.canvas.clientWidth || window.innerWidth
     const h = this.canvas.clientHeight || window.innerHeight
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5)
+    const dpr = pickVizPixelRatio(w, h, window.devicePixelRatio || 1)
     this.renderer.setPixelRatio(dpr)
     this.renderer.setSize(w, h, false)
     this.cloud.setPixelRatio(dpr)
     this.camera.aspect = w / Math.max(1, h)
     this.camera.updateProjectionMatrix()
+  }
+
+  /** 当前 CSS 尺寸下的受预算像素比 */
+  private pickDpr(): number {
+    const w = this.canvas.clientWidth || window.innerWidth
+    const h = this.canvas.clientHeight || window.innerHeight
+    return pickVizPixelRatio(w, h, window.devicePixelRatio || 1)
   }
 
   dispose(): void {

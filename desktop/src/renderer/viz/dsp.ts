@@ -31,10 +31,24 @@ export function logBucketEdges(binCount: number, buckets = 64): number[] {
   return edges
 }
 
+/** 桶边界缓存（R2）：每帧频谱长度固定，避免逐帧重建边界数组 */
+const edgeCache = new Map<number, number[]>()
+function cachedBucketEdges(binCount: number): number[] {
+  const hit = edgeCache.get(binCount)
+  if (hit) return hit
+  const edges = logBucketEdges(binCount)
+  if (edgeCache.size >= 4) {
+    const first = edgeCache.keys().next().value
+    if (first !== undefined) edgeCache.delete(first)
+  }
+  edgeCache.set(binCount, edges)
+  return edges
+}
+
 /** 把 0..255 的频谱数组聚合为 64 个 0..1 频段（每桶取桶内最大值，比均值更跟拍） */
 export function logBucket64(spectrum: Uint8Array, out?: Float32Array): Float32Array {
   const buckets = out ?? new Float32Array(64)
-  const edges = logBucketEdges(spectrum.length)
+  const edges = cachedBucketEdges(spectrum.length)
   for (let i = 0; i < 64; i++) {
     let peak = 0
     for (let j = edges[i]; j < edges[i + 1] && j < spectrum.length; j++) {
@@ -63,6 +77,8 @@ export function macroBands(buckets: Float32Array): Bands {
  */
 export class BandSmoother {
   private readonly buckets = new Float32Array(64)
+  /** R2：复用原始频谱缓冲，每帧不再新分配 Float32Array(64) */
+  private readonly raw = new Float32Array(64)
   bass = 0
   mid = 0
   treble = 0
@@ -74,7 +90,7 @@ export class BandSmoother {
 
   /** 输入一帧原始频谱（0..255），更新平滑后的 64 频段与三宏频段 */
   update(spectrum: Uint8Array): void {
-    const raw = logBucket64(spectrum, new Float32Array(64))
+    const raw = logBucket64(spectrum, this.raw)
     for (let i = 0; i < 64; i++) {
       const a = raw[i] > this.buckets[i] ? this.attack : this.release
       this.buckets[i] += (raw[i] - this.buckets[i]) * a

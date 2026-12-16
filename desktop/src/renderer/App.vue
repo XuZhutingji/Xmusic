@@ -30,6 +30,7 @@ import { useUiStore } from './stores/ui'
 import { getSpectrum, initAudioEngine } from './audio/engine'
 import { useTrackLyrics, activeLineIndex, lineProgressAt } from './composables/useLyrics'
 import { useCoverColor } from './composables/useCoverColor'
+import { setWindowActivitySuspended } from './composables/useWindowActivity'
 import { custom, initCustomSettings } from './customSettings'
 import type { WallpaperProtoPayload } from '../shared/ipc'
 
@@ -436,6 +437,14 @@ watch(wallProtoVisible, (visible) => {
   if (visible && uiStore.wallpaperProtoOn) pushWallpaperProtoNow()
   syncWallpaperSpectrum()
 })
+/* 资源占用（R4 联动）：壁纸样机覆盖主屏时主窗虽被最小化但临时不节流，
+   document.hidden 可能仍为 false；显式挂起主窗装饰动画/频谱可视化，
+   只留样机所需的数据推送，退出样机立即恢复。 */
+watch(
+  [() => uiStore.wallpaperProtoOn, wallProtoVisible] as const,
+  ([on, visible]) => setWindowActivitySuspended(on && visible),
+  { immediate: true },
+)
 watch(
   () => playerStore.isPlaying,
   () => syncWallpaperSpectrum(),
@@ -511,6 +520,7 @@ onBeforeUnmount(() => {
   if (packFlashTimer) clearTimeout(packFlashTimer)
   if (wallProtoPushTimer) clearTimeout(wallProtoPushTimer)
   stopWallpaperSpectrum()
+  setWindowActivitySuspended(false)
   unsubWallProtoCommand?.()
   unsubWallProtoView?.()
 })
@@ -618,7 +628,7 @@ onBeforeUnmount(() => {
   inset: 0;
   background: linear-gradient(180deg, rgba(2, 5, 7, 0.62), rgba(2, 5, 7, 0.42) 40%, rgba(2, 5, 7, 0.88));
 }
-.pack-flash{position:fixed;left:50%;bottom:86px;transform:translateX(-50%);z-index:80;margin:0;padding:7px 16px;border-radius:999px;background:var(--bg-panel,rgba(8,11,16,.72));border:1px solid color-mix(in srgb,var(--cover-accent,#e879c6) 35%,transparent);color:var(--text-0,#fff);letter-spacing:.24em;font-size:11px;backdrop-filter:blur(20px)}
+.pack-flash{position:fixed;left:50%;bottom:86px;transform:translateX(-50%);z-index:80;margin:0;padding:7px 16px;border-radius:999px;background:var(--bg-panel,rgba(8,11,16,.72));border:1px solid color-mix(in srgb,var(--cover-accent,#e879c6) 35%,transparent);color:var(--text-0,#fff);letter-spacing:.24em;font-size:11px}
 .pack-flash-enter-active,.pack-flash-leave-active{transition:opacity var(--dur-show) var(--ease-out),transform var(--dur-show) var(--ease-out)}
 .pack-flash-enter-from,.pack-flash-leave-to{opacity:0;transform:translate(-50%,-14px) scale(.94)}
 
