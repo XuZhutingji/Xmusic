@@ -2432,8 +2432,11 @@ function onTouchEnd(e: TouchEvent) {
   const ax = Math.abs(dx); const ay = Math.abs(dy)
   if (Math.max(ax, ay) < 56) return
   const target = e.target as HTMLElement
-  // 「接下来」横条的横滑归它自己（松手聚焦滑到的歌），不触发整页左右滑切焦点
-  if (target.closest('input, textarea, .sheet-mask, .queue-strip')) return
+  // 「接下来」横条的横滑归它自己（松手聚焦滑到的歌），不触发整页左右滑切焦点；
+  // 封面墙主页的拖动归墙自己平移浏览，不触发上滑进播放页/左右滑切焦点
+  // （序 2026-12-16 真机反馈：主页划着划着就进播放器了）。
+  // 进播放页仍走中央卡点击、「舞台 ›」展开钮与底部胶囊。
+  if (target.closest('input, textarea, .sheet-mask, .queue-strip, .folia-home')) return
   suppressClickUntil = Date.now() + 350
   if (ax > ay * 1.4) {
     if (view.value === 'home') focusStep(dx < 0 ? 1 : -1)
