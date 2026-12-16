@@ -352,8 +352,6 @@ function onKeydown(event: KeyboardEvent) {
   align-items: flex-start;
   padding: 13vh 24px 24px;
   background: color-mix(in srgb, var(--cover-deep, #04060a) 55%, transparent);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
 }
 
 .cmd-palette-enter-active,
@@ -386,8 +384,6 @@ function onKeydown(event: KeyboardEvent) {
   border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
   border-radius: 18px;
   background: var(--ui-surface, rgba(12, 15, 21, 0.88));
-  backdrop-filter: blur(28px) saturate(1.3);
-  -webkit-backdrop-filter: blur(28px) saturate(1.3);
   box-shadow: var(--ui-shadow, 0 36px 88px rgba(0, 0, 0, 0.62));
   overflow: hidden;
   will-change: transform, opacity;

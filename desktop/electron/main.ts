@@ -108,11 +108,11 @@ if (!gotLock) {
         // contextBridge 不执行 → 渲染层 window.api 为 undefined（「IPC 调用失败」）。
         // 故显式关闭 sandbox；安全面由 contextIsolation + 无 nodeIntegration + 仅加载本地 file:// 页面保证。
         sandbox: false,
-        // 音乐播放器最小化/切后台不能节流渲染层定时器：人声分离双轨
-        // 同步、扫码轮询、歌词运镜都靠 setTimeout/setInterval，默认
-        // backgroundThrottling 会把它们压到分钟级——后台双轨漂移成
-        // 双声重叠、扫码确认迟迟不落地
-        backgroundThrottling: false,
+        // 3.14 R4 资源占用：默认恢复后台节流（隐藏/最小化时 Chromium 自动降频
+        // 计时器与 rAF，省 CPU/GPU/电量）。少数确有后台精确节奏的场景
+        // （壁纸样机/壁纸窗/桌面歌词可见时主窗被最小化仍要推歌词与频谱、
+        // 扫码轮询进行中）由 syncMainBackgroundThrottling() 动态放开。
+        backgroundThrottling: true,
       },
     })
 
@@ -279,6 +279,26 @@ if (!gotLock) {
 
     // IPC：扫码登录本人账号（0.6.0，替代粘贴 Cookie；粘贴入口保留备选）
     const qrSessions = new Map<AuthPlatform, QrSession>()
+    // ===== 3.14 R4：主窗后台节流动态开关 =====
+    // 默认允许节流；仅在「确有后台精确节奏任务」时临时关闭：
+    // - 壁纸样机/壁纸窗/桌面歌词窗可见：主窗常被最小化，但需按 70~120ms 推歌词/频谱；
+    // - 扫码轮询会话在飞：渲染层 setTimeout 轮询，隐藏时被压到分钟级会扫不到。
+    // 任务结束（窗关/会话清）立即恢复节流，不再全局常开。
+    function syncMainBackgroundThrottling(): void {
+      if (!mainWindow || mainWindow.isDestroyed()) return
+      const visible = (win: BrowserWindow | null): boolean =>
+        Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized())
+      const preciseWork =
+        visible(wallpaperProtoWindow) ||
+        visible(wallpaperWindow) ||
+        visible(desktopLyricsWindow) ||
+        qrSessions.size > 0
+      try {
+        mainWindow.webContents.setBackgroundThrottling(!preciseWork)
+      } catch {
+        // 窗口销毁瞬态：忽略
+      }
+    }
     // 取码序号：连点刷新/自动刷新与手动刷新重叠时，先发后到的旧取码
     // 绝不能覆盖新会话——否则界面显示新码、主进程轮询旧码，用户扫
     // 新码授权后轮询永远等不到，表现为「手机授权后没反应」
@@ -393,6 +413,7 @@ if (!gotLock) {
         // 兜底清旧会话：即使渲染层漏发 cancel，新取码开始时也不保留旧
         // 连接/旧落盘窗口；在飞轮询靠会话身份比对自然作废。
         qrSessions.delete(platform)
+        syncMainBackgroundThrottling()
         try {
           const { session, qrImage, diagnostic } = await startQrLogin(platform)
           // 期间又取了新码/已取消：旧码作废，绝不覆盖当前会话
@@ -401,6 +422,7 @@ if (!gotLock) {
             return { status: 'error', message: '二维码已刷新，请扫最新一张' }
           }
           qrSessions.set(platform, session)
+          syncMainBackgroundThrottling()
           return { status: 'ok', qrImage, diagnostic }
         } catch (err) {
           return { status: 'error', message: err instanceof Error ? err.message : '二维码获取失败，请重试' }
@@ -423,6 +445,7 @@ if (!gotLock) {
           // 链路慢时，授权已完成却被本地提前删会话——「授权了不登录」。
           if (Date.now() - session.createdAt > 10 * 60 * 1000) {
             if (qrSessions.get(platform) === session) qrSessions.delete(platform)
+            syncMainBackgroundThrottling()
             return { state: 'expired', message: '二维码已过期，点刷新重新获取' }
           }
           const outcome = await pollQrLogin(session)
@@ -443,6 +466,7 @@ if (!gotLock) {
           }
           if (outcome.state === 'success' && outcome.cookie) {
             qrSessions.delete(platform)
+            syncMainBackgroundThrottling()
             db.setSetting(cookieKey(platform), outcome.cookie)
             // 成功立即回执、资料后台刷新（见 refreshProfileInBackground）：
             // 旧版在这里 await 基础信息+VIP 探针串行慢链，手机授权后
@@ -465,7 +489,10 @@ if (!gotLock) {
               diagnostic: outcome.diagnostic,
             }
           }
-          if (outcome.state === 'expired' || outcome.state === 'error') qrSessions.delete(platform)
+          if (outcome.state === 'expired' || outcome.state === 'error') {
+            qrSessions.delete(platform)
+            syncMainBackgroundThrottling()
+          }
           return { state: outcome.state, message: outcome.message, diagnostic: outcome.diagnostic }
         })()
         qrPollInFlight.set(platform, { session, promise })
@@ -480,6 +507,7 @@ if (!gotLock) {
     ipcMain.handle(IPC_CHANNELS.AUTH_QR_CANCEL, (_event, platform: AuthPlatform): void => {
       qrStartSeq[platform] += 1
       qrSessions.delete(platform)
+      syncMainBackgroundThrottling()
     })
 
     ipcMain.handle(IPC_CHANNELS.AUTH_STATUS, (): Promise<AuthStatus> => authStatus())
@@ -487,6 +515,7 @@ if (!gotLock) {
     ipcMain.handle(IPC_CHANNELS.AUTH_LOGOUT, (_event, platform: AuthPlatform): Promise<AuthStatus> => {
       qrStartSeq[platform] += 1
       qrSessions.delete(platform)
+      syncMainBackgroundThrottling()
       profileRefreshPending.delete(platform)
       db.setSetting(cookieKey(platform), '')
       db.setSetting(accountKey(platform), '')
@@ -616,11 +645,17 @@ if (!gotLock) {
           contextIsolation: true,
           nodeIntegration: false,
           sandbox: false,
+          backgroundThrottling: true,
         },
       })
       win.setAlwaysOnTop(true, 'screen-saver')
+      win.on('show', syncMainBackgroundThrottling)
+      win.on('hide', syncMainBackgroundThrottling)
+      win.on('minimize', syncMainBackgroundThrottling)
+      win.on('restore', syncMainBackgroundThrottling)
       win.on('closed', () => {
         desktopLyricsWindow = null
+        syncMainBackgroundThrottling()
       })
       const sendLast = () => {
         if (lastDesktopPayload && !win.isDestroyed()) {
@@ -643,9 +678,11 @@ if (!gotLock) {
       if (desktopLyricsWindow && !desktopLyricsWindow.isDestroyed()) {
         desktopLyricsWindow.close()
         desktopLyricsWindow = null
+        syncMainBackgroundThrottling()
         return false
       }
       desktopLyricsWindow = createDesktopLyricsWindow()
+      syncMainBackgroundThrottling()
       return true
     })
 
@@ -688,6 +725,7 @@ if (!gotLock) {
           wallpaperWindow = null
           mainWindow?.show()
           mainWindow?.focus()
+          syncMainBackgroundThrottling()
           return false
         }
         if (!wallpaperWindow || wallpaperWindow.isDestroyed()) {
@@ -707,9 +745,17 @@ if (!gotLock) {
               contextIsolation: true,
               nodeIntegration: false,
               sandbox: false,
+              backgroundThrottling: true,
             },
           })
-          wallpaperWindow.on('closed', () => { wallpaperWindow = null })
+          wallpaperWindow.on('show', syncMainBackgroundThrottling)
+          wallpaperWindow.on('hide', syncMainBackgroundThrottling)
+          wallpaperWindow.on('minimize', syncMainBackgroundThrottling)
+          wallpaperWindow.on('restore', syncMainBackgroundThrottling)
+          wallpaperWindow.on('closed', () => {
+            wallpaperWindow = null
+            syncMainBackgroundThrottling()
+          })
           wallpaperWindow.webContents.once('did-finish-load', () => {
             if (lastDesktopPayload && wallpaperWindow && !wallpaperWindow.isDestroyed()) {
               wallpaperWindow.webContents.send(IPC_CHANNELS.DESKTOP_LYRICS_DATA, lastDesktopPayload)
@@ -726,6 +772,7 @@ if (!gotLock) {
         // 尽量沉到普通窗口之后：失焦 + 主窗最小化，桌面感更强
         mainWindow?.minimize()
         wallpaperWindow.blur()
+        syncMainBackgroundThrottling()
         return true
       },
     )
@@ -736,6 +783,7 @@ if (!gotLock) {
         wallpaperWindow = null
         mainWindow?.show()
         mainWindow?.focus()
+        syncMainBackgroundThrottling()
       }
       mainWindow?.webContents.send(IPC_CHANNELS.WALLPAPER_COMMAND_DATA, command)
     })
@@ -766,6 +814,7 @@ if (!gotLock) {
 
     function syncWallpaperProtoVisibility(): void {
       const active = wallpaperProtoActive(wallpaperProtoWindow)
+      syncMainBackgroundThrottling()
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send(IPC_CHANNELS.WALLPAPER_PROTO_VIEW_STATE, active)
       }
@@ -843,6 +892,7 @@ if (!gotLock) {
           mainWindow.webContents.send(IPC_CHANNELS.WALLPAPER_PROTO_COMMAND_DATA, 'exit')
         }
         restoreMainWindowAfterProto()
+        syncMainBackgroundThrottling()
       })
       if (process.env.VITE_DEV_SERVER_URL) {
         void win.loadURL(`${process.env.VITE_DEV_SERVER_URL}#wallpaper-proto`)
@@ -862,6 +912,7 @@ if (!gotLock) {
           mainWindow.webContents.send(IPC_CHANNELS.WALLPAPER_PROTO_VIEW_STATE, false)
         }
         restoreMainWindowAfterProto()
+        syncMainBackgroundThrottling()
         return false
       }
       if (!wallpaperProtoWindow || wallpaperProtoWindow.isDestroyed()) {
@@ -873,6 +924,7 @@ if (!gotLock) {
       if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isMinimized()) {
         mainWindow.minimize()
       }
+      syncMainBackgroundThrottling()
       return true
     })
 
@@ -898,6 +950,7 @@ if (!gotLock) {
         const win = wallpaperProtoWindow
         wallpaperProtoWindow = null
         if (win && !win.isDestroyed()) win.close()
+        syncMainBackgroundThrottling()
         return
       }
       if (mainWindow && !mainWindow.isDestroyed()) {

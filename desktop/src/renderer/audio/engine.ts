@@ -148,12 +148,18 @@ export function getAnalyser(): AnalyserNode | null {
   return analyser
 }
 
-/** 拉一份当前 FFT 频谱（0..255，按调用方需求取前 N 个 bin） */
+/** 拉一份当前 FFT 频谱（0..255，按调用方需求取前 N 个 bin）。
+ *  资源占用 R2：复用同一块 Uint8Array 与 subarray 视图，每帧零分配。
+ *  返回的是共享只读视图：调用方必须立即消费，不得跨帧持有或修改。 */
+let spectrumBuffer: Uint8Array | null = null
+const EMPTY_SPECTRUM = new Uint8Array(1024)
 export function getSpectrum(bins: number): Uint8Array {
-  if (!analyser) return new Uint8Array(bins)
-  const data = new Uint8Array(analyser.frequencyBinCount)
-  analyser.getByteFrequencyData(data)
-  return data.slice(0, Math.min(bins, data.length))
+  const want = Math.max(0, Math.floor(Number(bins) || 0))
+  if (!analyser) return EMPTY_SPECTRUM.subarray(0, Math.min(want, EMPTY_SPECTRUM.length))
+  const binCount = analyser.frequencyBinCount
+  if (!spectrumBuffer || spectrumBuffer.length !== binCount) spectrumBuffer = new Uint8Array(binCount)
+  analyser.getByteFrequencyData(spectrumBuffer)
+  return spectrumBuffer.subarray(0, Math.min(want, binCount))
 }
 
 /** 应用启动时调用一次（App.vue onMounted） */

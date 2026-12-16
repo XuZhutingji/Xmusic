@@ -240,3 +240,19 @@ body[data-custom-preset="stage"]::after{
   background:radial-gradient(55% 40% at 8% 0%,rgba(232,121,198,.40),transparent 65%),
     radial-gradient(55% 40% at 92% 100%,rgba(90,140,255,.40),transparent 65%),
     radial-gradient(120% 90% at 50% 45%,transparent 48%,rgba(5,4,18,.62))}
+
+/* ===== 3.14 资源占用 R5：backdrop-filter 残留大面积处收敛 =====
+   核对结论（静态代码层，待真机 DevTools 确认）：
+   - 常驻胶囊/面板/弹窗/抽屉/命令/菜单/全屏 mask 已被本文件上方规则置 none 或 4~5px；
+     ControlPanel/CommandPalette/TopCapsule/PlayerBar 等组件里仍留有被覆盖的死声明，
+     本轮一并从组件样式删除（纯维护，无视觉变化）。
+   - .viz-panel 此前漏在面板实底化名单外（仍在 .ui-themed 下生效 blur(20px)），
+     并入统一实底，与其它面板同规则。
+   - 盲盒全屏纱幕 .bb-veil 的 blur(9px) 是主窗残留最大面积的一处，半径收到 5px
+     （压暗渐变的层次/构图不变，仅降低整屏重采样成本；验收时请与旧版并排核对）。
+   五套定版播放页（NowPlayingView.vue）未动；p2 起雾玻璃 FogGlass.vue 未动。 */
+.ui-themed .viz-panel{
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+  background:var(--ui-surface),linear-gradient(color-mix(in srgb,var(--cover-deep,#0b0f16) 95%,transparent),color-mix(in srgb,var(--cover-deep,#0b0f16) 95%,transparent))!important}
+.ui-themed.pack-misthand .viz-panel{
+  background:var(--ui-surface),linear-gradient(rgba(246,248,246,.96),rgba(246,248,246,.96))!important}

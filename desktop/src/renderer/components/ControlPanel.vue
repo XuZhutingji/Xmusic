@@ -335,9 +335,6 @@ function cycleLyrics() {
   place-items: center;
   border-radius: 50%;
   border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.14));
-  
-  backdrop-filter: blur(22px) saturate(1.15);
-  -webkit-backdrop-filter: blur(22px) saturate(1.15);
   color: var(--text-1);
   cursor: pointer;
   /* 半藏右缘 peek：静止退后，hover 滑出浮起 */
@@ -378,10 +375,6 @@ function cycleLyrics() {
   display: flex;
   flex-direction: column;
 
-  
-  backdrop-filter: blur(40px) saturate(1.25);
-  -webkit-backdrop-filter: blur(40px) saturate(1.25);
-  
   transform-origin: calc(100% - 24px) calc(100% + 36px);
   overflow: hidden;
 }
@@ -552,7 +545,6 @@ function cycleLyrics() {
   border-radius: 24px;
   border: 1px solid var(--ui-line, rgba(255,255,255,.14));
   background: var(--ui-surface, linear-gradient(168deg, rgba(24,31,43,.97), rgba(13,18,27,.98) 58%));
-  backdrop-filter: blur(36px) saturate(1.1); -webkit-backdrop-filter: blur(36px) saturate(1.1);
   box-shadow: var(--ui-shadow, 0 36px 90px rgba(0,0,0,.66), inset 0 1px 0 rgba(255,255,255,.1));
 }
 .cp-tabs { gap: 4px; padding: 14px 14px 10px; background: color-mix(in srgb,var(--ui-ink,#f4f6f5) 3%,transparent);

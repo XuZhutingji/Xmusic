@@ -12,6 +12,7 @@ import { makeRng } from './geometry'
 import type { VizTheme } from './themes'
 import { VIZ_THEMES, sampleGradient } from './themes'
 import type { VizHandle } from './scene'
+import { VIZ_FRAME_MS, VIZ_LOW_POWER_FRAME_MS, pickVizPixelRatio } from './budget'
 
 const FALLBACK_COUNT = 2000
 
@@ -63,11 +64,13 @@ export class Canvas2DViz implements VizHandle {
   start(): void {
     if (this.running) return
     this.running = true
+    this.lastFrameAt = 0
     const loop = (time: number) => {
       if (!this.running) return
       this.rafId = requestAnimationFrame(loop)
-      // 失焦降帧（资源占用）：~15fps 渲染，隐藏时由外层直接 stop
-      if (this.lowPower && this.lastFrameAt && time - this.lastFrameAt < 66) return
+      // 帧率门控（资源占用 R1）：常规 30fps 上限，失焦 ~15fps；隐藏时由外层直接 stop
+      const minInterval = this.lowPower ? VIZ_LOW_POWER_FRAME_MS : VIZ_FRAME_MS
+      if (this.lastFrameAt && time - this.lastFrameAt < minInterval) return
       this.lastFrameAt = time
       this.frame()
     }
@@ -108,9 +111,9 @@ export class Canvas2DViz implements VizHandle {
   }
 
   resize(): void {
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5)
     const w = this.canvas.clientWidth || window.innerWidth
     const h = this.canvas.clientHeight || window.innerHeight
+    const dpr = pickVizPixelRatio(w, h, window.devicePixelRatio || 1)
     this.canvas.width = Math.round(w * dpr)
     this.canvas.height = Math.round(h * dpr)
   }
