@@ -1146,9 +1146,22 @@ interface FoliaCell { key: number; song: Song; col: number; row: number; dim: nu
    竖屏 8→6 列），中央卡 hole 相应收为 3×2 / 2×2 保持比例协调 */
 /* p3 排太满：整墙格子从竖屏 6×11 / 横屏 11×6 降到 5×9 / 8×6（约减 1/3），
    格子放大、墙不再密不透风；中央 hole 仍 2×2 保持小播放器份量。 */
-const foliaGeom = computed(() => isLandscape.value
-  ? { cols: 8, rows: 6, left: -22, top: -30, w: 148, h: 156, holeC: 2, holeR: 2, hole0: { col: 3, row: 2 } }
-  : { cols: 5, rows: 9, left: -30, top: -36, w: 160, h: 174, holeC: 2, holeR: 2, hole0: { col: 2, row: 3 } })
+/* 三套墙包共用挤开机制、但几何必须真不同（序 2026-12-16 反馈主页只剩
+   两种/风格包重复）：slant 格大而疏、中央卡更宽；rhythm 保持已认可的
+   5×9 规则拼贴；bravais 格小而密、中央卡竖长。切包 watch 已 resetWallHome，
+   hole/pan 按新几何重算。 */
+const foliaGeom = computed(() => {
+  const land = isLandscape.value
+  if (stylePack.value === 'slant') return land
+    ? { cols: 7, rows: 5, left: -18, top: -24, w: 136, h: 148, holeC: 2, holeR: 2, hole0: { col: 2, row: 1 } }
+    : { cols: 4, rows: 7, left: -22, top: -27, w: 144, h: 154, holeC: 2, holeR: 2, hole0: { col: 1, row: 2 } }
+  if (stylePack.value === 'bravais') return land
+    ? { cols: 10, rows: 7, left: -26, top: -34, w: 152, h: 168, holeC: 3, holeR: 3, hole0: { col: 3, row: 2 } }
+    : { cols: 6, rows: 10, left: -34, top: -40, w: 168, h: 180, holeC: 2, holeR: 3, hole0: { col: 2, row: 3 } }
+  return land
+    ? { cols: 8, rows: 6, left: -22, top: -30, w: 148, h: 156, holeC: 2, holeR: 2, hole0: { col: 3, row: 2 } }
+    : { cols: 5, rows: 9, left: -30, top: -36, w: 160, h: 174, holeC: 2, holeR: 2, hole0: { col: 2, row: 3 } }
+})
 const foliaCells = computed<FoliaCell[]>(() => {
   const { cols, rows } = foliaGeom.value
   const list = wallTracks.value
@@ -5605,6 +5618,22 @@ onMounted(() => {
   font-weight:900;font-style:italic;letter-spacing:-.01em}
 .folia-home.genre-melancholy .folia-title{font-weight:500;letter-spacing:.16em}
 .folia-home.genre-electronic .folia-title{letter-spacing:.06em}
+/* 三套墙包格面处理真拉开（几何见 foliaGeom）：slant 斜切格+左对齐大标题；
+   bravais 无字磁贴墙、格面不压暗只靠黑缝，中央卡直角无圆角；
+   rhythm 保持规则拼贴+曲风压暗原样。 */
+.app.pack-slant .folia-cell .cover-fill,.app.pack-slant .folia-cell .cell-fallback{
+  clip-path:polygon(0 0,100% 0,92% 100%,0 100%)}
+.app.pack-slant .folia-cell::after{clip-path:polygon(0 0,100% 0,92% 100%,0 100%)}
+.app.pack-slant .folia-title{font-style:italic;font-weight:900;transform:skewX(-6deg);transform-origin:0 100%}
+.app.pack-slant .folia-central{border-radius:2px}
+.app.pack-bravais .folia-cell-title{display:none}
+.app.pack-bravais .folia-cell.dim-0::after{opacity:.04}
+.app.pack-bravais .folia-cell.dim-1::after{opacity:.14}
+.app.pack-bravais .folia-cell.dim-2::after{opacity:.26}
+.app.pack-bravais .folia-cell.dim-3::after{opacity:.4}
+.app.pack-bravais .folia-central{border-radius:0}
+.app.pack-bravais .folia-title{font-weight:900;letter-spacing:-.01em}
+.app.view-home.pack-slant .capsule,.app.view-home.pack-bravais .capsule{display:none!important}
 
 /* ---- 播放页 Folia 沉浸 + 曲风形态 ---- */
 .app.pack-rhythm.view-now .bg-layer.front{opacity:.46}
