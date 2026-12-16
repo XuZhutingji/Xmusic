@@ -2,6 +2,12 @@
 
 新决定追加在最上面，写日期和依据；拿不准的标注「待用户确认」。
 
+## 2026-12-16 三端签名方案（待确认）
+- Windows：安装包暂**不签名**，用户安装时可能遇到 SmartScreen 警告，需手动「仍要运行」；后续是否购买代码签名证书待用户确认。
+- iOS：Release 走**自签名**（个人/团队 Apple ID），免费证书 7 天过期需重装；是否加入 Apple Developer Program（$99/年）换正式分发待用户确认。CI 产出的是未签名 IPA，按 README-ios 用本地 Apple ID 签名安装。
+- Android：签名用本地 **keystore**，该 keystore（含密码/key 别名）**不进仓库**，仅本地保管；丢失后无法对既有安装做覆盖升级，是否另做备份待用户确认。
+- 以上三项均待用户确认后再定稿，确认前不引入任何证书/密钥文件到仓库。
+
 ## 2026-12-16 音频分离模型分发与运行边界（Codex，待 Muse/用户确认）
 - 默认模型沿用已认可的 UVR-MDX-NET-Voc_FT.onnx（MDX-Net），不回退中/侧声道伪分离。来源：`https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Voc_FT.onnx`；准确体积 66,762,490 bytes（约 63.7 MiB）；SHA-256 `534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111`。UVR 官方声明按 MIT 使用并须署名 Ultimate Vocal Remover / Anjok07 / aufr33 及 MDX-Net（KUIELab）；运行时 onnxruntime-web 也是 MIT。Demucs 权重声明仅供科研，不采用。
 - 体积边界：模型与整首分离 WAV 都不进 git、不进安装包；模型首用下载到 `userData/models`，流式写 `.part`，SHA-256 通过后原子改名；结果缓存仍在 `userData/separations`。下载在主进程后台，带进度和取消；推理在渲染层 module Web Worker（ORT WebGPU 优先、WASM 兜底），worker 可终止取消。
