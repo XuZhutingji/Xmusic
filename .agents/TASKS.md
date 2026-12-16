@@ -17,6 +17,7 @@
 ## 待合并
 
 ## 待验收
+- [ ] desktop UI 去繁与资源占用（Windows 先行）：顶胶囊搜索文字收进 hover、频谱/背景动画隐藏停帧+失焦降帧、运镜/粒子地形/圆环光标同规则——代码层已改，待真机验证（负责人：Codex，分支：codex/3.14-uideclutter）
 - [ ] desktop 审计修复：搜索权益透传 / 超时取消 / 扫码会话与 UX 加固 / 纯函数断言——代码层已改，待真机验收（负责人：Codex，分支：codex/3.14-audit-fix）
 - [ ] Windows 性能优化：搜索慢/QQ 0 首修复——代码层已改，待真机验收（负责人：Codex，分支：codex/3.14-search-fix）
 - [ ] PC UI 硬编码颜色收口为变量 + 低风险去繁（负责人：DeepSeek，分支：deepseek/3.14-batch；代码层已改、待真机验证，待 Muse 验收，不合并 main）

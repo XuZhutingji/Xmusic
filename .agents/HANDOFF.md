@@ -1,4 +1,4 @@
-# 交接记录
+﻿# 交接记录
 
 最新在最上面。格式见 TEAM.md「交接」一节。
 
@@ -8,6 +8,12 @@
 - 怎么测的 / 结果：静态审计 + 文档回读（git show 核对第二轮修复提交 1723448、Grep 核对当前代码行号、grep 标题结构与 6s/8s 保留）；未做真机验证。
 - 没验证的：G 节九项全部待真机/构建脚本验收（G9 断言脚本本轮未跑）；H 节样机机制未核实、样机未产出，全部不判过；资源审计所有性能结论待真机采样数据。
 - 风险与下一步：请 Claude/Muse 先核对 diff 与行号锚点，真机按 G/H 执行后判过；R1/R3/R4 性能改动与 P3 guid 均属设计取舍，待 Muse/用户确认后再动，且不与五套定版/p2 雾玻璃视觉冲突。分支 workbuddy/3.14-accept2 待验收合并，不自行合 main、不 push。
+## 2026-12-16 Codex UI 去繁与资源占用（Windows 先行）
+- 改了什么：①顶胶囊「搜索歌曲」文字默认收起只留图标、hover/聚焦展开，静止透明度 0.62→0.74 保对比度；常驻三控件+盲盒入口已有 chromeIdle 自动隐藏（播放页 3.5s/主页 5s，鼠标/滚轮/按键唤醒），本轮只复核未改。②新增 windowActivity 全局状态：窗口隐藏/最小化/遮挡→频谱（three.js 与 2D 兜底）直接停帧、运镜 rAF 停、粒子地形停、圆环光标循环停、流体光斑 CSS 动画暂停；窗口失焦→频谱降 ~15fps、粒子地形降 ~20fps；回焦/回显全部自动恢复。音频双轨同步 250ms 定时器保留（后台播放必需）。
+- 动了哪些文件：desktop/src/renderer/composables/useWindowActivity.ts（新）、components/{VizBackground,FluidBackground,ParticleTerrain,RingCursor,NowPlayingView,TopCapsule}.vue、viz/{scene,fallback2d}.ts；.agents/{TASKS,HANDOFF}.md、status/codex.md。未动搜索/起播链路（无新增扇出请求）、未动五套定版播放页形态、未动 p2 雾玻璃实现。
+- 怎么测的 / 结果：npm run typecheck:electron、typecheck:renderer、build:electron、test:audit-pure（11/11 PASS）全过；git diff 核对仅上述文件。
+- 没验证的：Electron 真机窗口最小化/遮挡/失焦的实际帧率与恢复、顶胶囊 hover 展开手感、五套风格包逐屏对比度截图核对；一律按「代码层已改，待验证」记。
+- 风险与下一步：失焦降帧后歌词/频谱静止感更强属预期；等待 Claude 验收后 Muse 合并，Codex 不自行合 main。
 
 ## 2026-12-16 Codex desktop 审计修复
 - 改了什么：搜索结果透传 isPaid/unavailable 到 SearchSong/UI 并加 VIP/下架徽标（不静默删除 VIP）；searchAll 超时把 AbortSignal 透传到 QQ/网易云搜索、直链解析和探针，探针首块定时器已清理；扫码诊断脱敏疑似凭据整值打码；expired/error 关面板/切平台与取码开始都清旧 QR 会话；success 无 cookie 返回 error 不假成功并保留会话；loading/expired/error 清空旧二维码；同步歌单 UI 限勾 50 个并提示分批；desktop/HANDOFF.md 去掉酷我漂移并按代码改时长闸门；新增不联网 dist-electron 断言脚本。QQ guid 持久化按 P3 评估暂不改，结论写入 DECISIONS.md。

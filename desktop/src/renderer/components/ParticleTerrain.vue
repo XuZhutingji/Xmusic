@@ -5,12 +5,16 @@
  * 性能兜底：粒子数按设备像素比与帧耗时自适应降级，reduced-motion 静止一帧。
  */
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { windowActivity } from '../composables/useWindowActivity'
 const props = defineProps<{ accent: string; playing: boolean; progress: number; voxel?: boolean }>()
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 let raf = 0
 let cols = 72
 let rows = 30
 let slowFrames = 0
+/* 资源占用：窗口隐藏/最小化 → 停帧；失焦 → ~20fps 降帧；回焦恢复满帧 */
+let lowPower = false
+let lastFrameAt = 0
 
 function hexRgb(hex: string): [number, number, number] {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim())
@@ -68,6 +72,8 @@ function draw(t: number) {
 }
 
 function loop(t: number) {
+  if (lowPower && lastFrameAt && t - lastFrameAt < 50) { raf = requestAnimationFrame(loop); return }
+  lastFrameAt = t
   const start = performance.now()
   draw(t)
   const cost = performance.now() - start
@@ -90,10 +96,26 @@ onMounted(() => {
   resize()
   window.addEventListener('resize', resize)
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) draw(1200)
-  else raf = requestAnimationFrame(loop)
+  else if (!windowActivity.hidden.value) {
+    lowPower = !windowActivity.focused.value
+    raf = requestAnimationFrame(loop)
+  }
 })
 onBeforeUnmount(() => { cancelAnimationFrame(raf); window.removeEventListener('resize', resize) })
 watch(() => props.accent, () => draw(performance.now()))
+watch(
+  () => [windowActivity.hidden.value, windowActivity.focused.value] as const,
+  ([hidden]) => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    if (hidden) {
+      if (raf) { cancelAnimationFrame(raf); raf = 0 }
+      return
+    }
+    lowPower = !windowActivity.focused.value
+    lastFrameAt = 0
+    if (!raf) raf = requestAnimationFrame(loop)
+  },
+)
 </script>
 
 <template>

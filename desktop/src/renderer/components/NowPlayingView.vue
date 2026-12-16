@@ -31,6 +31,7 @@ import {
   type LyricsModeId,
 } from '../lyricsModes'
 import { useCoverColor } from '../composables/useCoverColor'
+import { windowActivity } from '../composables/useWindowActivity'
 import { inferGenreMood, type GenreMoodId } from '../genreMood'
 import { formatMs } from '../utils/time'
 import type { LyricsLine } from '../../shared/ipc'
@@ -503,6 +504,14 @@ let camLast = 0
 let viewW = window.innerWidth
 let viewH = window.innerHeight
 function onCamResize() { viewW = window.innerWidth; viewH = window.innerHeight }
+function startCam() {
+  if (camRaf || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  camRaf = requestAnimationFrame(camTick)
+}
+function stopCam() {
+  cancelAnimationFrame(camRaf)
+  camRaf = 0
+}
 function camTick(now: number) {
   camRaf = requestAnimationFrame(camTick)
   if (document.hidden) { camLast = now; return }
@@ -797,13 +806,16 @@ onMounted(() => {
   posStampMs = playerStore.positionMs
   posStamp = performance.now()
   window.addEventListener('resize', onCamResize)
-  if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    camRaf = requestAnimationFrame(camTick)
-  }
+  // 资源占用：窗口隐藏/最小化时停运镜循环，回显自动恢复
+  if (!windowActivity.hidden.value) startCam()
+  watch(() => windowActivity.hidden.value, (hidden) => {
+    if (hidden) stopCam()
+    else startCam()
+  })
 })
 
 onBeforeUnmount(() => {
-  cancelAnimationFrame(camRaf)
+  stopCam()
   window.removeEventListener('resize', onCamResize)
   if (leavingTimer) clearTimeout(leavingTimer)
   if (modeToastTimer) clearTimeout(modeToastTimer)
