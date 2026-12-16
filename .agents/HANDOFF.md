@@ -2,6 +2,15 @@
 
 最新在最上面。格式见 TEAM.md「交接」一节。
 
+## 2026-12-16 CodeBuddy GitHub Actions iOS/安卓 workflow 触发核查（只读）
+- 改了什么：仅追加本交接条目，未改任何代码 / CI 配置 / 业务文件。
+- 动了哪些文件：`.agents/HANDOFF.md`。未动 `.github/workflows/*`、`ios-app/`、`desktop/`。
+- 怎么测的 / 结果：GitHub 网页只读核查 Actions（本机 `gh` 未登录，未用 CLI）。
+  - 安卓 `Build Android APK (debug)`（ubuntu-latest）：最近两次均**成功**——#2 commit `ed78c60`（1m57s）、#1 commit `18f659b`（2m1s）。触发与链路健康。
+  - iOS `Build iOS IPA (unsigned)`（macos-14）：push 触发正常，但**从未成功**。最新 #47 commit `ed78c60` **cancelled**（2s），关键日志行：`The configuration 'macos-14-arm64-us-default' is not supported`；#45 commit `bce1049` **failed**（15m2s），关键日志行：`The job was not acquired by Runner of type hosted even after multiple attempts` / `Internal server error. Correlation ID: 5b008975-b65b-436e-a5e3-550fec2e9981` / `Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.`。#46 commit `18f659b` 同为 cancelled（2s）；#44–#25 全部 failed。
+- 没验证的：未复跑 workflow、未读逐 step 全文日志（仅取状态与 annotations）、未下载/检查产物；gh 因未登录未用。
+- 风险与下一步：iOS 失败发生在 runner 获取层（runner 配置不被支持 / 内部错误 / arm64 容量不足），非构建脚本编译错误；需仓库主人确认 macos-14 runner 可用性（换 macos-13/intel 或指定可用标签）后再判。安卓完工可用。本轮只读，无代码改动；分支 `workbuddy/3.14-ci-2`，未合 main、未 push。
+
 ## 2026-12-16 DeepSeek 手机端同步批量（stylePacks 对齐 / 方向布局 / 返回点击；deepseek/3.14-mobile-sync）
 - 改了什么：
   - **stylePacks 定义层对齐 PC + 整套切换**：`ios-app/src/stylePacks.ts` 补齐 `home`/`playing`/`themeId`/`homeView`/`lyricsMode`/`lyricsPool` 与 `LyricsModeId`/`ThemeId`/`HomeView` 类型、`stylePackDef`、`pickPackLyricsMode`；五套 id/名称/元数据与 `desktop/src/renderer/stylePacks.ts` 逐字段一致（脚本比对 PASS）。`App.vue` 用 `packDef/packHomeView/isWallHome/packLyricsMode` 真驱动：`homeView:'wall'` 的 slant/rhythm/bravais 统一走拼贴墙（slant 斜切格+白强调、bravais 磁贴格+封面色、rhythm 曲风墙；bravais 不再是「回退为 rhythm 式」的轮播），carousel 的 misthand 恢复拍立得白框、free 恢复取景框虚线；播放页模板分支与逐字版式消费 `lyricsMode/lyricsPool`（bravais 按歌哈希在 poster/immersive 间变、每 4 行换副版式），`themeId` 落到 `theme-*` class/data 属性，不再只是换色。
