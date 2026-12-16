@@ -126,10 +126,9 @@
 .ui-themed.pack-misthand .top-capsule,.ui-themed.pack-misthand .player-capsule,
 .ui-themed.pack-misthand .panel-fab,.ui-themed.pack-misthand .blind-entry{
   background:var(--ui-surface),linear-gradient(rgba(246,248,246,.94),rgba(246,248,246,.94))!important}
-.ui-themed .panel-fab.is-open{background:#f4f6f5!important;color:#14181d!important}
-.ui-themed.pack-misthand .panel-fab.is-open{background:#191a1e!important;color:#f4f6f5!important}
+.ui-themed .panel-fab.is-open{background:var(--ui-invert-bg,#f4f6f5)!important;color:var(--ui-invert-ink,#14181d)!important}
 .pack-flash{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
-  background:rgba(8,11,16,.92)!important}
+  background:var(--bg-panel,rgba(8,11,16,.92))!important}
 /* 顶胶囊分段/搜索雾面伪层不再自带模糊 */
 .ui-themed .top-capsule .tc-seg,.ui-themed .search-panel::before{
   backdrop-filter:none!important;-webkit-backdrop-filter:none!important}

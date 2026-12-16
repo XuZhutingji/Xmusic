@@ -316,7 +316,7 @@ function cycleLyrics() {
   display: grid;
   place-items: center;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.14));
   
   backdrop-filter: blur(22px) saturate(1.15);
   -webkit-backdrop-filter: blur(22px) saturate(1.15);
@@ -333,14 +333,14 @@ function cycleLyrics() {
   opacity: 1;
   transform: translateX(0);
   color: var(--text-0);
-  background: rgba(14, 19, 27, 0.85);
+  background: color-mix(in srgb, var(--cover-deep, #0e131b) 85%, transparent);
 }
 .panel-fab:active { transform: translateX(0) scale(0.94); }
 .panel-fab.is-open {
   opacity: 1;
   transform: translateX(0);
-  background: rgba(244, 246, 245, 0.95);
-  color: #14181d;
+  background: var(--ui-invert-bg, rgba(244, 246, 245, 0.95));
+  color: var(--ui-invert-ink, #14181d);
   border-color: transparent;
 }
 .panel-fab svg { width: 19px; height: 19px; display: block; }
@@ -438,8 +438,8 @@ function cycleLyrics() {
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
-.cp-row:hover { background: rgba(255, 255, 255, 0.05); color: var(--text-0); }
-.cp-row.is-current { background: rgba(255, 255, 255, 0.08); color: var(--text-0); }
+.cp-row:hover { background: color-mix(in srgb, var(--cover-accent, #e879c6) 10%, transparent); color: var(--ui-ink, var(--text-0)); }
+.cp-row.is-current { background: color-mix(in srgb, var(--cover-accent, #e879c6) 18%, transparent); color: var(--ui-ink, var(--text-0)); }
 .cp-row-no { font-size: 10.5px; color: var(--text-3); font-variant-numeric: tabular-nums; width: 18px; flex-shrink: 0; }
 .cp-row-cover { width: 36px; height: 36px; border-radius: 8px; object-fit: cover; flex-shrink: 0; background: var(--bg-2); }
 .cp-row-cover--empty { display: grid; place-items: center; font-family: var(--font-serif);  }
@@ -462,7 +462,7 @@ function cycleLyrics() {
   gap: 10px;
   width: 100%;
   
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.07));
 
   color: var(--text-1);
   text-align: left;
@@ -471,13 +471,13 @@ function cycleLyrics() {
   transition: background var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard),
     transform var(--dur-fast) var(--ease-out);
 }
-.cp-pack:hover { background: rgba(255, 255, 255, 0.06); color: var(--text-0); }
+.cp-pack:hover { background: color-mix(in srgb, var(--cover-accent, #e879c6) 12%, transparent); color: var(--ui-ink, var(--text-0)); }
 .cp-pack:active { transform: scale(0.985); }
 .cp-pack.is-on {   color: var(--text-0); }
 .cp-pack-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .cp-pack-meta b { font-weight: 500; font-size: 14px; letter-spacing: 0.04em; }
 .cp-pack-meta i { font-style: normal; font-size: 11.5px; color: var(--text-2); line-height: 1.5; }
-.cp-pack-on { font-size: 10.5px; letter-spacing: 0.14em; color: var(--text-0); border: 1px solid rgba(255,255,255,.35); padding: 2px 8px; border-radius: 999px; }
+.cp-pack-on { font-size: 10.5px; letter-spacing: 0.14em; color: var(--ui-ink, var(--text-0)); border: 1px solid color-mix(in srgb, var(--ui-ink, #f4f6f5) 35%, transparent); padding: 2px 8px; border-radius: 999px; }
 
 .cp-action {
   display: flex;
@@ -494,7 +494,7 @@ function cycleLyrics() {
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
-.cp-action:hover:not(:disabled) { background: rgba(255, 255, 255, 0.05); color: var(--text-0); }
+.cp-action:hover:not(:disabled) { background: color-mix(in srgb, var(--cover-accent, #e879c6) 10%, transparent); color: var(--ui-ink, var(--text-0)); }
 .cp-action:disabled { opacity: 0.45; cursor: wait; }
 
 .cp-toggle {
@@ -508,7 +508,7 @@ function cycleLyrics() {
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-standard);
 }
-.cp-toggle:hover { background: rgba(255, 255, 255, 0.05); }
+.cp-toggle:hover { background: color-mix(in srgb, var(--cover-accent, #e879c6) 10%, transparent); }
 .cp-toggle input { accent-color: var(--accent-strong); width: 15px; height: 15px; cursor: pointer; }
 
 .cp-toast {
@@ -532,52 +532,55 @@ function cycleLyrics() {
 .control-panel {
   width: min(384px, calc(100vw - 36px));
   border-radius: 24px;
-  border: 1px solid rgba(255,255,255,.14);
-  background: linear-gradient(168deg, rgba(24,31,43,.97), rgba(13,18,27,.98) 58%);
+  border: 1px solid var(--ui-line, rgba(255,255,255,.14));
+  background: var(--ui-surface, linear-gradient(168deg, rgba(24,31,43,.97), rgba(13,18,27,.98) 58%));
   backdrop-filter: blur(36px) saturate(1.1); -webkit-backdrop-filter: blur(36px) saturate(1.1);
-  box-shadow: 0 36px 90px rgba(0,0,0,.66), inset 0 1px 0 rgba(255,255,255,.1);
+  box-shadow: var(--ui-shadow, 0 36px 90px rgba(0,0,0,.66), inset 0 1px 0 rgba(255,255,255,.1));
 }
-.cp-tabs { gap: 4px; padding: 14px 14px 10px; background: rgba(255,255,255,.03);
-  border-bottom: 1px solid rgba(255,255,255,.09); }
-.cp-tab { height: 32px; font-size: 12.5px; color: rgba(238,243,248,.62); }
-.cp-tab:hover { color: #fff; background: rgba(255,255,255,.07); }
-.cp-tab.is-on { color: #14181d; background: #f2f5f3; font-weight: 600;
+.cp-tabs { gap: 4px; padding: 14px 14px 10px; background: color-mix(in srgb,var(--ui-ink,#f4f6f5) 3%,transparent);
+  border-bottom: 1px solid var(--ui-line, rgba(255,255,255,.09)); }
+.cp-tab { height: 32px; font-size: 12.5px; color: var(--ui-sub, rgba(238,243,248,.62)); }
+.cp-tab:hover { color: var(--ui-ink, #fff); background: color-mix(in srgb,var(--cover-accent,#e879c6) 12%,transparent); }
+.cp-tab.is-on { color: var(--ui-invert-ink, #14181d); background: var(--ui-invert-bg, #f2f5f3); font-weight: 600;
   box-shadow: 0 4px 14px rgba(0,0,0,.35); }
 .cp-body { padding: 16px 14px 18px; }
 .cp-section { gap: 4px; }
 .cp-head { margin: 4px 8px 10px; font-size: 11px; font-weight: 700; letter-spacing: .22em;
-  color: rgba(238,243,248,.52); text-transform: none; }
+  color: var(--ui-sub, rgba(238,243,248,.52)); text-transform: none; }
 .cp-head::after { content: ''; flex: 1; height: 1px; margin-left: 12px;
    }
 .cp-head--sub { margin-top: 22px; }
 .cp-head .cp-mini-btn { order: 2; margin-left: 10px; }
 .cp-action, .cp-toggle, .cp-row {
-  padding: 12px 13px; border-radius: 14px; font-size: 13.5px; color: rgba(242,246,250,.92);
-  background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.055);
+  padding: 12px 13px; border-radius: 14px; font-size: 13.5px; color: var(--ui-ink, rgba(242,246,250,.92));
+  background: color-mix(in srgb,var(--ui-ink,#f4f6f5) 4%,transparent);
+  border: 1px solid var(--ui-line, rgba(255,255,255,.055));
 }
 .cp-action:hover:not(:disabled), .cp-toggle:hover, .cp-row:hover {
-  background: rgba(255,255,255,.085); color: #fff; border-color: rgba(255,255,255,.1); }
+  background: color-mix(in srgb,var(--cover-accent,#e879c6) 12%,transparent);
+  color: var(--ui-ink, #fff); border-color: var(--ui-line, rgba(255,255,255,.1)); }
 .cp-action svg { width: 30px; height: 30px; padding: 7px; box-sizing: border-box; flex-shrink: 0;
-  border-radius: 10px; background: rgba(255,255,255,.09);  }
-.cp-pack { padding: 15px 16px; border-radius: 16px; background: rgba(255,255,255,.045);
-  border-color: rgba(255,255,255,.08); margin-bottom: 8px; }
+  border-radius: 10px; background: color-mix(in srgb,var(--ui-ink,#f4f6f5) 9%,transparent);  }
+.cp-pack { padding: 15px 16px; border-radius: 16px; background: color-mix(in srgb,var(--ui-ink,#f4f6f5) 4%,transparent);
+  border-color: var(--ui-line, rgba(255,255,255,.08)); margin-bottom: 8px; }
 
 /* toggle 开关：原生 checkbox 重绘 */
 .cp-toggle input[type="checkbox"] {
   appearance: none; -webkit-appearance: none; width: 46px; height: 27px; flex-shrink: 0;
-  border-radius: 999px; background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.14);
+  border-radius: 999px; background: color-mix(in srgb,var(--ui-ink,#f4f6f5) 16%,transparent);
+  border: 1px solid var(--ui-line, rgba(255,255,255,.14));
   position: relative; cursor: pointer; transition: background .32s var(--ease-out); margin: 0;
 }
 .cp-toggle input[type="checkbox"]::after {
   content: ''; position: absolute; top: 2px; left: 2px; width: 21px; height: 21px; border-radius: 50%;
-  background: #f4f6f5; box-shadow: 0 2px 8px rgba(0,0,0,.45);
+  background: var(--ui-ink, #f4f6f5); box-shadow: 0 2px 8px rgba(0,0,0,.45);
   transition: transform .32s var(--ease-out);
 }
 
 .cp-toggle input[type="checkbox"]:checked::after { transform: translateX(19px); }
-.cp-toggle input[type="checkbox"]:focus-visible { outline: 2px solid rgba(168,184,173,.8); outline-offset: 2px; }
-.cp-toast {  border: 1px solid rgba(255,255,255,.12); }
-.panel-fab { background: rgba(16,22,32,.92); border-color: rgba(255,255,255,.16); }
+.cp-toggle input[type="checkbox"]:focus-visible { outline: 2px solid var(--cover-accent, rgba(168,184,173,.8)); outline-offset: 2px; }
+.cp-toast {  border: 1px solid var(--ui-line, rgba(255,255,255,.12)); }
+.panel-fab { background: var(--ui-surface, rgba(16,22,32,.92)); border-color: var(--ui-line, rgba(255,255,255,.16)); }
 
 /* ===== 所有 UI 随风格/封面走（2026-12-13 13:56 轮补漏网）=====
    面板壳与行底已由 global 主题层接管，但子元素小字仍吃写死的近白
