@@ -918,15 +918,6 @@ html.is-android .app.pack-misthand .sheet::before{
 .app .blind-entry.above-capsule{bottom:calc(var(--sa-b) + 84px)!important}
 .app.pack-misthand .blind-entry{background:rgba(255,255,255,.85)!important;color:#191a1e!important}
 .app .top-capsule{opacity:.97!important;pointer-events:auto!important;z-index:50!important}
-/* --- chrome-idle：只淡不挡，第一下点击就生效（不再 pointer-events:none） --- */
-.app.chrome-idle .fab:not(.open),.app.chrome-idle .blind-entry,
-.app.chrome-idle .capsule,.app.view-now.chrome-idle .capsule,
-.app.pack-rhythm.view-now.chrome-idle .capsule{
-  opacity:.5!important;pointer-events:auto!important;transform:none!important}
-.app.chrome-idle .top-capsule{opacity:.5!important;pointer-events:auto!important;
-  transform:translateX(-50%)!important}
-.app.view-home .top-capsule{transform:none!important}
-.app.chrome-idle .now-top,.app.chrome-idle .now-meta{opacity:.55!important;pointer-events:auto!important}
 /* --- 空状态：竖屏全宽、横屏宽幅居中（不再窄柱） --- */
 .app .empty{width:100%!important;max-width:640px;margin-inline:auto;
   padding:0 calc(var(--sa-r) + 24px) calc(var(--sa-b) + 96px) calc(var(--sa-l) + 24px);
@@ -935,33 +926,11 @@ html.is-android .app.pack-misthand .sheet::before{
 .app .empty-sub{max-width:520px}
 .app .empty-actions{display:flex;flex-wrap:wrap;gap:12px;justify-content:center!important}
 .app .empty-actions .cta{min-height:50px;padding:13px 24px!important;font-size:15px!important}
-/* --- 横屏（auto 物理旋转 / 锁定横屏共用）：主页铺满、播放沉浸、面板矮屏可滚 --- */
-.app.is-landscape .empty{max-width:920px!important;
-  padding:0 calc(var(--sa-r) + 48px) calc(var(--sa-b) + 84px) calc(var(--sa-l) + 48px)!important}
-.app.is-landscape .empty-orn{margin-bottom:12px!important}
-.app.is-landscape .empty-orn i{width:24px!important;height:24px!important}
-.app.is-landscape .empty-kicker{margin-bottom:8px!important}
-.app.is-landscape .empty h1{font-size:clamp(30px,9cqh,44px)!important}
-.app.is-landscape .empty-sub{margin:10px auto 18px!important;max-width:640px!important}
-.app.is-landscape .empty-tip{margin-top:12px!important}
+/* --- 横屏：布局权威统一在 App.vue（方向/安全区/cqw·cqh）。
+   此前这里用 !important 叠写 empty/capsule/sheet/画布 padding，压过组件层
+   造成胶囊偏心/面板高度错乱/舞台留白互相打架，已全部收回到 App.vue 的
+   横屏规则，本文件只保留安卓降级与全局皮肤，不再写方向布局。 --- */
 .app.is-landscape .home{width:100%}
-.app.is-landscape .capsule{left:50%!important;right:auto!important;
-  width:min(560px,calc(100cqw - var(--sa-l) - var(--sa-r) - 190px))!important;
-  transform:translateX(-50%)!important;bottom:calc(var(--sa-b) + 12px)!important;min-height:54px!important}
-.app.is-landscape.chrome-idle .capsule{transform:translateX(-50%)!important}
-.app.is-landscape .fab{bottom:calc(var(--sa-b) + 12px)!important}
-.app.is-landscape .blind-entry{bottom:calc(var(--sa-b) + 16px)!important}
-.app.is-landscape .blind-entry.above-capsule{bottom:calc(var(--sa-b) + 78px)!important}
-.app.is-landscape .sheet{max-width:760px!important;
-  max-height:calc(100cqh - var(--sa-t) - 10px)!important}
-.app.is-landscape .sheet.tall{height:calc(100cqh - var(--sa-t) - 10px)!important;
-  max-height:calc(100cqh - var(--sa-t) - 10px)!important}
-.app.is-landscape .sheet .qr-img,.app.is-landscape .sheet .qr-placeholder{
-  width:150px!important;height:150px!important}
-.app.is-landscape .drawer-grid{grid-template-columns:repeat(5,1fr)!important}
-.app.is-landscape .drawer-grid button{min-height:76px!important}
-.app.is-landscape .now .stage{padding-left:calc(var(--sa-l) + 6cqw)!important;
-  padding-right:calc(var(--sa-r) + 6cqw)!important}
 .app.is-landscape .stage-empty{width:100%;max-width:920px;margin-inline:auto;text-align:center}
 /* 弹窗/toast 压过 fab，toast 不挡点击 */
 .app .prompt-mask{z-index:100!important}
@@ -1023,19 +992,33 @@ html.is-android .app .sheet-mask{backdrop-filter:none!important;-webkit-backdrop
 .app.pack-misthand .drawer-more-list button b{background:rgba(26,29,33,.06)}
 .app .track-more{margin-top:10px}
 /* --- 自动隐藏真隐藏：opacity 0 + visibility hidden + 不挡点击 ---
-   brush-card/cam-card 封面卡同列：idle 时一并隐退，不悬在雾字/运镜上 */
+   brush-card/cam-card 封面卡同列：idle 时一并隐退，不悬在雾字/运镜上；
+   播放页例外：返回键常驻可点（顶栏其余内容隐身但仍占位，避免唤醒时
+   顶栏位移导致 click 落空），其余控件才整块退场。 */
 .app .top-capsule,.app .capsule,.app .fab,.app .blind-entry,.app .now-top,.app .now-meta,
 .app .brush-card,.app .cam-card{
   transition:opacity .35s var(--ease-out),transform .35s var(--ease-out),
     visibility 0s linear 0s,background .32s ease,border-color .32s ease,color .32s ease!important}
-.app.chrome-idle .top-capsule,.app.chrome-idle .capsule,.app.chrome-idle .fab,
+.app.chrome-idle .capsule,.app.chrome-idle .fab,
 .app.chrome-idle .blind-entry,.app.chrome-idle .now-top,.app.chrome-idle .now-meta,
-.app.chrome-idle .brush-card,.app.chrome-idle .cam-card{
+.app.chrome-idle .brush-card,.app.chrome-idle .cam-card,
+.app.view-home.chrome-idle .top-capsule{
   opacity:0!important;visibility:hidden!important;pointer-events:none!important;
   transition:opacity .35s var(--ease-out),transform .35s var(--ease-out),
     visibility 0s linear .35s,background .32s ease,border-color .32s ease,color .32s ease!important}
-.app.view-now.chrome-idle .top-capsule{transform:translateX(-50%) translateY(-10px)!important}
 .app.view-home.chrome-idle .top-capsule{transform:translateY(-10px)!important}
+.app.view-now.chrome-idle .top-capsule{
+  opacity:1!important;visibility:visible!important;pointer-events:none!important;
+  transform:translateX(-50%)!important;background:transparent!important;
+  border-color:transparent!important;box-shadow:none!important;
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+.app.view-now.chrome-idle .top-capsule .top-song,
+.app.view-now.chrome-idle .top-capsule .top-stem{
+  opacity:0!important;visibility:hidden!important;pointer-events:none!important}
+.app.view-now.chrome-idle .top-capsule .top-back{
+  pointer-events:auto!important;opacity:.88!important;color:#f4f6fa!important;
+  background:rgba(12,16,23,.46)!important;border:1px solid rgba(255,255,255,.18)!important;
+  box-shadow:0 10px 26px rgba(0,0,0,.35)!important}
 .app.chrome-idle .capsule{transform:translateY(12px)!important}
 .app.is-landscape.chrome-idle .capsule{transform:translateX(-50%) translateY(12px)!important}
 .app.chrome-idle .fab,.app.chrome-idle .blind-entry{transform:translateY(10px)!important}
