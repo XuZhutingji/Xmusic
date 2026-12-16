@@ -2,6 +2,13 @@
 
 最新在最上面。格式见 TEAM.md「交接」一节。
 
+## 2026-12-16 CodeBuddy 手机↔PC 同步差距审计 + 音频分离验收节
+- 改了什么：新增 `.agents/AUDIT-MOBILE-SYNC.md`——对照 desktop/ 当前 main 与 ios-app/（及安卓/iOS 壳），按「PC 定版后同步顺序」分门禁+五梯队逐项核九项已知真机问题（盲盒不播无封面、VIP 读不到、横屏、p1 字重叠、p2 动画、p3 排满、p4/p5 竖屏、返回点不动、预设无区别）；`.agents/ACCEPTANCE-PC.md` 新增第 I 节音频分离验收（I1 下了就能去、I2 下载不卡返回、I3 比例控制、I4 资源安全边界），6s/8s 与 I1–I3 判定线仍标「待用户确认」。
+- 动了哪些文件：`.agents/AUDIT-MOBILE-SYNC.md`（新）、`.agents/ACCEPTANCE-PC.md`、`.agents/HANDOFF.md`、`.agents/status/workbuddy.md`。未改任何业务代码，未动五套定版播放页，p2 起雾玻璃保留本来效果。
+- 怎么测的 / 结果：只读比对 desktop/ 与 ios-app/ 源码 + 既有手机自评文档；`diff` 核实两端 customSettings.ts 逐字一致、stylePacks.ts 与 BlindBox.vue 存在分叉；`grep` 核对会员链路（sync.ts:704-962）、盲盒兜底（BlindBox.vue:98-152、App.vue:386-448）、横屏/返回/各套布局代码锚点、桌面分离实现（SeparationPanel.vue/engine.ts/mdx.ts/electron/services/separation.ts）与 IPC；文档写完回读章节结构与「待用户确认」。结论：九项真机问题代码层均有修复痕迹，按 TEAM.md:37 一律记「代码层已改，待验证」；真正未同步的是壁纸播放器（PC 未定版，门禁不提前同步）、stylePacks 定义层、BlindBox 两端分叉、桌面模块化组件在手机端为内联实现。
+- 没验证的：全部结论均为静态代码审计；未跑构建、未上真机/模拟器；未验证盲盒是否真出声、VIP 会员/权益真机读取、横屏/竖屏/字效各套截图与定版并排、预设事件在手机是否整套切形态、分离下载/切歌作废/比例控制真机行为。
+- 风险与下一步：门禁项（壁纸样机/搜索判定线/p2 玻璃重做）先由 Muse 定版；共享文件（stylePacks、BlindBox）分叉需定版后对齐；再按审计文档第 7 节顺序交实施与真机验收。分支 `workbuddy/3.14-mobile-audit`（提交 `68570e4`，未合 main、未 push），等 Claude 验收合并。
+
 ## 2026-12-16 CodeBuddy 第二轮九项验收步骤 + 资源占用只读审计
 - 改了什么：`.agents/ACCEPTANCE-PC.md` 新增第 G 节，把第二轮九项（P1 VIP/下架徽标透传、P2 超时取消 AbortSignal、Q1 扫码会话全态清理、Q2 假成功防御、Q3 旧二维码清空、Q4 歌单 >50 截断提示、P4 文档漂移静态核对、P3 guid 评估复核、P5 不联网断言脚本）写成可执行验收步骤，锚定最新代码行号；新增第 H 节壁纸播放器样机预置验收节（开关/融合感/资源占用/隐藏UI/关掉后恢复原样）；把 A5/B2/B5/C2 的旧「代码缺口」注意改为「已改待验证」；6s/8s 搜索判定线仍标待用户确认。另新增 `.agents/AUDIT-RESOURCE.md`，只读审计常驻定时器、频谱/动画循环、backdrop-filter、图片解码四类热点并给建议顺序。
 - 动了哪些文件：`.agents/ACCEPTANCE-PC.md`、`.agents/AUDIT-RESOURCE.md`、`.agents/HANDOFF.md`、`.agents/status/workbuddy.md`。未动任何 `desktop/` 业务代码，未动五套定版播放页，未动 p2 起雾玻璃效果。
