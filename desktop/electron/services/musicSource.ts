@@ -60,25 +60,20 @@ export interface MusicSourceOptions {
 }
 
 /* ---------- 搜索性能：缓存 / 超时 / 并发预算 ----------
- * 旧链路巨慢的三处：①直链验证 4 个一批串行等全部验完才返回，
- * 单个候选 QQ 走 vkey→probe→换档→匿名重试、网易走
- * standard→exhigh→outer→匿名重试，探针超时 12s，一首慢的拖几十秒，
- * 而验不到的原唱本来就会兜底返回，等于白等；
- * ②无缓存，重复搜同一词全程重跑；③单平台无超时上限，
- * QQ 三通道串行+重试、网易 cloud→legacy 串行，慢平台拖死整轮。
- * 现在：双源并行且各有截止时间、验证并发+总预算（超时按未验证
- * 兜底保留，不丢歌）、结果/候选池/直链成功三级缓存、同词并发合并。 */
+ * 旧链路巨慢的三处：①搜索返回前做直链预校验扇出，单个候选 QQ 走
+ * vkey→probe→换档→匿名重试、网易走 standard→exhigh→outer→匿名
+ * 重试，探针超时 12s，一首慢的拖几十秒；②无缓存，重复搜同一词
+ * 全程重跑；③单平台无超时上限，QQ 三通道串行+重试、网易
+ * cloud→legacy 串行，慢平台拖死整轮。
+ * 现在：搜索只做元数据检索与原唱过滤，直链验证统一留在起播
+ * resolveAudio；双源并行且各有截止时间，结果/候选池/直链成功
+ * 三级缓存，同词并发合并。 */
 
 /** 单平台搜索截止：正常 <2s，超了就先用另一平台的结果出歌 */
 const SOURCE_SEARCH_DEADLINE_MS = 6000
-/** 直链验证总预算：预算内验到的排序加分，超预算的按未验证兜底保留。
- *  2026-12-13 实测（虚拟/晴天/周杰伦/never）：增量结果 0.5–1.7s 已上屏，
- *  最终版却几乎恒为增量+3s——VIP 候选的直链链（vkey 多档+匿名重试）
- *  必然烧满预算，而验证只影响排序、不增删歌曲，为排序等满 3s 不值。
- *  预算压到 1.5s：能验通的免费直链大多在此内回来，验不完的按
- *  相关性兜底保留，播放时再聚合匹配。 */
-const VERIFY_BUDGET_MS = 1500
-const VERIFY_CONCURRENCY = 8
+/** 搜索返回路径不扇出验链：验证只影响排序、不增删歌曲，
+ *  一次并发扇出会拖慢上屏，并浪费网络/进程资源。 */
+
 const RESULT_CACHE_TTL_MS = 5 * 60_000
 const POOL_CACHE_TTL_MS = 3 * 60_000
 const PLAY_URL_CACHE_TTL_MS = 5 * 60_000
@@ -682,30 +677,12 @@ export function recallVariants(kw: string): string[] {
 }
 
 /** 原唱候选 → 搜索结果：跨源去重（同歌名+主唱+时长档只留一条）。
- *  排序以相关性为主、验通直链只加小分：旧版验通整组排前面，
- *  2026-12-13 实测搜「虚拟」时陈粒原唱直链链慢没在预算内验通，
- *  relaxed 召回的「虚拟女友」先验通就顶到第一——增量版明明陈粒
- *  在前，最终版反而把不相干的歌顶上去。验通加分 8 分只够在
- *  相关性接近时提前，压不过精确歌名与包含命中的分差。 */
-function hitsFromOriginals(
-  originals: UnionSong[],
-  limit: number,
-  verifiedIds: Set<string> | null,
-  kw = '',
-): SearchHit[] {
-  const ordered = verifiedIds
-    ? originals
-        .map((s, i) => ({
-          s,
-          i,
-          score: relevanceScore(s, kw) + (verifiedIds.has(`${s.src}:${s.key}`) ? 8 : 0),
-        }))
-        .sort((a, b) => b.score - a.score || a.i - b.i)
-        .map((x) => x.s)
-    : originals
+ *  排序直接沿用 collectOriginals 的相关性序；不在这里做直链验通
+ *  加分，起播时由 resolveAudio 校验完整直链。 */
+function hitsFromOriginals(originals: UnionSong[], limit: number): SearchHit[] {
   const hits: SearchHit[] = []
   const seenSongs = new Set<string>()
-  for (const s of ordered) {
+  for (const s of originals) {
     if (hits.length >= limit) break
     const primary = splitArtists(s.artist)[0] ?? normArtist(s.artist)
     const dedupeKey = `${normTitle(s.title)}|${primary}|${Math.round(s.durationSec / 10)}`
@@ -724,38 +701,6 @@ function hitsFromOriginals(
   return hits
 }
 
-/**
- * 直链验证：8 并发 + 1.5s 总预算，替代旧的 4 个一批串行等全部验完。
- * 预算内验通的记入 verifiedIds（排序加分）；超预算/验不到的候选
- * 不丢弃，仍按原唱兜底保留（播放时再聚合匹配或提示 Cookie）。
- * 只验前 limit+6 个可验候选，够填满一页即可，不为排满名次全验。
- */
-async function verifyWithinBudget(
-  originals: UnionSong[],
-  limit: number,
-  options: MusicSourceOptions,
-): Promise<Set<string>> {
-  const verified = new Set<string>()
-  const candidates = originals.filter((s) => !s.unavailable).slice(0, limit + 6)
-  const deadline = Date.now() + VERIFY_BUDGET_MS
-  let next = 0
-  const worker = async (): Promise<void> => {
-    while (next < candidates.length) {
-      // 已验通足够填满一页：再验只换排序尾部，不值得继续等
-      if (verified.size >= limit) return
-      const remaining = deadline - Date.now()
-      if (remaining <= 0) return
-      const song = candidates[next++]
-      const { value: url } = await withDeadline(playUrlOf(song, options), remaining, null)
-      if (url) verified.add(`${song.src}:${song.key}`)
-    }
-  }
-  await Promise.all(
-    Array.from({ length: Math.min(VERIFY_CONCURRENCY, candidates.length) }, () => worker()),
-  )
-  return verified
-}
-
 async function runAggregateSearch(
   kw: string,
   limit: number,
@@ -764,7 +709,7 @@ async function runAggregateSearch(
   const emitPartial = (originals: UnionSong[]): void => {
     if (!options.onPartial || originals.length === 0) return
     try {
-      options.onPartial(hitsFromOriginals(originals, limit, null))
+      options.onPartial(hitsFromOriginals(originals, limit))
     } catch {
       // 渲染窗已关等情况不影响搜索本身
     }
@@ -785,7 +730,7 @@ async function runAggregateSearch(
       ` top=${pool.slice(0, 6).map((s) => `${s.src}#${s.rank}:${s.title}/${s.artist}`).join(' | ')}`,
   )
   let originals = collectOriginals(pool, kw, limit, false)
-  // 增量出结果：原唱一筛出来先推给 UI，不等补搜/直链验证
+  // 增量出结果：原唱一筛出来先推给 UI，不等补搜
   emitPartial(originals)
   if (originals.length < 3) {
     // 部分关键词召回（与手机同步）：主搜结果太少时补搜变体并放宽匹配，
@@ -817,15 +762,14 @@ async function runAggregateSearch(
     `[search] "${kw}" originals=` +
       originals.map((s) => `${s.src}:${s.title}/${s.artist}${s.unavailable ? '(unavailable)' : ''}`).join(' | '),
   )
-  const verified = await verifyWithinBudget(originals, limit, options)
-  return { hits: hitsFromOriginals(originals, limit, verified, kw), cacheable }
+  return { hits: hitsFromOriginals(originals, limit), cacheable }
 }
 
 /**
  * 聚合搜索：QQ + 网易云并行（单源 6s 截止）→ 过滤非原版/试听 →
- * 同名只留原唱 → 相关性排序 → 直链验证（8 并发、1.5s 预算，
- * 验通加分、未验兜底保留）→ 跨源去重。
- * 增量：原唱筛出即经 options.onPartial 先推一版，UI 不用等验证。
+ * 同名只留原唱 → 相关性排序 → 跨源去重。返回路径不做直链预校验
+ * 扇出，可播性统一等用户点播时 resolveAudio 校验。
+ * 增量：原唱筛出即经 options.onPartial 先推一版，UI 不用等补搜。
  * 缓存：同词结果 5 分钟（双源都健康才缓存，空结果不缓存免钉故障），
  * 同词并发合并为一轮。原唱暂时拿不到直链（VIP/地区）时仍返回
  * 原唱候选，播放时再聚合匹配或提示 Cookie，绝不拿翻唱凑数。
