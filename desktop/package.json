@@ -18,7 +18,7 @@
     "test:stage3": "node scripts/test-stage3.mjs",
     "test:stage4": "node scripts/test-stage4.mjs",
     "test:stage5": "node scripts/test-stage5.mjs",
-    "icon": "python3 scripts/make-icon.py",
+    "icon": "node scripts/make-icon.mjs",
     "dist": "npm run build && electron-builder --win --x64",
     "rebuild:native": "electron-rebuild -f -w better-sqlite3",
     "test:audit-pure": "node scripts/test-audit-pure.mjs"
