@@ -2,6 +2,13 @@
 
 最新在最上面。格式见 TEAM.md「交接」一节。
 
+## 2026-12-16 CodeBuddy 第二轮九项验收步骤 + 资源占用只读审计
+- 改了什么：`.agents/ACCEPTANCE-PC.md` 新增第 G 节，把第二轮九项（P1 VIP/下架徽标透传、P2 超时取消 AbortSignal、Q1 扫码会话全态清理、Q2 假成功防御、Q3 旧二维码清空、Q4 歌单 >50 截断提示、P4 文档漂移静态核对、P3 guid 评估复核、P5 不联网断言脚本）写成可执行验收步骤，锚定最新代码行号；新增第 H 节壁纸播放器样机预置验收节（开关/融合感/资源占用/隐藏UI/关掉后恢复原样）；把 A5/B2/B5/C2 的旧「代码缺口」注意改为「已改待验证」；6s/8s 搜索判定线仍标待用户确认。另新增 `.agents/AUDIT-RESOURCE.md`，只读审计常驻定时器、频谱/动画循环、backdrop-filter、图片解码四类热点并给建议顺序。
+- 动了哪些文件：`.agents/ACCEPTANCE-PC.md`、`.agents/AUDIT-RESOURCE.md`、`.agents/HANDOFF.md`、`.agents/status/workbuddy.md`。未动任何 `desktop/` 业务代码，未动五套定版播放页，未动 p2 起雾玻璃效果。
+- 怎么测的 / 结果：静态审计 + 文档回读（git show 核对第二轮修复提交 1723448、Grep 核对当前代码行号、grep 标题结构与 6s/8s 保留）；未做真机验证。
+- 没验证的：G 节九项全部待真机/构建脚本验收（G9 断言脚本本轮未跑）；H 节样机机制未核实、样机未产出，全部不判过；资源审计所有性能结论待真机采样数据。
+- 风险与下一步：请 Claude/Muse 先核对 diff 与行号锚点，真机按 G/H 执行后判过；R1/R3/R4 性能改动与 P3 guid 均属设计取舍，待 Muse/用户确认后再动，且不与五套定版/p2 雾玻璃视觉冲突。分支 workbuddy/3.14-accept2 待验收合并，不自行合 main、不 push。
+
 ## 2026-12-16 Codex desktop 审计修复
 - 改了什么：搜索结果透传 isPaid/unavailable 到 SearchSong/UI 并加 VIP/下架徽标（不静默删除 VIP）；searchAll 超时把 AbortSignal 透传到 QQ/网易云搜索、直链解析和探针，探针首块定时器已清理；扫码诊断脱敏疑似凭据整值打码；expired/error 关面板/切平台与取码开始都清旧 QR 会话；success 无 cookie 返回 error 不假成功并保留会话；loading/expired/error 清空旧二维码；同步歌单 UI 限勾 50 个并提示分批；desktop/HANDOFF.md 去掉酷我漂移并按代码改时长闸门；新增不联网 dist-electron 断言脚本。QQ guid 持久化按 P3 评估暂不改，结论写入 DECISIONS.md。
 - 动了哪些文件：desktop/electron/{main.ts,services/musicSource.ts,services/qrLogin.ts,api/sources/{qq,netease,validate}.ts}；desktop/src/shared/ipc.ts、renderer/stores/{search,settings}.ts、components/SearchPanel.vue；desktop/scripts/test-audit-pure.mjs、package.json；desktop/HANDOFF.md；.agents/{TASKS,DECISIONS,HANDOFF}.md、status/codex.md。
