@@ -32,7 +32,7 @@ import { useTrackLyrics, activeLineIndex, lineProgressAt } from './composables/u
 import { useCoverColor } from './composables/useCoverColor'
 import { setWindowActivitySuspended } from './composables/useWindowActivity'
 import { custom, initCustomSettings } from './customSettings'
-import type { WallpaperProtoPayload } from '../shared/ipc'
+import type { SearchSong, Track, WallpaperProtoPayload } from '../shared/ipc'
 
 const playlistsStore = usePlaylistsStore()
 const searchStore = useSearchStore()
@@ -66,10 +66,53 @@ const blindTracks = computed<BlindTrack[]>(() => {
   }
   return out
 })
-function playBlind(t: BlindTrack) {
+/* 池为空（还没导入歌单）时不落 BlindBox 内置演示：上层用聚合搜索拉真曲真封面
+   兜底，揭晓可直接播；拉取失败才回落内置演示，playBlind 再按歌名+歌手搜播。 */
+const blindDemoTracks = ref<Track[]>([])
+let blindDemoLoading = false
+function searchSongToTrack(t: SearchSong): Track {
+  return {
+    id: t.id, title: t.title, artist: t.artist, album: t.album,
+    durationMs: Math.round(t.durationSec * 1000), coverUrl: t.coverUrl, audioUrl: null,
+  }
+}
+async function ensureBlindDemo() {
+  if (blindTracks.value.length || blindDemoTracks.value.length || blindDemoLoading) return
+  blindDemoLoading = true
+  try {
+    const seeds = ['周杰伦', '林俊杰', '邓紫棋', '陈奕迅', '薛之谦', '毛不易', '李荣浩']
+    const kw = seeds[Math.floor(Date.now() / 86400000) % seeds.length]!
+    const result = await window.api.searchSongs(kw)
+    if (result.status === 'ok') {
+      blindDemoTracks.value = result.songs
+        .filter((t) => t.coverUrl && !t.unavailable)
+        .sort((a, b) => Number(a.isPaid ?? false) - Number(b.isPaid ?? false))
+        .slice(0, 8)
+        .map(searchSongToTrack)
+    }
+  } catch { /* 网络失败保留空池，BlindBox 内置演示 + playBlind 搜播兜底 */ }
+  finally { blindDemoLoading = false }
+}
+async function playBlind(t: BlindTrack) {
   const all = playlistsStore.playlists.flatMap((pl) => pl.tracks)
-  const idx = all.findIndex((x) => x.id === t.id)
-  if (idx >= 0) playerStore.playQueue(all, idx)
+  const local = all.find((x) => x.id === t.id)
+  if (local) { playerStore.playQueue(all, all.indexOf(local)); return }
+  const demoIdx = blindDemoTracks.value.findIndex((x) => x.id === t.id)
+  if (demoIdx >= 0) { playerStore.playQueue(blindDemoTracks.value, demoIdx); return }
+  /* 内置演示曲（无封面占位）：按歌名+歌手现搜原唱真曲播放 */
+  try {
+    const result = await window.api.searchSongs(`${t.title} ${t.artist}`)
+    if (result.status === 'ok' && result.songs.length) {
+      const found = result.songs.map(searchSongToTrack)
+      blindDemoTracks.value = found
+      const idx = found.findIndex((x) => x.title.includes(t.title) && x.coverUrl)
+      playerStore.playQueue(found, idx >= 0 ? idx : 0)
+      return
+    }
+    playerStore.setPlaybackError('没搜到这首，同步歌单后盲盒会抽你的歌')
+  } catch (err) {
+    playerStore.setPlaybackError(`搜索失败：${err instanceof Error ? err.message : String(err)}`)
+  }
 }
 /* 盲盒入口在主页左下小胶囊；每次打开 app 开屏后自动弹一次，
    当天已开过则弹已开揭晓态（BlindBox 内判定）。无取消按钮，点外面关。 */
@@ -499,6 +542,7 @@ onMounted(() => {
         blindAutoTimer = setTimeout(tryBlindAuto, 300)
         return
       }
+      void ensureBlindDemo()
       uiStore.blindBoxOpen = true
     }
     blindAutoTimer = setTimeout(tryBlindAuto, 1900)
@@ -559,7 +603,7 @@ onBeforeUnmount(() => {
     <!-- 每日盲盒入口：主页左下不抢眼小胶囊（启动还会自动弹一次） -->
     <button v-if="!nowPlayingOpen" class="blind-entry" type="button"
       :aria-label="blindOpenedToday ? '查看今日已开盲盒' : '开启今日盲盒'"
-      @click="uiStore.blindBoxOpen = true">
+      @click="void ensureBlindDemo(); uiStore.blindBoxOpen = true">
       <i aria-hidden="true">?</i>盲盒<em v-if="!blindOpenedToday" aria-hidden="true" />
     </button>
   </div>

@@ -21,7 +21,7 @@ const emit = defineEmits<{ (e: 'play', track: BlindTrack): void; (e: 'close'): v
 const DEMO: BlindTrack[] = [
   { id: 'demo:1', title: '海屿你', artist: '马也_Crabbit', album: '海屿你', coverUrl: 'https://p1.music.126.net/RfguLkQJ8aMVkiIaxdy70Q==/109951170483263672.jpg?imageView&thumbnail=360y360&quality=75&tostatic=0' },
   { id: 'demo:2', title: '如果呢', artist: '郑润泽', album: '如果呢', coverUrl: 'https://p3.music.126.net/-xMsNLpquZTmMZlIztTgHg==/109951165953469081.jpg' },
-  { id: 'demo:3', title: '忘不掉的你', artist: 'h3R3', album: '忘不掉的你', coverUrl: 'https://img1.kuwo.cn/star/albumcover/500/s4s3/72/1215057322.jpg' },
+  { id: 'demo:3', title: '忘不掉的你', artist: 'h3R3', album: '忘不掉的你', coverUrl: 'https://p1.music.126.net/4BCskpY6Rmm-QReHnY8W6Q==/109951166071009318.jpg' },
   { id: 'demo:4', title: '醒时梦', artist: '世界之外', album: '《世界之外》此情久长主题专辑', coverUrl: '' },
 ]
 const pool = computed(() => (props.tracks.length ? props.tracks : DEMO))

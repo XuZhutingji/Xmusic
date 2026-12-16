@@ -34,6 +34,12 @@ let stemInst: HTMLAudioElement | null = null
 let stemVocalsGain: GainNode | null = null
 let stemInstGain: GainNode | null = null
 let stemSyncTimer: ReturnType<typeof setInterval> | null = null
+
+/** 后台节流放行：分离双轨依赖 250ms 定时器，主窗最小化时也必须保持精确节奏。
+ *  preload 不可用（单测/非 Electron 环境）时静默跳过，不影响播放核心。 */
+function setPreciseBackgroundWork(active: boolean): void {
+  void window.api?.setPreciseBackgroundWork(active).catch(() => undefined)
+}
 /* 主元素音量/静音镜像：模型双轨是独立 <audio> 元素，不吃主元素 volume，
    旧版用户调小音量/静音后双轨仍满音量出声——听感就是「背景音关不掉」。
    双轨增益统一乘这个系数（声道法走主元素输入，已被 volume 缩放）。 */
@@ -122,12 +128,14 @@ export function setStemTracks(vocalsUrl: string, instUrl: string): boolean {
   stemVocalsGain = v.gain; stemInstGain = i.gain
   syncStemTracksNow()
   stemSyncTimer = setInterval(syncStemTracksNow, 250)
+  setPreciseBackgroundWork(true)
   applySeparationGains()
   return true
 }
 export function clearStemTracks(): void {
   if (stemSyncTimer) clearInterval(stemSyncTimer)
   stemSyncTimer = null
+  setPreciseBackgroundWork(false)
   const els = [stemVocals, stemInst]
   const canFade = Boolean(audioCtx && originalGain && stemVocalsGain && stemInstGain)
   if (canFade) {

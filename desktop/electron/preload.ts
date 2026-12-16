@@ -24,6 +24,7 @@ const api: PulseApi = {
   },
   separationCacheGet: (trackId) => ipcRenderer.invoke(IPC_CHANNELS.SEPARATION_CACHE_GET, trackId),
   separationCachePut: (trackId, vocals, instrumental) => ipcRenderer.invoke(IPC_CHANNELS.SEPARATION_CACHE_PUT, trackId, vocals, instrumental),
+  setPreciseBackgroundWork: (active) => ipcRenderer.invoke(IPC_CHANNELS.PRECISE_WORK_SET, Boolean(active)),
   resolveAudio: (trackId) => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_RESOLVE_AUDIO, trackId),
   getLyrics: (trackId) => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_LYRICS, trackId),
   fetchCoverImage: (url) => ipcRenderer.invoke(IPC_CHANNELS.COVER_FETCH_IMAGE, url),

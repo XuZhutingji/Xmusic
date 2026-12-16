@@ -89,6 +89,8 @@ if (!gotLock) {
   let importService: ImportService | null = null
   let audioService: AudioService | null = null
   let audioProxy: AudioProxy | null = null
+  /** 渲染层声明分离双轨 precise 定时器在跑；窗口放行与扫码/壁纸放行取并集 */
+  let rendererPreciseWork = false
 
   function createWindow(): void {
     mainWindow = new BrowserWindow({
@@ -262,6 +264,13 @@ if (!gotLock) {
       }
     })
 
+    // IPC：渲染层声明后台精确工作（目前是分离双轨 250ms 同步）。
+    // active=false 只是撤下渲染层这份放行，不误伤壁纸/桌面歌词/扫码已有判定。
+    ipcMain.handle(IPC_CHANNELS.PRECISE_WORK_SET, (_event, active: boolean): void => {
+      rendererPreciseWork = Boolean(active)
+      syncMainBackgroundThrottling()
+    })
+
     // IPC：会员 Cookie 读写（配了会员账号，VIP 曲才能拿原版直链）
     ipcMain.handle(IPC_CHANNELS.SETTINGS_GET, (): AppSettings => ({
       qqCookie: db.getSetting('qq_cookie') ?? '',
@@ -294,7 +303,8 @@ if (!gotLock) {
         visible(wallpaperProtoWindow) ||
         visible(wallpaperWindow) ||
         visible(desktopLyricsWindow) ||
-        qrSessions.size > 0
+        qrSessions.size > 0 ||
+        rendererPreciseWork
       try {
         mainWindow.webContents.setBackgroundThrottling(!preciseWork)
       } catch {
