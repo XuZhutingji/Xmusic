@@ -24,7 +24,7 @@ let audio: HTMLAudioElement | null = null
 let audioCtx: AudioContext | null = null
 let sourceNode: MediaElementAudioSourceNode | null = null
 let analyser: AnalyserNode | null = null
-/* 人声分离：即时中置/侧边声道法 + 模型双轨混音 */
+/* 人声分离：默认模型双轨混音；保留中/侧节点仅作兼容，不再当临时分离用 */
 let originalGain: GainNode | null = null
 let midGain: GainNode | null = null
 let sideGain: GainNode | null = null
@@ -56,10 +56,11 @@ function applySeparationGains(): void {
   if (!audioCtx) return
   const t = audioCtx.currentTime
   const stemsActive = Boolean(stemVocals && stemInst)
-  const orig = stemsActive ? 0 : 1 - Math.abs(separationMix)
+  // 3.14 分离只认模型双轨；模型未就绪时保持原曲，不用中/侧声道法凑合。
+  const orig = stemsActive ? 0 : 1
   originalGain?.gain.setTargetAtTime(orig, t, 0.03)
-  midGain?.gain.setTargetAtTime(!stemsActive && separationMix > 0 ? separationMix : 0, t, 0.03)
-  sideGain?.gain.setTargetAtTime(!stemsActive && separationMix < 0 ? -separationMix : 0, t, 0.03)
+  midGain?.gain.setTargetAtTime(0, t, 0.03)
+  sideGain?.gain.setTargetAtTime(0, t, 0.03)
   if (stemsActive) {
     stemVocalsGain?.gain.setTargetAtTime((separationMix >= 0 ? 1 : 1 + separationMix) * stemVolumeScale, t, 0.03)
     stemInstGain?.gain.setTargetAtTime((separationMix <= 0 ? 1 : 1 - separationMix) * stemVolumeScale, t, 0.03)
@@ -127,16 +128,26 @@ export function setStemTracks(vocalsUrl: string, instUrl: string): boolean {
 export function clearStemTracks(): void {
   if (stemSyncTimer) clearInterval(stemSyncTimer)
   stemSyncTimer = null
-  for (const el of [stemVocals, stemInst]) {
-    if (el) {
+  const els = [stemVocals, stemInst]
+  const canFade = Boolean(audioCtx && originalGain && stemVocalsGain && stemInstGain)
+  if (canFade) {
+    // 先把双轨淡到 0、原轨淡回 1，再卸载元素，避免恢复原曲瞬间爆音
+    const t = audioCtx!.currentTime
+    stemVocalsGain!.gain.setTargetAtTime(0, t, 0.015)
+    stemInstGain!.gain.setTargetAtTime(0, t, 0.015)
+    originalGain!.gain.setTargetAtTime(1, t, 0.015)
+  }
+  stemVocals = null; stemInst = null
+  stemVocalsGain = null; stemInstGain = null
+  window.setTimeout(() => {
+    for (const el of els) {
+      if (!el) continue
       el.pause()
       const src = el.src
       el.removeAttribute('src'); el.load()
       if (src.startsWith('blob:')) URL.revokeObjectURL(src) // 整首 WAV blob 不回收会越积越大
     }
-  }
-  stemVocals = null; stemInst = null
-  stemVocalsGain = null; stemInstGain = null
+  }, canFade ? 50 : 0)
   applySeparationGains()
 }
 export function hasStemTracks(): boolean { return Boolean(stemVocals && stemInst) }

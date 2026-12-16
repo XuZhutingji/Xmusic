@@ -37,6 +37,7 @@ import { scanLocalFolder } from './services/localMusic'
 import { fetchCoverImageDataUrl } from './services/coverImage'
 import { scanWallpaperLibrary } from './services/wallpaperLibrary'
 import {
+  cancelSeparationModelDownload,
   downloadSeparationModel, separationCacheGet, separationCachePut,
   separationModelPath, separationModelStatus,
 } from './services/separation'
@@ -201,6 +202,7 @@ if (!gotLock) {
       })
       return { ...result, modelUrl: result.ok && audioProxy ? audioProxy.registerLocalFile(separationModelPath(userData)) : '' }
     })
+    ipcMain.handle(IPC_CHANNELS.SEPARATION_MODEL_CANCEL, () => cancelSeparationModelDownload())
     ipcMain.handle(IPC_CHANNELS.SEPARATION_CACHE_GET, (_e, trackId: string) => separationCacheGet(app.getPath('userData'), trackId))
     ipcMain.handle(IPC_CHANNELS.SEPARATION_CACHE_PUT, (_e, trackId: string, vocals: ArrayBuffer, instrumental: ArrayBuffer) =>
       separationCachePut(app.getPath('userData'), trackId, vocals, instrumental))

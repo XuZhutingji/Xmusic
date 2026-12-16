@@ -2,7 +2,8 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { usePlayerStore } from '../stores/player'
 import { clearStemTracks, getMainAudio, hasStemTracks, setSeparationMix, setStemTracks } from '../audio/engine'
-import { encodeWav, separateWithMdx } from '../audio/mdx'
+import { encodeWav } from '../audio/mdx'
+import { SeparationWorkerClient, SeparationWorkerError } from '../audio/separationWorkerClient'
 
 const playerStore = usePlayerStore()
 /* 滑杆比例持久化（与手机 stemBalance 同口径）：旧版面板一关一开
@@ -13,26 +14,41 @@ const savedMix = Number(localStorage.getItem(MIX_KEY) ?? 0)
 const mix = ref(Number.isFinite(savedMix) ? Math.min(1, Math.max(-1, savedMix)) : 0)
 const status = ref('')
 const busy = ref(false)
+const stage = ref<'idle' | 'download' | 'infer'>('idle')
 const progress = ref(0)
 const modelReady = ref(false)
 const stemsAppliedFor = ref<string | null>(null) // 已套上模型双轨的曲目 id
 let offProgress: (() => void) | null = null
-/* 切歌竞态 token：分离是长异步（下载/解码/MDX 可达分钟级），期间切歌后
+const separationWorker = new SeparationWorkerClient()
+/* generation 守卫：分离是长异步（下载/解码/MDX 可达分钟级），期间切歌后
    旧任务的结果绝不能套到新歌上（旧双轨盖新歌、状态回写、拿新歌音频
-   存进旧歌缓存）。切歌/恢复原曲/卸载都递增 token，旧任务在每个 await
-   后自检，过期只允许把结果存回它自己那首歌的缓存，不再 apply/改 UI。 */
+   存进旧歌缓存）。切歌/恢复原曲/卸载都递增 token；同时取消下载与推理。
+   旧任务在每个 await 后自检，过期只允许把结果存回它自己那首歌的缓存，
+   不再 apply/改 UI。 */
 let sepToken = 0
+
+function clearDownloadProgress(): void {
+  offProgress?.()
+  offProgress = null
+}
+
+function cancelActiveSeparation(): void {
+  sepToken += 1
+  void window.api.cancelSeparationModelDownload().catch(() => undefined)
+  separationWorker.cancel()
+  stage.value = 'idle'
+}
 
 watch(mix, (v) => {
   localStorage.setItem(MIX_KEY, String(v))
   setSeparationMix(v)
-  // 默认走模型分离：滑杆一动（非原曲）就自动启动模型管线，
-  // 声道法只是模型就绪前的临时预览，不再让用户手动点按钮才干净
+  // 默认走模型分离：滑杆一动（非原曲）就自动启动模型管线。
+  // 模型没准备好时只用原曲增益过渡，不做声道法伪分离。
   if (v !== 0) void maybeAutoSeparate()
 })
 setSeparationMix(mix.value) // 挂载即对齐引擎（恢复的比例立刻生效）
 watch(() => playerStore.currentTrack?.id, () => {
-  sepToken += 1
+  cancelActiveSeparation()
   status.value = ''
   progress.value = 0
   stemsAppliedFor.value = null
@@ -58,8 +74,8 @@ async function maybeAutoSeparate() {
   await runModelSeparation()
 }
 onBeforeUnmount(() => {
-  sepToken += 1
-  offProgress?.()
+  cancelActiveSeparation()
+  clearDownloadProgress()
 })
 
 function applyStems(vocals: ArrayBuffer, instrumental: ArrayBuffer): boolean {
@@ -91,25 +107,26 @@ async function runModelSeparation() {
       if (okCached) stemsAppliedFor.value = track.id
       status.value = okCached
         ? '已载入缓存的模型分离结果，拖动滑杆调人声/伴奏比例'
-        : '声道图未启动，模型双轨没载入；先播放歌曲再点一次，或用即时声道法'
+        : '声道图未启动，模型双轨没载入；先播放歌曲再点一次'
       return
     }
+
     status.value = '准备模型（首次需下载约 64MB，之后本地运行）…'
-    offProgress?.()
+    stage.value = 'download'
     offProgress = window.api.onSeparationProgress(({ received, total }) => {
       if (!isCurrent()) return
       progress.value = total > 0 ? received / total : 0
       status.value = `下载分离模型 ${(received / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`
     })
     const dl = await window.api.downloadSeparationModel()
-    offProgress?.()
-    offProgress = null
+    clearDownloadProgress()
     if (!isCurrent()) return
     if (!dl.ok || !dl.modelUrl) {
-      status.value = dl.message || '模型下载失败，可先用即时声道法'
+      status.value = dl.message || '模型下载失败；比例暂为原曲增益，不使用声道法'
       return
     }
     modelReady.value = true
+
     status.value = '解码音频…'
     const data = await (await fetch(src)).arrayBuffer()
     if (!isCurrent()) return
@@ -126,12 +143,15 @@ async function runModelSeparation() {
     if (!isCurrent()) return
     const left = rendered.getChannelData(0).slice()
     const right = (rendered.numberOfChannels > 1 ? rendered.getChannelData(1) : rendered.getChannelData(0)).slice()
-    status.value = '本地模型分离中（音频不出本机）…'
-    const result = await separateWithMdx(dl.modelUrl, left, right, (ratio) => {
+
+    status.value = '本地模型分离中（Worker 后台运行，音频不出本机）…'
+    stage.value = 'infer'
+    const result = await separationWorker.separate(dl.modelUrl, left, right, (ratio) => {
       if (!isCurrent()) return
       progress.value = ratio
       status.value = `本地模型分离中 ${Math.round(ratio * 100)}%`
     })
+    if (!isCurrent()) return
     const vocals = encodeWav(result.vocals[0], result.vocals[1])
     const instrumental = encodeWav(result.instrumental[0], result.instrumental[1])
     // 结果确属 track 本身（src 起跑锁定）：切歌后也只存回它自己的缓存，
@@ -145,25 +165,34 @@ async function runModelSeparation() {
       ? '模型分离完成并已缓存，拖动滑杆调人声/伴奏比例'
       : '模型分离完成并已缓存，但声道图未启动没载入；先播放歌曲再点一次'
   } catch (err) {
-    if (isCurrent()) {
-      status.value = `模型分离失败：${err instanceof Error ? err.message : String(err)}（可先用即时声道法）`
+    if (!isCurrent()) return
+    if (err instanceof SeparationWorkerError && err.cancelled) {
+      status.value = '分离已取消'
+    } else {
+      status.value = `模型分离失败：${err instanceof Error ? err.message : String(err)}`
     }
   } finally {
-    offProgress?.()
-    offProgress = null
+    clearDownloadProgress()
+    stage.value = 'idle'
     busy.value = false
   }
 }
 
+function cancelSeparation() {
+  if (stage.value === 'download') void window.api.cancelSeparationModelDownload()
+  else if (stage.value === 'infer') separationWorker.cancel()
+  sepToken += 1
+  status.value = '分离已取消'
+}
+
 function resetMix() {
-  sepToken += 1 // 恢复原曲后，跑到一半的分离结果不再套回来
+  cancelActiveSeparation() // 恢复原曲后，跑到一半的分离结果不再套回来
   mix.value = 0
   stemsAppliedFor.value = null
   clearStemTracks()
   status.value = ''
 }
 </script>
-
 <template>
   <section class="separation-panel" aria-label="人声分离">
     <header>
@@ -177,14 +206,15 @@ function resetMix() {
     </div>
     <p class="sep-note">
       默认模型分离（UVR MDX-Net 本地推理，署名 UVR 团队，MIT）：打开面板即自动
-      下载模型（首次约 64MB）并整首分离，完成后滑杆是干净双轨增益、无残留；
-      模型就绪前滑杆是声道法临时预览（快，但人声与伴奏会互相残留），
-      分离完成会自动切换。结果按歌曲缓存，重复播放免重算。
+      下载模型（首次约 64MB）并在 Worker 里整首分离，完成后滑杆是干净双轨
+      增益、无残留；就绪前比例仍输出原曲，不临时用声道法。下载与推理可取消，
+      结果按歌曲缓存，重复播放免重算。
     </p>
     <div class="sep-actions">
       <button type="button" :disabled="busy || !playerStore.currentTrack" @click="runModelSeparation">
         {{ busy ? '模型分离中…' : stemsAppliedFor === playerStore.currentTrack?.id ? '已模型分离（干净双轨）' : modelReady ? '模型分离当前歌曲' : '下载模型并分离' }}
       </button>
+      <button v-if="busy" type="button" @click="cancelSeparation">取消</button>
       <button type="button" @click="resetMix">恢复原曲</button>
     </div>
     <div v-if="busy || progress > 0" class="sep-progress"><i :style="{ width: `${progress * 100}%` }"></i></div>

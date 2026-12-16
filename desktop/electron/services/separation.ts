@@ -2,13 +2,16 @@
  * 人声分离模型管线（桌面端）：
  * 模型 UVR-MDX-NET-Voc_FT.onnx（UVR 团队 Anjok07/aufr33 训练，MDX-Net 架构
  * KUIELab；UVR 官方声明其模型可按 MIT 使用并须署名 UVR 及开发者）。
- * 按需下载到 userData/models（不打包进安装包），SHA-256 校验；
+ * 模型按需下载到 userData/models（不进安装包/git），SHA-256 校验后原子改名；
+ * 支持主进程级取消，断开的响应不会落成半个模型文件。
  * 分离结果 WAV 缓存到 userData/separations/<trackId 哈希>/，重复播放免重算。
- * 推理在渲染进程 ONNX Runtime Web（WebGPU 优先，WASM 兜底）本地完成，
- * 音频不出本机。Demucs 权重作者声明仅供科研，未采用。
+ * 推理在渲染层 Web Worker 里用 ONNX Runtime Web（WebGPU 优先，WASM 兜底）
+ * 本地完成，主线程不被推理卡住，音频不出本机。
+ * Demucs 权重作者声明仅供科研，未采用。
  */
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const SEPARATION_MODEL = {
@@ -30,36 +33,66 @@ export function separationModelStatus(userData: string): { downloaded: boolean; 
   return { downloaded: size === SEPARATION_MODEL.sizeBytes, sizeBytes: size }
 }
 
+/** 主进程当前模型下载的取消源；同一时刻只允许一个下载，防止并发写坏文件 */
+let activeModelDownload: AbortController | null = null
+
+export function cancelSeparationModelDownload(): boolean {
+  const active = activeModelDownload
+  if (!active) return false
+  active.abort()
+  return true
+}
+
 export async function downloadSeparationModel(
   userData: string,
   onProgress: (received: number, total: number) => void,
+  signal?: AbortSignal,
 ): Promise<{ ok: boolean; message: string }> {
-  const dir = join(userData, 'models')
-  mkdirSync(dir, { recursive: true })
   const target = separationModelPath(userData)
   if (separationModelStatus(userData).downloaded) return { ok: true, message: '模型已下载' }
-  const res = await fetch(SEPARATION_MODEL.url)
-  if (!res.ok || !res.body) return { ok: false, message: `模型下载失败：HTTP ${res.status}` }
-  const total = Number(res.headers.get('content-length') ?? SEPARATION_MODEL.sizeBytes)
-  const chunks: Buffer[] = []
-  let received = 0
-  const reader = res.body.getReader()
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    chunks.push(Buffer.from(value))
-    received += value.length
-    onProgress(received, total)
-  }
-  const data = Buffer.concat(chunks)
-  const hash = createHash('sha256').update(data).digest('hex')
-  if (hash !== SEPARATION_MODEL.sha256) {
-    return { ok: false, message: '模型校验失败（SHA-256 不匹配），已丢弃，请重试' }
-  }
+  if (activeModelDownload) return { ok: false, message: '模型正在下载，请稍候或取消' }
+
+  const dir = join(userData, 'models')
+  mkdirSync(dir, { recursive: true })
   const tmp = `${target}.part`
-  writeFileSync(tmp, data)
-  renameSync(tmp, target)
-  return { ok: true, message: '模型下载完成' }
+  const controller = new AbortController()
+  activeModelDownload = controller
+  if (signal) {
+    if (signal.aborted) controller.abort()
+    else signal.addEventListener('abort', () => controller.abort(), { once: true })
+  }
+
+  try {
+    const res = await fetch(SEPARATION_MODEL.url, { signal: controller.signal })
+    if (!res.ok || !res.body) return { ok: false, message: `模型下载失败：HTTP ${res.status}` }
+    const total = Number(res.headers.get('content-length') ?? SEPARATION_MODEL.sizeBytes)
+    const hash = createHash('sha256')
+    let received = 0
+    // 流式写 .part：64MB 不再整块占内存；取消后直接丢弃半包
+    const stream = res.body.getReader()
+    for (;;) {
+      const { done, value } = await stream.read()
+      if (done) break
+      const chunk = Buffer.from(value)
+      hash.update(chunk)
+      received += chunk.length
+      writeFileSync(tmp, chunk, { flag: received === chunk.length ? 'w' : 'a' })
+      onProgress(received, total)
+    }
+    const digest = hash.digest('hex')
+    if (digest !== SEPARATION_MODEL.sha256) {
+      try { if (existsSync(tmp)) unlinkSync(tmp) } catch { /* 清理失败留给下次覆盖 */ }
+      return { ok: false, message: '模型校验失败（SHA-256 不匹配），已丢弃，请重试' }
+    }
+    renameSync(tmp, target)
+    return { ok: true, message: '模型下载完成' }
+  } catch (err) {
+    try { if (existsSync(tmp)) unlinkSync(tmp) } catch { /* 清理失败留给下次覆盖 */ }
+    if (controller.signal.aborted) return { ok: false, message: '模型下载已取消' }
+    return { ok: false, message: `模型下载失败：${err instanceof Error ? err.message : String(err)}` }
+  } finally {
+    activeModelDownload = null
+  }
 }
 
 function cacheDir(userData: string, trackId: string): string {

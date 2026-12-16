@@ -20,6 +20,7 @@ export const IPC_CHANNELS = {
   SEPARATION_MODEL_STATUS: 'separation:model-status',
   SEPARATION_MODEL_DOWNLOAD: 'separation:model-download',
   SEPARATION_MODEL_PROGRESS: 'separation:model-progress',
+  SEPARATION_MODEL_CANCEL: 'separation:model-cancel',
   SEPARATION_CACHE_GET: 'separation:cache-get',
   SEPARATION_CACHE_PUT: 'separation:cache-put',
   /** 解析歌曲可播放地址（主进程经本地音频代理返回 127.0.0.1 地址） */
@@ -245,6 +246,8 @@ export interface PulseApi {
   removeTrackFromPlaylist(playlistId: string, trackId: string): Promise<void>
   separationModelStatus(): Promise<{ downloaded: boolean; sizeBytes: number }>
   downloadSeparationModel(): Promise<{ ok: boolean; message: string; modelUrl: string }>
+  /** 取消正在进行的模型下载；无下载时返回 false */
+  cancelSeparationModelDownload(): Promise<boolean>
   onSeparationProgress(callback: (p: { received: number; total: number }) => void): () => void
   separationCacheGet(trackId: string): Promise<{ vocals: ArrayBuffer; instrumental: ArrayBuffer } | null>
   separationCachePut(trackId: string, vocals: ArrayBuffer, instrumental: ArrayBuffer): Promise<void>

@@ -16,6 +16,7 @@ const api: PulseApi = {
   removeTrackFromPlaylist: (playlistId, trackId) => ipcRenderer.invoke(IPC_CHANNELS.PLAYLIST_REMOVE_TRACK, playlistId, trackId),
   separationModelStatus: () => ipcRenderer.invoke(IPC_CHANNELS.SEPARATION_MODEL_STATUS),
   downloadSeparationModel: () => ipcRenderer.invoke(IPC_CHANNELS.SEPARATION_MODEL_DOWNLOAD),
+  cancelSeparationModelDownload: () => ipcRenderer.invoke(IPC_CHANNELS.SEPARATION_MODEL_CANCEL),
   onSeparationProgress: (callback) => {
     const listener = (_e: unknown, p: { received: number; total: number }) => callback(p)
     ipcRenderer.on(IPC_CHANNELS.SEPARATION_MODEL_PROGRESS, listener)

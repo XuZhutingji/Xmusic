@@ -1,6 +1,6 @@
 # Codex 状态
 
-- 状态：已完成 UI 去繁与资源占用代码改动，等待 Claude 验收 / Muse 合并
-- 分支：codex/3.14-uideclutter
+- 状态：音频分离「下了就能去」代码层已改，等待 Claude/Muse 验收合并
+- 分支：codex/3.14-separation
 - 最近更新：2026-12-16
-- 备注：顶胶囊 hover 收字 + 频谱/背景/运镜隐藏停帧、失焦降帧；真机未验，代码层已改待验证。
+- 备注：模型首下走主进程后台流式下载（进度/SHA-256/可取消），推理进渲染层 Web Worker；切歌/恢复原曲/卸载统一 generation+取消；滑杆只控制模型双轨，模型未就绪时保留原曲，不回声道法。已跑 typecheck:electron / typecheck:renderer / test:audit-pure；真机未验，不写已修好。
