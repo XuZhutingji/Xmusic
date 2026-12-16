@@ -204,6 +204,14 @@ const commands = computed<Command[]>(() => [
     run: () => { void uiStore.toggleDesktopLyrics() },
   },
   {
+    id: 'wallpaper-proto',
+    label: uiStore.wallpaperProtoOn ? '关闭壁纸播放器样机（实验）' : '开启壁纸播放器样机（实验）',
+    hint: '透明全屏近似桌面融合 · 默认关 · 非真壁纸层',
+    icon: 'expand',
+    keywords: 'wallpaper bizi proto yangji 壁纸 播放器 样机 桌面 融合 实验',
+    run: () => { void uiStore.toggleWallpaperProto() },
+  },
+  {
     id: 'settings',
     label: '会员账号设置',
     hint: '粘贴本人 QQ / 网易云会员 Cookie',

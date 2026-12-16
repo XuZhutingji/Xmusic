@@ -2,6 +2,18 @@
 
 新决定追加在最上面，写日期和依据；拿不准的标注「待用户确认」。
 
+## 2026-12-16 壁纸融合机制核实与样机边界（DeepSeek，待 Claude 确认）
+- 依据：`REFERENCES-3.14.md` 笔记 7（Mineradio 沉浸全屏）、笔记 8（Mineradio 二创桌面共存）+ `desktop/` 现有代码（`electron/main.ts` 旧壁纸窗/桌面歌词窗、`renderer/main.ts` hash 挂载、`services/coverColor`、`audio/engine.ts` FFT、`App.vue` 歌词派生）+ 官方/社区资料：Wallpaper Engine 官方 CLI 文档（<https://help.wallpaperengine.io/en/functionality/cli.md>）、Wallpaper Engine 壁纸编辑/类型文档（<https://help.wallpaperengine.io/en/functionality/editingwallpapers.md>）、Electron BrowserWindow/Page Visibility（<https://www.electronjs.org/docs/latest/api/browser-window>）、weebp/Lively 的 Win32 桌面层路线资料。**以下只到「资料 + 代码层」，本轮未在 Windows 真机跑 Electron，也未安装/对接 Wallpaper Engine 实测；无法核实的点已单列。**
+- 前提校正：**Mineradio 不是网页壁纸**。笔记 7 视频里无边框无图标无任务栏、没有证据证明嵌进 Windows 真壁纸层，只能确认是「壁纸即界面」的沉浸全屏观感（可能就是普通全屏/无边框窗盖住壁纸，无法从笔记断言具体实现）；笔记 8 只能确认是「桌面共存」观感（透明/半透明卡片铺在壁纸之上），同样不能从视频断言它用的是透明窗、Wallpaper Engine 还是 WorkerW 注入。后续不许把 Mineradio 当网页壁纸或把未核实实现写死。
+- 机制一：**Wallpaper Engine 对接**。官方公开能力是 CLI `-control`（`openWallpaper`/`openPlaylist`/`openProfile`/`applyProperties`/`closeWallpaper`/`getWallpaper`，以及 `-playInWindow` 把壁纸开成独立窗口、`hideIcons`/`showIcons`），以及给壁纸作者做 Web/Scene/Video/Application 壁纸的工程格式；**没有「让外部播放器把自己的歌词/控件注入已有 WE 壁纸层」的公开 API**。外部能影响 WE 的主要是切换壁纸/配置或 `applyProperties` 改壁纸作者预留的属性，不能改任意 Scene/Video 壁纸内容。若走「自建 WE Web 壁纸工程 + 本机通道喂歌词/频谱」，需要用户额外装 WE 并导入/选中该壁纸，还要处理 WE 的 CEF 权限、跨域/本地通道、多屏与打包分发，且 Xmusic 主界面并不在壁纸层里；代价高、依赖重、未真机验证，本轮不作为默认也不写进样机。Application 类壁纸在官方文档里属于编译程序且不可编辑，能否用/是否仍受支持需真机确认，不作为方案。
+- 机制二：**桌面层窗口（WorkerW / Progman 注入）**。Win32 社区常见路线是向 `Progman` 发未公开消息（`0x052C`）派生位于桌面图标后的 `WorkerW`，再把应用窗口 `SetParent` 进去（weebp、Lively 等的路线），可做到真正在桌面图标后、随壁纸层显示。代价与限制：未公开消息、Electron 无内置 API，必须引入原生模块/N-API 或 FFI；Explorer 重启会丢父窗/需重建；多显示器每屏 WorkerW、DPI 缩放、显示桌面/任务栏、全屏应用、输入与穿透均要处理；第三方资料显示 Windows 11 24H2 改过桌面窗口层级（Progman `WS_EX_NOREDIRECTIONBITMAP`、DefView layered 化；Lively/Rainmeter 已做分支适配），属系统版本敏感方案；还可能有安全软件/兼容性风险。**本轮未验证、不采用**，如要升格正式功能须单独立项真机验证。
+- 机制三：**Electron 透明/置顶窗（近似桌面共存）**。现有 `main.ts` 的旧壁纸窗是 `frame:false, transparent:true, alwaysOnTop:false, skipTaskbar:true, focusable:true` 普通窗 + `setIgnoreMouseEvents(clickThrough,{forward:true})`，但渲染层 `WallpaperView.vue` 已删、`#wallpaper` 会落回主 App，属残留死路径；本轮**不复用、不复活**旧壁纸画布/旧壁纸包。Electron 文档明确：Page Visibility 在 Windows 仅最小化/隐藏时为 `hidden`（被其他窗盖住不算），`backgroundThrottling` 默认开，隐藏时应停昂贵操作；`setIgnoreMouseEvents` 是整窗硬开关，`forward:true` 只转发鼠标移动，不能同时做到「桌面可点 + 控件可点」。
+  - 非置顶透明普通全屏窗：能借 DWM 透出桌面壁纸/图标，但它是普通顶层窗，其他应用会盖在它上面；不开穿透时整个屏幕区域（含桌面图标）都被它截获点击，桌面图标看得见点不到；Win+D/最小化会把它收起；不嵌入壁纸层，多屏要每屏开窗；透明+blur 对 GPU 有成本。优点是零原生依赖、可交互、可一键关，最像「桌面共存」样机。
+  - 置顶透明覆盖窗（`alwaysOnTop`/`screen-saver` 级）：能压在所有普通窗/全屏应用/游戏上，会打扰使用，不适合做默认常驻；Windows 没有独立于置顶的「桌面层」z-order。配合 `setIgnoreMouseEvents(true)` 可做不可交互氛围歌词，但控件点不到，需另设解锁/热键，且仍未进真壁纸层。
+  - 应用内全屏沉浸页：最稳、无窗口层级/穿透问题，但只是盖住桌面，不是与桌面壁纸融合；若样机方案被否可作为退路。
+- 本轮采用（样机边界，待 Claude 确认）：只做第三种里最保守的**非置顶透明无边框主屏工作区窗**（`#wallpaper-proto`，不盖任务栏、不置顶、不进 Wallpaper Engine/WorkerW）作为可开关的实验样机：设置里开关（每次启动默认关）、主窗负责播放/歌词/FFT 经主进程转发、封面取色半透明蒙层透出桌面壁纸、三行歌词+译文、极简底部胶囊、播放且无操作约 3.2s 自动隐藏控件/样机标、暂停/操作立即显形；隐藏/最小化时停 rAF 与频谱、停 CSS 过渡并让主窗停发频谱采样。**不改五套定版形态、不改旧壁纸包迁移、不把样机设成默认、不进正式版默认。** 真机需验：透明窗是否真透出桌面/图标与 DWM 效果、任务栏/多屏/DPI、Win+D/最小化/恢复、点击拦截范围、层叠与其他窗口关系、CPU/GPU 与隐藏后是否真停、Esc/退出恢复主窗；未验前一律记「代码层已改，待验证」。
+- 待确认/还剩：① 请 Claude/Muse 确认样机走「非置顶透明窗近似」是否可接受（副作用是桌面图标区被截获点击、其他窗口会盖住它）；若不接受则退回应用内沉浸页或等原生 WorkerW 方案；② Mineradio 真实实现仍需作者信息或真机抓窗口层级才能确认；③ 若未来要做真桌面融合，先定路线（自建 WE Web 壁纸工程 vs WorkerW 原生注入）再做真机验证，不在本轮拍板。
+
 ## 2026-12-16 QQ guid 持久化暂不改（Codex，代码层评估）
 - 现状：desktop/electron/api/sources/qq.ts 的 vkey GUID 进程内随机、不持久化；qrLogin.ts 的会员探针每次另生成随机 guid。审计只指出“可能”与 Cookie 绑定导致 VIP 误判，未提供真机证据。
 - 结论：在没有 C2/D2 真机复现前，改持久化 guid 会引入本机凭据存储、迁移与旧 Cookie 兼容风险，且无法证明收益；本轮不硬改。若真机复现“本人会员 Cookie 拿不到 purl / 探针误判非会员”，再按用户数据目录持久化稳定 guid 并同步扫码与 Cookie 链路。

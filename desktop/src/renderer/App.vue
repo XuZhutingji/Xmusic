@@ -27,10 +27,11 @@ import { stylePackDef } from './stylePacks'
 import { usePlaylistsStore } from './stores/playlists'
 import { usePlayerStore } from './stores/player'
 import { useUiStore } from './stores/ui'
-import { initAudioEngine } from './audio/engine'
+import { getSpectrum, initAudioEngine } from './audio/engine'
 import { useTrackLyrics, activeLineIndex, lineProgressAt } from './composables/useLyrics'
 import { useCoverColor } from './composables/useCoverColor'
 import { custom, initCustomSettings } from './customSettings'
+import type { WallpaperProtoPayload } from '../shared/ipc'
 
 const playlistsStore = usePlaylistsStore()
 const searchStore = useSearchStore()
@@ -361,6 +362,85 @@ watch(
   },
 )
 
+/* ===== 壁纸播放器样机（3.14 实验，默认关）=====
+   主窗只做数据源：按 120ms 节流推展示状态；频谱只在样机窗可见且播放时
+   采样 40 bins × ~14fps 推给主进程，样机隐藏/最小化/暂停立即停发。 */
+const wallpaperProtoPayload = computed<WallpaperProtoPayload>(() => {
+  const track = playerStore.currentTrack
+  const lines = desktopLyrics.displayLines.value
+  const idx = activeLineIndex(lines, playerStore.positionMs)
+  const stageIdx = lines.length === 0 ? -1 : Math.min(Math.max(idx, 0), lines.length - 1)
+  const cur = stageIdx >= 0 ? lines[stageIdx] : undefined
+  return {
+    hasTrack: Boolean(track),
+    title: track?.title ?? '',
+    artist: track?.artist ?? '',
+    coverUrl: track?.coverUrl ?? '',
+    current: cur?.text ?? (track?.title ?? 'Xmusic 壁纸播放器样机'),
+    translation: cur?.translation ?? '',
+    prev: stageIdx > 0 ? (lines[stageIdx - 1]?.text ?? '') : '',
+    next: stageIdx >= 0 ? (lines[stageIdx + 1]?.text ?? '') : '',
+    lineProgress: lineProgressAt(lines, idx, playerStore.positionMs, track?.durationMs ?? 0),
+    isPlaying: playerStore.isPlaying,
+    positionMs: playerStore.positionMs,
+    durationMs: track?.durationMs ?? 0,
+  }
+})
+const wallProtoVisible = ref(true)
+let wallProtoPushTimer: ReturnType<typeof setTimeout> | null = null
+function pushWallpaperProtoNow(): void {
+  if (!uiStore.wallpaperProtoOn) return
+  window.api.pushWallpaperProto(wallpaperProtoPayload.value)
+}
+const WALLPAPER_SPECTRUM_BINS = 40
+let wallpaperSpectrumTimer: ReturnType<typeof setInterval> | null = null
+function stopWallpaperSpectrum(): void {
+  if (wallpaperSpectrumTimer) {
+    clearInterval(wallpaperSpectrumTimer)
+    wallpaperSpectrumTimer = null
+  }
+}
+function syncWallpaperSpectrum(): void {
+  const shouldRun = uiStore.wallpaperProtoOn && wallProtoVisible.value && playerStore.isPlaying
+  if (shouldRun) {
+    if (!wallpaperSpectrumTimer) {
+      wallpaperSpectrumTimer = setInterval(() => {
+        if (!uiStore.wallpaperProtoOn || !wallProtoVisible.value || !playerStore.isPlaying) return
+        window.api.pushWallpaperProtoSpectrum(Array.from(getSpectrum(WALLPAPER_SPECTRUM_BINS)))
+      }, 70)
+    }
+  } else {
+    stopWallpaperSpectrum()
+    if (uiStore.wallpaperProtoOn) window.api.pushWallpaperProtoSpectrum([])
+  }
+}
+watch(wallpaperProtoPayload, () => {
+  if (!uiStore.wallpaperProtoOn || !wallProtoVisible.value || wallProtoPushTimer) return
+  wallProtoPushTimer = setTimeout(() => {
+    wallProtoPushTimer = null
+    if (uiStore.wallpaperProtoOn && wallProtoVisible.value) pushWallpaperProtoNow()
+  }, 120)
+})
+watch(
+  () => uiStore.wallpaperProtoOn,
+  (on) => {
+    if (on) {
+      // 新开/重开窗：先乐观置可见并推一帧，主进程 ready-to-show 后会再校准
+      wallProtoVisible.value = true
+      pushWallpaperProtoNow()
+    }
+    syncWallpaperSpectrum()
+  },
+)
+watch(wallProtoVisible, (visible) => {
+  if (visible && uiStore.wallpaperProtoOn) pushWallpaperProtoNow()
+  syncWallpaperSpectrum()
+})
+watch(
+  () => playerStore.isPlaying,
+  () => syncWallpaperSpectrum(),
+)
+
 const packFlash = ref('')
 let packFlashTimer: ReturnType<typeof setTimeout> | null = null
 watch(() => uiStore.packTransitionToken, () => {
@@ -373,11 +453,25 @@ function onCustomPresetPack(e: Event) {
   const id = (e as CustomEvent<string>).detail
   if (id && id !== uiStore.stylePackId) uiStore.setStylePack(id as never)
 }
+let unsubWallProtoCommand: (() => void) | null = null
+let unsubWallProtoView: (() => void) | null = null
 onMounted(() => {
   initCustomSettings()
   window.addEventListener('xmusic-custom-preset-pack', onCustomPresetPack)
   void playlistsStore.loadFromDb()
   initAudioEngine(playerStore)
+  unsubWallProtoCommand = window.api.onWallpaperProtoCommand((command) => {
+    if (command === 'toggle') playerStore.togglePlay()
+    else if (command === 'next') playerStore.next(true)
+    else if (command === 'prev') playerStore.prev()
+    else if (command === 'exit') {
+      uiStore.wallpaperProtoOn = false
+      wakeChrome()
+    }
+  })
+  unsubWallProtoView = window.api.onWallpaperProtoViewState((visible) => {
+    wallProtoVisible.value = visible
+  })
   window.addEventListener('keydown', onGlobalKeydown)
   window.addEventListener('mousemove', pokeChrome, { passive: true })
   window.addEventListener('pointerdown', pokeChrome, { passive: true })
@@ -415,6 +509,10 @@ onBeforeUnmount(() => {
   morphAnimation?.cancel()
   if (pushTimer) clearTimeout(pushTimer)
   if (packFlashTimer) clearTimeout(packFlashTimer)
+  if (wallProtoPushTimer) clearTimeout(wallProtoPushTimer)
+  stopWallpaperSpectrum()
+  unsubWallProtoCommand?.()
+  unsubWallProtoView?.()
 })
 </script>
 

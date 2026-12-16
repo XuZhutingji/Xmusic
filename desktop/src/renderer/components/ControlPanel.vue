@@ -58,6 +58,14 @@ function toast(message: string) {
   if (toastTimer) clearTimeout(toastTimer)
   toastTimer = setTimeout(() => { toastText.value = '' }, 4200)
 }
+async function toggleWallpaperProto(event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = await uiStore.toggleWallpaperProto()
+  input.checked = next
+  toast(next
+    ? '壁纸播放器样机已开启（实验）：主窗最小化，Esc 或样机左上角退出'
+    : '壁纸播放器样机已关闭')
+}
 async function fetchDaily(platform: 'qq' | 'netease') {
   if (dailyBusy.value) return
   dailyBusy.value = platform
@@ -268,6 +276,16 @@ function cycleLyrics() {
           <label class="cp-toggle">
             <span>桌面歌词小窗</span>
             <input type="checkbox" :checked="uiStore.desktopLyricsOn" @change="uiStore.toggleDesktopLyrics()" />
+          </label>
+          <label
+            class="cp-toggle cp-toggle--proto"
+            title="实验样机：透明窗近似桌面共存，不是 Wallpaper Engine 真壁纸层；默认关"
+          >
+            <span class="cp-toggle-label">
+              <span>壁纸播放器样机（实验）</span>
+              <i>透明全屏近似融合 · 封面取色歌词 + 极简控件 · 默认关，不替代定版形态</i>
+            </span>
+            <input type="checkbox" :checked="uiStore.wallpaperProtoOn" @change="toggleWallpaperProto" />
           </label>
           <label class="cp-toggle">
             <span>粒子地形</span>
@@ -634,5 +652,18 @@ function cycleLyrics() {
   background: var(--cover-soft, rgba(255,255,255,.12));
   border-color: var(--ui-line, rgba(255,255,255,.12));
   color: var(--ui-ink, var(--text-0));
+}
+.cp-toggle-label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  text-align: left;
+}
+.cp-toggle-label i {
+  font-style: normal;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ui-sub, var(--text-2));
 }
 </style>
