@@ -369,8 +369,8 @@ function saveShare() {
 .bb-veil { position: absolute; inset: 0; pointer-events: none;
   /* 背景压暗模糊更多：主页元素只剩氛围，不透杂字 */
   background: radial-gradient(ellipse 46% 42% at 50% 46%, rgba(10,14,19,.58) 0%, rgba(9,12,17,.68) 58%, rgba(7,10,14,.82) 100%);
-  backdrop-filter: blur(9px) saturate(1.04) brightness(.93);
-  -webkit-backdrop-filter: blur(9px) saturate(1.04) brightness(.93); }
+  backdrop-filter: blur(5px) saturate(1.04) brightness(.93);
+  -webkit-backdrop-filter: blur(5px) saturate(1.04) brightness(.93); }
 .bb-halo { position: absolute; left: 50%; top: 44%; width: min(290px, 64vw); aspect-ratio: 1;
   transform: translate(-50%, -50%); object-fit: cover; border-radius: 50%; pointer-events: none;
   filter: blur(56px) saturate(1.18); opacity: .15;

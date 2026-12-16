@@ -1,3 +1,8 @@
+# 把本文件内容复制到仓库根目录 .github/workflows/build-ios.yml 后，
+# GitHub Actions 就会在云端 Mac 上自动编译未签名 IPA。
+# （Muse 的 GitHub 应用没有 workflows 权限，无法直接创建该文件，
+#  需仓库主人在 GitHub 网页/App 里手动新建一次，之后全自动。）
+#
 name: Build iOS IPA (unsigned)
 
 on:
@@ -10,7 +15,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-14
     defaults:
       run:
         working-directory: ios-app
@@ -61,4 +66,16 @@ jobs:
         run: |
           APP=$(find build/Build/Products -maxdepth 2 -name '*.app' | head -1)
           echo "App bundle: $APP"
-          test -n "$APP
+          test -n "$APP"
+          rm -rf Payload Xmusic.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/Xmusic.app
+          zip -qry Xmusic.ipa Payload
+          ls -lh Xmusic.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Xmusic-unsigned-ipa
+          path: ios-app/Xmusic.ipa
+          if-no-files-found: error
