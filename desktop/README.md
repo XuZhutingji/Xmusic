@@ -26,7 +26,7 @@ npm run dist
 
 - `npm run dev` 由 `scripts/dev.mjs` 编排：先起 Vite（127.0.0.1:5173，strictPort），端口就绪后带 `VITE_DEV_SERVER_URL` 启动 Electron；Electron 退出时一并收掉 Vite。
 - 打包产物路径均为 `app.getPath('userData')`，不写相对路径；原生模块（better-sqlite3，阶段 2 引入）已在 `electron-builder.yml` 配置 `asarUnpack: ['**/*.node']`，并预留 `npm run rebuild:native`（@electron/rebuild）。
-- 图标：`electron-builder` 默认读取 `build/icon.ico`；该文件属于阶段 5「安装包与图标」的素材项，当前未放置则使用默认图标。
+- 图标：`electron-builder` 读取 `build/icon.ico`；该文件已随仓库提供，可用 `npm run icon`（`scripts/make-icon.mjs`，纯 Node 无依赖）重新生成。
 
 ## 阶段 1 范围（后续阶段规划见任务说明）
 
@@ -247,7 +247,7 @@ scripts/test-stage3.mjs       # 端到端测试（真实网络）
 
 ### 本阶段交付
 
-- `build/icon.ico`：Xmusic 品牌图标（`scripts/make-icon.py` 生成，可重复出图）——深空底 + 白色脉冲核心 + 三层青蓝渐变波纹，与应用阶段 4 粒子视觉同调；256/128/64/48/32/16 六档尺寸齐备（任务栏、资源管理器、标题栏各档都有）。
+- `build/icon.ico`：Xmusic 品牌图标（`scripts/make-icon.mjs` 生成，视觉规格同 `scripts/make-icon.py`，可重复出图）——深空底 + 白色脉冲核心 + 三层青蓝渐变波纹，与应用阶段 4 粒子视觉同调；256/128/64/48/32/16 六档尺寸齐备（任务栏、资源管理器、标题栏各档都有）。
 - `electron-builder.yml` 补全 NSIS 细节：非一键安装 + 可改安装目录（per-user，免管理员）、桌面 + 开始菜单双快捷方式、装完自动启动、卸载保留用户数据（歌单库 `xmusic.db` 不随卸载丢）、安装器命名 `Xmusic-Setup-0.1.0.exe`、`asarUnpack: **/*.node`（better-sqlite3 原生模块必需）。
 - `package.json`：description 更新为最终态；新增 `npm run test:stage5`、`npm run icon` 脚本。
 - `scripts/test-stage5.mjs`：31 项静态验证（`npm run test:stage5`）。

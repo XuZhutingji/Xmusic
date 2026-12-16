@@ -8,7 +8,7 @@
 | `src/renderer/assets/fonts/MaShanZheng.woff2` | 马善政字体（约 3.1MB） | 开源字体，可从 Google Fonts 下载 Ma Shan Zheng 后转 woff2，或从现有 Xmusic 安装包中提取 |
 | `src/renderer/assets/default-wallpaper.mp4` | 默认壁纸视频（约 1.4MB） | 从现有 Xmusic 安装包中提取，或替换为任意同名 mp4 |
 | `src/renderer/assets/bunny-icon.png` | 应用内兔子图标 | 从现有 Xmusic 安装包中提取 |
-| `build/icon.ico`、`build/icon.png` | 应用图标（electron-builder 打包用） | 从现有 Xmusic 安装包中提取，或由源图重新生成 ico/png |
+| `build/icon.png` | 应用图标 PNG（非 Windows 打包必需） | 从现有 Xmusic 安装包中提取，或由源图重新生成 |
 | `build/tools/rcedit-x64.exe` | Windows 资源编辑工具（打包脚本用） | 从 rcedit 官方 GitHub releases 下载 x64 版 |
 | `docs/*.png` | 文档截图（约 25 张） | 仅文档配图，缺失不影响构建，可按需重新截图 |
 
