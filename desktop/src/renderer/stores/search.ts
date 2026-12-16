@@ -124,6 +124,8 @@ export const useSearchStore = defineStore('search', {
         album: s.album,
         durationSec: s.durationSec,
         coverUrl: s.coverUrl,
+        isPaid: s.isPaid,
+        unavailable: s.unavailable,
       }))
       if (songs.length === 0) {
         this.error = '请先勾选要入库的歌曲'

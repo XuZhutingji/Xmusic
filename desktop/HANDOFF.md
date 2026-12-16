@@ -23,10 +23,10 @@ pulse-player/
 │  ├─ main.ts                   # 窗口 + 全部 IPC handler
 │  ├─ preload.ts                # window.api 的唯一出口
 │  ├─ db.ts                     # SQLite（playlists / tracks / playlist_tracks / api_cache / settings）
-│  ├─ audioService.ts           # 播放地址解析（QQ vkey / 网易云 / 酷我 / 外部兜底）
+│  ├─ audioService.ts           # 播放地址解析（QQ vkey / 网易云直链）
 │  ├─ audioProxy.ts             # 本地音频代理（绕过 CORS/Referer）
 │  ├─ importService.ts          # 歌单导入落库
-│  ├─ api/sources/{qq,netease,kuwo}.ts
+│  ├─ api/sources/{qq,netease}.ts
 │  └─ services/musicSource.ts   # 多源聚合搜索 + 原版判定（改了会直接影响"能不能播原版"）
 ├─ src/
 │  ├─ shared/ipc.ts             # ⚠️ IPC 契约，渲染层与主进程共用，改这里要同步 preload+main
@@ -48,7 +48,7 @@ pulse-player/
 | 能力 | 入口 | 说明 |
 |---|---|---|
 | 导入歌单 | `window.api.fetchPlaylistImport(rawText, platformHint)` → `confirmImport(playlist)` | 支持网易云/QQ 链接、`163cn.tv` 短链、`c6.y.qq.com/u?__=` 短链、纯数字 ID + 平台选择 |
-| 多源搜索 | `searchSongs(keyword)` → `importSearchSongs(name, songs)` | 聚合酷我 + 网易云，搜到的歌可入库直接播 |
+| 多源搜索 | `searchSongs(keyword)` → `importSearchSongs(name, songs)` | 聚合 QQ 音乐 + 网易云，搜到的歌可入库直接播 |
 | 播放解析 | `resolveAudio(trackId)` | 返回本地代理地址；解析失败返回 `{status:'error', code, message}` |
 | 会员凭据 | `getSettings()` / `saveSettings({qqCookie, neteaseCookie})` | 配了会员 Cookie，VIP 曲才能拿原版直链 |
 | 歌单列表 | `listPlaylists()` | 已落库的所有歌单及其曲目 |
@@ -66,9 +66,8 @@ pulse-player/
                 → 主进程：平台自身解析
                     · QQ   : musicu.fcg vkey → purl 有值即得直链
                     · 网易云: song/media/outer/url 或本地 NCM 服务
-                    · 酷我  : anti.s convert_url
-                → 拿不到时兜底：按「标题 + 歌手 + 专辑 + 时长」去酷我/网易云找同版原曲
-                    · 五道闸：标题归一化相等 / 无版本标记 / 时长差 ≤12s / 歌手严格相等 / 专辑佐证
+                → 拿不到时兜底：按「标题 + 歌手 + 专辑 + 时长」去 QQ 音乐/网易云找同版原曲
+                    · 闸门：标题归一化相等 / 无版本标记 / 时长差 ≤5s（专辑同名可放宽到 ≤10s）/ 主唱对上 / 专辑佐证
                 → 仍拿不到：返回 error，并在 message 里说明「需配会员 Cookie」
             → 成功：经本地代理 http://127.0.0.1:<port>/audio?u=<远程直链> 播放
             → 失败：engine 立即 stopAudio() 并显示「无法播放《X》：原因」，不会静默跳歌
@@ -131,7 +130,7 @@ Start-Process -FilePath "$env:LOCALAPPDATA\Programs\PulsePlayer\PulsePlayer.exe"
 ## 7. 当前已知限制（如实告知，别在 UI 上撒谎）
 
 1. **VIP / 独家曲免登录拿不到原版直链**。QQ vkey 对 VIP 曲 `purl` 为空，网易云 outer url 对无版权曲返回 0 字节。
-   - 现状：这类曲目会去酷我 / 网易云兜底找同版原曲，命中才播；不命中就明确报错。
+   - 现状：这类曲目会在 QQ 音乐 / 网易云内兜底找同版原曲，命中才播；不命中就明确报错。
    - 提升办法：用户在「会员账号」里贴自己的会员 Cookie，VIP 原版就能直出。
 2. 兜底只接受**严格同版**（跳过 cover / DJ / 现场 / 试听片段）。宁可提示不可播，也不放错版——这是用户明确要求。
 3. 试听片段（<50s）在搜索与兜底里都被过滤掉了。

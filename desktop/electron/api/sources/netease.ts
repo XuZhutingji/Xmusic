@@ -77,11 +77,12 @@ export function mapCloudSong(s: CloudSong): NeteaseSong | null {
   }
 }
 
-async function searchCloud(keyword: string, limit: number, cookie: string): Promise<NeteaseSong[]> {
+async function searchCloud(keyword: string, limit: number, cookie: string, signal?: AbortSignal): Promise<NeteaseSong[]> {
   const res = await axios.get('https://music.163.com/api/cloudsearch/pc', {
     params: { s: keyword, type: 1, limit: Math.max(1, Math.min(60, limit)), offset: 0 },
     headers: neHeaders(cookie),
     timeout: 12000,
+    signal,
   })
   const songs: CloudSong[] = res.data?.result?.songs ?? []
   const out: NeteaseSong[] = []
@@ -93,11 +94,12 @@ async function searchCloud(keyword: string, limit: number, cookie: string): Prom
   return out
 }
 
-async function searchLegacy(keyword: string, limit: number, cookie: string): Promise<NeteaseSong[]> {
+async function searchLegacy(keyword: string, limit: number, cookie: string, signal?: AbortSignal): Promise<NeteaseSong[]> {
   const res = await axios.get('https://music.163.com/api/search/get', {
     params: { s: keyword, type: 1, limit: Math.max(1, Math.min(60, limit)), offset: 0 },
     headers: neHeaders(cookie),
     timeout: 12000,
+    signal,
   })
   const songs: unknown[] = res.data?.result?.songs ?? []
   const out: NeteaseSong[] = []
@@ -128,14 +130,14 @@ async function searchLegacy(keyword: string, limit: number, cookie: string): Pro
   return out
 }
 
-export async function searchNetease(keyword: string, limit = 12, cookie = ''): Promise<NeteaseSong[]> {
+export async function searchNetease(keyword: string, limit = 12, cookie = '', signal?: AbortSignal): Promise<NeteaseSong[]> {
   try {
-    const cloud = await searchCloud(keyword, limit, cookie)
+    const cloud = await searchCloud(keyword, limit, cookie, signal)
     if (cloud.length > 0) return cloud
   } catch {
     // cloudsearch 失败回退旧接口
   }
-  return searchLegacy(keyword, limit, cookie)
+  return searchLegacy(keyword, limit, cookie, signal)
 }
 
 interface EnhanceUrlItem {
@@ -150,6 +152,7 @@ async function enhancePlayUrl(
   id: string,
   cookie: string,
   expectedDurationSec: number,
+  signal?: AbortSignal,
 ): Promise<string | null> {
   for (const level of ['standard', 'exhigh']) {
     try {
@@ -157,6 +160,7 @@ async function enhancePlayUrl(
         params: { ids: `[${id}]`, level, encodeType: 'mp3' },
         headers: neHeaders(cookie),
         timeout: 12000,
+        signal,
       })
       const item = (res.data?.data?.[0] ?? null) as EnhanceUrlItem | null
       if (!item?.url || item.code !== 200) continue
@@ -164,6 +168,7 @@ async function enhancePlayUrl(
       const probe = await probeAudioUrl(item.url, {
         referer: 'https://music.163.com/',
         expectedDurationSec,
+        signal,
       })
       if (probe.ok) return probe.finalUrl
     } catch {
@@ -182,16 +187,18 @@ export async function neteasePlayUrl(
   id: string,
   cookie: string,
   expectedDurationSec = 0,
+  signal?: AbortSignal,
 ): Promise<string | null> {
   const cookieVariants = cookie ? [cookie, ''] : ['']
   for (const ck of cookieVariants) {
-    const enhanced = await enhancePlayUrl(id, ck, expectedDurationSec)
+    const enhanced = await enhancePlayUrl(id, ck, expectedDurationSec, signal)
     if (enhanced) return enhanced
     const outer = `https://music.163.com/song/media/outer/url?id=${encodeURIComponent(id)}.mp3`
     const url = await validatedAudioUrl(outer, {
       referer: 'https://music.163.com/',
       cookie: ck || undefined,
       expectedDurationSec,
+      signal,
     })
     if (url) return url
   }
@@ -202,11 +209,13 @@ export async function neteasePlayUrl(
 export async function neteaseLyrics(
   id: string,
   cookie = '',
+  signal?: AbortSignal,
 ): Promise<{ lyric: string; translation: string }> {
   const res = await axios.get('https://music.163.com/api/song/lyric', {
     params: { id, lv: -1, kv: -1, tv: -1 },
     headers: neHeaders(cookie),
     timeout: 12000,
+    signal,
   })
   return {
     lyric: res.data?.lrc?.lyric ?? '',

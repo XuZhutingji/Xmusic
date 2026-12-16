@@ -17,6 +17,7 @@
 ## 待合并
 
 ## 待验收
+- [ ] desktop 审计修复：搜索权益透传 / 超时取消 / 扫码会话与 UX 加固 / 纯函数断言——代码层已改，待真机验收（负责人：Codex，分支：codex/3.14-audit-fix）
 - [ ] Windows 性能优化：搜索慢/QQ 0 首修复——代码层已改，待真机验收（负责人：Codex，分支：codex/3.14-search-fix）
 - [ ] PC UI 硬编码颜色收口为变量 + 低风险去繁（负责人：DeepSeek，分支：deepseek/3.14-batch；代码层已改、待真机验证，待 Muse 验收，不合并 main）
 

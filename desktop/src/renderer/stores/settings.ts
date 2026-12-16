@@ -54,6 +54,8 @@ export const useSettingsStore = defineStore('settings', () => {
      generation 守卫防关面板后旧轮询回写。轮询节奏与手机版同口径：
      立刻首轮 + 返回后约 1.2s 再轮，不做指数退避拖慢状态上屏。 */
   const QR_AUTO_REFRESH_MAX = 3
+  /** 主进程单次同步导入上限：UI 先拦，避免 >50 个歌单被静默截断 */
+  const SYNC_IMPORT_MAX = 50
   const qrAutoRefresh: Record<AuthPlatform, number> = { qq: 0, netease: 0 }
   const qrGeneration: Record<AuthPlatform, number> = { qq: 0, netease: 0 }
 
@@ -139,10 +141,10 @@ export const useSettingsStore = defineStore('settings', () => {
     qrGeneration[platform] += 1
     qrAutoRefresh[platform] = 0
     stopPolling(platform)
-    if (qr[platform].phase === 'waiting' || qr[platform].phase === 'scanned' || qr[platform].phase === 'loading') {
-      qr[platform] = freshCard()
-      void window.api.cancelQrLogin(platform).catch(() => undefined)
-    }
+    // 无论 expired/error 都通知主进程清旧会话；success 后通常无会话，
+    // 重复 cancel 无副作用。这样关面板/切平台不会留下旧连接或旧落盘窗口。
+    qr[platform] = freshCard()
+    void window.api.cancelQrLogin(platform).catch(() => undefined)
   }
 
   async function startQr(platform: AuthPlatform, autoRefresh = false, notice = ''): Promise<void> {
@@ -206,11 +208,11 @@ export const useSettingsStore = defineStore('settings', () => {
         stopPolling(platform)
         if (qrAutoRefresh[platform] < QR_AUTO_REFRESH_MAX) {
           qrAutoRefresh[platform] += 1
-          qr[platform] = { phase: 'loading', qrImage: qr[platform].qrImage, diagnostic: result.diagnostic ?? qr[platform].diagnostic,
+          qr[platform] = { phase: 'loading', qrImage: '', diagnostic: result.diagnostic ?? qr[platform].diagnostic,
             message: `二维码已过期，正在自动刷新（${qrAutoRefresh[platform]}/${QR_AUTO_REFRESH_MAX}）…` }
           setTimeout(() => { if (generation === qrGeneration[platform]) void startQr(platform, true) }, 600)
         } else {
-          qr[platform] = { phase: 'expired', qrImage: qr[platform].qrImage, diagnostic: result.diagnostic ?? qr[platform].diagnostic,
+          qr[platform] = { phase: 'expired', qrImage: '', diagnostic: result.diagnostic ?? qr[platform].diagnostic,
             message: '二维码多次过期，请点刷新二维码重试' }
         }
         return
@@ -223,12 +225,12 @@ export const useSettingsStore = defineStore('settings', () => {
         stopPolling(platform)
         if (qrAutoRefresh[platform] < QR_AUTO_REFRESH_MAX) {
           qrAutoRefresh[platform] += 1
-          qr[platform] = { phase: 'loading', qrImage: qr[platform].qrImage, diagnostic: result.diagnostic ?? qr[platform].diagnostic,
+          qr[platform] = { phase: 'loading', qrImage: '', diagnostic: result.diagnostic ?? qr[platform].diagnostic,
             message: `${result.message}，正在刷新二维码…` }
           const notice = result.message
           setTimeout(() => { if (generation === qrGeneration[platform]) void startQr(platform, true, notice) }, 600)
         } else {
-          qr[platform] = { phase: 'error', qrImage: qr[platform].qrImage, message: result.message, diagnostic: result.diagnostic ?? qr[platform].diagnostic }
+          qr[platform] = { phase: 'error', qrImage: '', message: result.message, diagnostic: result.diagnostic ?? qr[platform].diagnostic }
         }
         return
       }
@@ -301,12 +303,21 @@ export const useSettingsStore = defineStore('settings', () => {
     syncPicker.error = ''
   }
   function toggleSyncItem(id: string): void {
-    syncPicker.selected = syncPicker.selected.includes(id)
-      ? syncPicker.selected.filter((x) => x !== id)
-      : [...syncPicker.selected, id]
+    if (syncPicker.selected.includes(id)) {
+      syncPicker.selected = syncPicker.selected.filter((x) => x !== id)
+      return
+    }
+    if (syncPicker.selected.length >= SYNC_IMPORT_MAX) {
+      info.value = `一次最多导入 ${SYNC_IMPORT_MAX} 个歌单，请先取消部分勾选`
+      return
+    }
+    syncPicker.selected = [...syncPicker.selected, id]
   }
   function setSyncAll(on: boolean): void {
-    syncPicker.selected = on ? syncPicker.items.map((p) => p.id) : []
+    syncPicker.selected = on ? syncPicker.items.slice(0, SYNC_IMPORT_MAX).map((p) => p.id) : []
+    info.value = on && syncPicker.items.length > SYNC_IMPORT_MAX
+      ? `已勾选前 ${SYNC_IMPORT_MAX} 个歌单，其余请分批导入`
+      : ''
   }
   async function confirmSyncImport(): Promise<void> {
     const platform = syncPicker.platform
