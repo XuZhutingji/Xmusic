@@ -2,6 +2,13 @@
 
 最新在最上面。格式见 TEAM.md「交接」一节。
 
+## 2026-12-16 CodeBuddy 文档漂移更正 + 手机真机清单 + 三端打包审计
+- 改了什么：①**更正文档漂移**——`.agents/ACCEPTANCE-PC.md` 第 I 节 I3 原写「声道法只在模型就绪前兜底（`SeparationPanel.vue:181-182`）」与实现不符，改为「模型未就绪保持原曲、不回中/侧声道法兜底」，锚定 `engine.ts:59` 与 `applySeparationGains()`（mid/side 恒 0、无双轨时原曲恒 1）；`desktop/docs/SEPARATION-RESEARCH.md` 补注「3.14 已停用声道法」，保留 2026-12-10 调研表原文。顺查：status/codex.md、TASKBOOK-3.14.md、ACCEPTANCE-PC.md I 节导语/第 8 节状态均与停用现状一致不动；DELIVERY-1.1.0.md / UI-CHANGELOG.md 为历史版本记录不改。②**新增手机真机验收清单** `.agents/ACCEPTANCE-MOBILE.md`：把 AUDIT-MOBILE-SYNC 九项问题（盲盒播放/封面、VIP、横屏、p1–p5、返回、预设整套切换）+ 灵动岛点开返回、锁屏大封面写成可执行真机步骤（测什么/怎么测/算过/证据/结论），与 ACCEPTANCE-PC.md 第 7 节 M1–M11 交叉引用；按用户要求标注「预置未执行，等 app 总体做好、三端齐了再验」。③**新增三端打包差距审计** `.agents/AUDIT-PACKAGING.md`：Windows exe / iOS IPA / 安卓逐条列构建入口、CI、签名现状与缺口。④`ACCEPTANCE-PC.md` 第 7/8 节加两处交叉引用与漂移更正记录。
+- 动了哪些文件：`.agents/ACCEPTANCE-PC.md`、`.agents/HANDOFF.md`、`.agents/status/workbuddy.md`、`.agents/ACCEPTANCE-MOBILE.md`（新）、`.agents/AUDIT-PACKAGING.md`（新）、`desktop/docs/SEPARATION-RESEARCH.md`（补注）。**未改任何业务代码、CI 配置、五套定版播放页；p2 起雾玻璃保留本来效果；未提交密钥/Cookie/账号。**
+- 怎么测的 / 结果：静态取证——读 `engine.ts:35-70` 与 `SeparationPanel.vue` 确认声道法已停用（midGain/sideGain 恒 0）；全仓 grep「声道法/兜底」分类核对当前态与历史文档；`wc -l` + `git show` 核实 `.github/workflows/build-ios.yml` 自 `7698ae6` 起即 64 行截断（模板 81 行，缺 zip/upload 步骤，自动构建从未成功）；`find` 核实安卓仅 `app/` 8 文件、无 gradle wrapper/根工程文件、无 keystore/证书/entitlements；`grep` 核实三端版本仍 3.1.3a、安卓无 cleartext/网络安全配置、iOS pbxproj `CODE_SIGN_STYLE=Automatic` 但无 Team ID、Codemagic 与 GitHub Actions 均 `CODE_SIGNING_ALLOWED=NO`。全部为文档/配置静态核对，未跑构建、未打包、未上真机。
+- 没验证的：三端均未实跑构建/签名；GitHub Actions 与 Codemagic 云端 IPA 产物、Windows Setup.exe 安装体验、安卓 APK 产出均待验；手机 8 个执行项 + M1–M11 全部「预置未执行」；按用户要求等 app 总体做好再真机验收。
+- 风险与下一步：①修/停用已损坏的 `build-ios.yml` 并改 `README-ios.md:19-22` 的「需手动建 workflow」漂移；②安卓工程骨架缺失为最大缺口，需补 gradle wrapper 与根工程文件 + CI + 签名；③三端升版 3.14a 并定签名/凭据方案（写 DECISIONS.md 待确认）；④三端产物齐备后按 `ACCEPTANCE-MOBILE.md` 真机过。分支 `workbuddy/3.14-mobile-doc`，本轮提交见下，**未合 main、未 push**，交 Claude/Muse 验收合并。
+
 ## 2026-12-16 CodeBuddy 手机↔PC 同步差距审计 + 音频分离验收节
 - 改了什么：新增 `.agents/AUDIT-MOBILE-SYNC.md`——对照 desktop/ 当前 main 与 ios-app/（及安卓/iOS 壳），按「PC 定版后同步顺序」分门禁+五梯队逐项核九项已知真机问题（盲盒不播无封面、VIP 读不到、横屏、p1 字重叠、p2 动画、p3 排满、p4/p5 竖屏、返回点不动、预设无区别）；`.agents/ACCEPTANCE-PC.md` 新增第 I 节音频分离验收（I1 下了就能去、I2 下载不卡返回、I3 比例控制、I4 资源安全边界），6s/8s 与 I1–I3 判定线仍标「待用户确认」。
 - 动了哪些文件：`.agents/AUDIT-MOBILE-SYNC.md`（新）、`.agents/ACCEPTANCE-PC.md`、`.agents/HANDOFF.md`、`.agents/status/workbuddy.md`。未改任何业务代码，未动五套定版播放页，p2 起雾玻璃保留本来效果。
