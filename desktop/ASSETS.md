@@ -4,6 +4,7 @@
 
 | 路径 | 说明 | 来源 / 再生方式 |
 |---|---|---|
+| `resources/models/UVR-MDX-NET-Voc_FT.onnx` | 人声分离模型（约 64MB），随 Windows 安装包内置 | `npm run ensure:model` 自动补齐并校验 SHA-256；`npm run dist` 打包前会自动执行 |
 | `src/renderer/assets/ort/ort-wasm-simd-threaded.jsep.wasm` | onnxruntime-web 的 WASM 运行时（人声/伴奏分离用，约 23MB） | `npm install` 后从 `node_modules/onnxruntime-web/dist/` 复制同名文件到该路径 |
 | `src/renderer/assets/fonts/MaShanZheng.woff2` | 马善政字体（约 3.1MB） | 开源字体，可从 Google Fonts 下载 Ma Shan Zheng 后转 woff2，或从现有 Xmusic 安装包中提取 |
 | `src/renderer/assets/default-wallpaper.mp4` | 默认壁纸视频（约 1.4MB） | 从现有 Xmusic 安装包中提取，或替换为任意同名 mp4 |

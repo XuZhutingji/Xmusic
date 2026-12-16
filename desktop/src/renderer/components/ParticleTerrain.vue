@@ -12,7 +12,7 @@ let raf = 0
 let cols = 72
 let rows = 30
 let slowFrames = 0
-/* 资源占用：窗口隐藏/最小化 → 停帧；失焦 → ~20fps 降帧；回焦恢复满帧 */
+/* 资源占用：隐藏/最小化停帧；常驻 ~30fps（慢波氛围层，60fps 无可见收益）、失焦 ~20fps */
 let lowPower = false
 let lastFrameAt = 0
 
@@ -52,6 +52,8 @@ function draw(t: number) {
     const depth = j / (rows - 1) // 0 远 1 近
     const yBase = h * (0.52 + depth * 0.46)
     const spread = 0.35 + depth * 1.15
+    // alpha 只随行深变化：整行共用一次 fillStyle，不再逐粒子拼 rgba 字符串
+    ctx.fillStyle = `rgba(${r},${g},${b},${(0.05 + depth * 0.34).toFixed(3)})`
     for (let i = 0; i < cols; i++) {
       const u = i / (cols - 1) - 0.5
       const wave =
@@ -62,17 +64,16 @@ function draw(t: number) {
       const x = w / 2 + u * w * spread
       const y = yBase - lift
       const size = (0.45 + depth * 1.25) * (1 + Math.max(0, wave) * 0.5)
-      const alpha = 0.05 + depth * 0.34
       ctx.beginPath()
       ctx.arc(x, y, size, 0, Math.PI * 2)
-      ctx.fillStyle = `rgba(${r},${g},${b},${alpha.toFixed(3)})`
       ctx.fill()
     }
   }
 }
 
 function loop(t: number) {
-  if (lowPower && lastFrameAt && t - lastFrameAt < 50) { raf = requestAnimationFrame(loop); return }
+  const minInterval = lowPower ? 50 : 33
+  if (lastFrameAt && t - lastFrameAt < minInterval) { raf = requestAnimationFrame(loop); return }
   lastFrameAt = t
   const start = performance.now()
   draw(t)
@@ -87,7 +88,7 @@ function loop(t: number) {
 function resize() {
   const canvas = canvasRef.value
   if (!canvas) return
-  const dpr = Math.min(1.5, window.devicePixelRatio || 1)
+  const dpr = Math.min(1, window.devicePixelRatio || 1) // 柔光圆点不需要高清画布，封顶 1 省填充率
   canvas.width = Math.floor(window.innerWidth * dpr)
   canvas.height = Math.floor(window.innerHeight * dpr)
 }

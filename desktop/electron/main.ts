@@ -37,9 +37,9 @@ import { scanLocalFolder } from './services/localMusic'
 import { fetchCoverImageDataUrl } from './services/coverImage'
 import { scanWallpaperLibrary } from './services/wallpaperLibrary'
 import {
-  cancelSeparationModelDownload,
-  downloadSeparationModel, separationCacheGet, separationCachePut,
-  separationModelPath, separationModelStatus,
+  bundledSeparationModelPath, cancelSeparationModelDownload,
+  ensureSeparationModel, separationCacheGet, separationCachePut,
+  separationModelStatus,
 } from './services/separation'
 import {
   fetchAccountProfile,
@@ -196,13 +196,30 @@ if (!gotLock) {
     ipcMain.handle(IPC_CHANNELS.PLAYLIST_DELETE, (_e, id: string) => db.deletePlaylist(id))
     ipcMain.handle(IPC_CHANNELS.PLAYLIST_ADD_TRACK, (_e, playlistId: string, track: Track) => db.addTrackToPlaylist(playlistId, track))
     ipcMain.handle(IPC_CHANNELS.PLAYLIST_REMOVE_TRACK, (_e, playlistId: string, trackId: string) => db.removeTrackFromPlaylist(playlistId, trackId))
-    ipcMain.handle(IPC_CHANNELS.SEPARATION_MODEL_STATUS, () => separationModelStatus(app.getPath('userData')))
-    ipcMain.handle(IPC_CHANNELS.SEPARATION_MODEL_DOWNLOAD, async (event) => {
-      const userData = app.getPath('userData')
-      const result = await downloadSeparationModel(userData, (received, total) => {
-        event.sender.send(IPC_CHANNELS.SEPARATION_MODEL_PROGRESS, { received, total })
-      })
-      return { ...result, modelUrl: result.ok && audioProxy ? audioProxy.registerLocalFile(separationModelPath(userData)) : '' }
+    const bundledModelPath = bundledSeparationModelPath(
+      app.isPackaged,
+      process.resourcesPath,
+      app.getAppPath(),
+    )
+    ipcMain.handle(
+      IPC_CHANNELS.SEPARATION_MODEL_STATUS,
+      () => separationModelStatus(app.getPath('userData'), bundledModelPath),
+    )
+    ipcMain.handle(IPC_CHANNELS.SEPARATION_MODEL_ENSURE, async (event) => {
+      const result = await ensureSeparationModel(
+        app.getPath('userData'),
+        bundledModelPath,
+        (received, total) => {
+          event.sender.send(IPC_CHANNELS.SEPARATION_MODEL_PROGRESS, { received, total })
+        },
+      )
+      return {
+        ok: result.ok,
+        message: result.message,
+        modelUrl: result.ok && result.path && audioProxy
+          ? audioProxy.registerLocalFile(result.path)
+          : '',
+      }
     })
     ipcMain.handle(IPC_CHANNELS.SEPARATION_MODEL_CANCEL, () => cancelSeparationModelDownload())
     ipcMain.handle(IPC_CHANNELS.SEPARATION_CACHE_GET, (_e, trackId: string) => separationCacheGet(app.getPath('userData'), trackId))

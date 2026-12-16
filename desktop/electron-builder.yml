@@ -13,6 +13,11 @@ files:
   - dist-electron/**
   - package.json
 
+# 人声分离模型随安装包内置，装完即可用，不在用户机器上运行时下载。
+extraResources:
+  - from: resources/models/UVR-MDX-NET-Voc_FT.onnx
+    to: models/UVR-MDX-NET-Voc_FT.onnx
+
 # 打包后自行写图标/版本信息（见 scripts/afterPack.cjs）
 afterPack: scripts/afterPack.cjs
 

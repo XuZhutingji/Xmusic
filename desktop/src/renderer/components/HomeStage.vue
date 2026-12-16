@@ -713,7 +713,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
     @pointercancel="onPointerUp"
   >
     <ParticleTerrain
-      v-if="uiStore.particleTerrainOn && focusedTrack"
+      v-if="uiStore.particleTerrainOn && focusedTrack && !suspended"
       class="home-terrain"
       :accent="coverColor.hex"
       :playing="isFocusedCurrent && playerStore.isPlaying"
