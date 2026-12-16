@@ -87,3 +87,11 @@
 - 怎么测的 / 结果：desktop 下 npm run typecheck:electron、npm run typecheck:renderer 均 0 错误；npm run build:electron 后 npm run test:audit-pure 11/11 PASS；git diff --check 通过。build:renderer 在本副本仍被既有缺失 bunny-icon.png 资产挡住，非本轮引入。
 - 没验证的：Electron/Windows 真机未跑：模型实际下载速率、取消按钮、Worker ORT WebGPU/WASM 成功率、整首分离耗时、切歌/返回不串结果、恢复原曲听感无爆音均待验；按规则记“代码层已改，待验证”。
 - 风险与下一步：当前只用 UVR 官方 GitHub release 直链，未自行加第三方加速域名；若真机首下仍慢，需用户确认镜像/自建通道后再改。已提交本分支，不自行合 main、不 push。
+## 2026-12-16 Codex 分离双轨节流小修 + BlindBox图源合规
+- 改了什么：
+  - R4：新增 `background:precise-work` IPC；分离双轨 250ms 同步定时器建立时向主进程声明 preciseWork，主窗最小化也保持节流关闭；清双轨/恢复原曲时撤下。壁纸样机、壁纸窗、桌面歌词、扫码原判定取并集，不误伤。
+  - BlindBox：手机 demo:3 的 kuwo 封面换成网易云专辑封面；两端组件主体对齐（封面/光晕失败兜底、演示曲可揭晓播、分享卡兜底），桌面保留主进程 fetchCoverImage 取图，避免 CDN CORS 导致分享图缺封面；桌面 App 补真曲演示池与按歌名+歌手搜播兜底。
+- 动了哪些文件：`desktop/electron/main.ts`、`desktop/electron/preload.ts`、`desktop/src/shared/ipc.ts`、`desktop/src/renderer/audio/engine.ts`、`desktop/src/renderer/App.vue`、`desktop/src/renderer/components/BlindBox.vue`、`ios-app/src/components/BlindBox.vue`；`.agents/HANDOFF.md`、`.agents/status/codex.md`。
+- 怎么测的 / 结果：desktop `npm run typecheck:electron` 0 错误、`npm run typecheck:renderer` 0 错误、`npm run test:audit-pure` 11/11 PASS；手机端无独立 typecheck 脚本，`npm run build` 在 ensure-assets 下载 bundled model 阶段阻塞未完成，改跑其中的 `npx vue-tsc --noEmit` 0 错误。
+- 没验证的：Windows/Electron 真机未跑（主窗最小化时分离双轨漂移、节流撤下/恢复、壁纸与扫码放行）；手机/PC 盲盒真机未跑（kuwo 换网易云封面加载、演示搜播、封面失败兜底、分享卡）。一律记“代码层已改，待验证”。
+- 风险与下一步：`setStemTracks` 内部先 clear 后 set，IPC 状态最终为 true；如真机发现竞态可改为状态开关直写。BlindBox 对齐后需并排看两端卡片/立方体/分享卡无布局回退。分支 `codex/3.14-sepfix`，不自行合 main、不 push。

@@ -23,6 +23,8 @@ export const IPC_CHANNELS = {
   SEPARATION_MODEL_CANCEL: 'separation:model-cancel',
   SEPARATION_CACHE_GET: 'separation:cache-get',
   SEPARATION_CACHE_PUT: 'separation:cache-put',
+  /** 主窗渲染层报告：分离双轨 250ms 同步定时器在跑，主窗最小化时需放行 preciseWork */
+  PRECISE_WORK_SET: 'background:precise-work',
   /** 解析歌曲可播放地址（主进程经本地音频代理返回 127.0.0.1 地址） */
   PLAYER_RESOLVE_AUDIO: 'player:resolve-audio',
   /** 拉取歌词（QQ / 网易云官方歌词接口，聚合匹配时用匹配曲目的歌词） */
@@ -251,6 +253,8 @@ export interface PulseApi {
   onSeparationProgress(callback: (p: { received: number; total: number }) => void): () => void
   separationCacheGet(trackId: string): Promise<{ vocals: ArrayBuffer; instrumental: ArrayBuffer } | null>
   separationCachePut(trackId: string, vocals: ArrayBuffer, instrumental: ArrayBuffer): Promise<void>
+  /** 分离双轨需要精确 250ms 对齐时打开；清双轨/恢复原曲时关闭 */
+  setPreciseBackgroundWork(active: boolean): Promise<void>
   /**
    * 解析一首歌的可播放地址（QQ vkey / 网易云 song/url → 包一层本地音频代理）。
    * 平台自身拿不到直链时，主进程会按「歌名+歌手」去外部源兜底。

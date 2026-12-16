@@ -1,6 +1,6 @@
-# Codex 状态
+﻿# Codex 状态
 
-- 状态：音频分离「下了就能去」代码层已改，等待 Claude/Muse 验收合并
-- 分支：codex/3.14-separation
+- 状态：分离双轨节流小修 + BlindBox图源合规 代码层已改，等待 Claude/Muse 验收合并
+- 分支：codex/3.14-sepfix
 - 最近更新：2026-12-16
-- 备注：模型首下走主进程后台流式下载（进度/SHA-256/可取消），推理进渲染层 Web Worker；切歌/恢复原曲/卸载统一 generation+取消；滑杆只控制模型双轨，模型未就绪时保留原曲，不回声道法。已跑 typecheck:electron / typecheck:renderer / test:audit-pure；真机未验，不写已修好。
+- 备注：R4 分离双轨经 IPC 纳入 preciseWork 放行，清双轨/恢复原曲撤下；壁纸/桌面歌词/扫码判定保留。手机 BlindBox kuwo 图源改网易云，两端组件能力对齐，桌面分享卡保留主进程取图。已跑 desktop 两 typecheck+audit-pure，手机端 vue-tsc 通过；真机未验，不写已修好。
