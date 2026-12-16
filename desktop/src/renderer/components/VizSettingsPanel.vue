@@ -179,8 +179,8 @@ function onMotionInput(event: Event) {
   padding: 8px 10px;
   border-radius: var(--radius-input);
   background: var(--danger-weak);
-  border: 1px solid rgba(226, 104, 95, 0.3);
-  color: #eda49e;
+  border: 1px solid color-mix(in srgb, var(--danger, #e2685f) 30%, transparent);
+  color: color-mix(in srgb, var(--danger, #e2685f) 55%, #fff);
   font-size: 11.5px;
   line-height: 1.6;
 }
@@ -300,8 +300,8 @@ function onMotionInput(event: Event) {
 .vizp-swatch--auto {
   display: grid;
   place-items: center;
-  background: linear-gradient(135deg, #d8ded9, #77847c);
-  color: #14181d;
+  background: linear-gradient(135deg, var(--ui-ink, #d8ded9), var(--cover-accent, #77847c));
+  color: var(--ui-invert-ink, #14181d);
   font-size: 7.5px;
   font-weight: 600;
 }

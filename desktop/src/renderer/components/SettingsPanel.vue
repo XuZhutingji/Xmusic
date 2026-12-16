@@ -265,7 +265,7 @@ const cards = computed(() =>
 }
 
 .auth-card {
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.09));
 
   
   display: flex;
@@ -286,15 +286,15 @@ const cards = computed(() =>
   font-size: 14px;
   font-weight: 600;
   letter-spacing: 0.04em;
-  color: var(--text-0);
+  color: var(--ui-ink, var(--text-0));
 }
 
 .auth-vip {
   font-size: 10.5px;
   letter-spacing: 0.08em;
-  color: var(--pink-strong);
-  border: 1px solid var(--pink-glow);
-  background: var(--pink-weak);
+  color: var(--cover-accent, var(--pink-strong));
+  border: 1px solid color-mix(in srgb, var(--cover-accent, #e879c6) 55%, transparent);
+  background: var(--cover-soft, var(--pink-weak));
   border-radius: 999px;
   padding: 2px 8px;
 }
@@ -313,22 +313,24 @@ const cards = computed(() =>
   height: 64px;
   border-radius: 50%;
   object-fit: cover;
-  border: 2px solid var(--pink-glow);
-  box-shadow: 0 0 24px var(--pink-weak);
+  border: 2px solid var(--cover-accent, var(--pink-glow));
+  box-shadow: 0 0 24px var(--cover-soft, var(--pink-weak));
 }
 
 .auth-avatar-fallback {
   display: grid;
   place-items: center;
   font-size: 24px;
-  color: var(--text-0);
-  background: linear-gradient(140deg, rgba(232, 121, 198, 0.35), rgba(80, 90, 140, 0.35));
+  color: var(--ui-ink, var(--text-0));
+  background: linear-gradient(140deg,
+    color-mix(in srgb, var(--cover-accent, #e879c6) 35%, transparent),
+    color-mix(in srgb, var(--cover-deep, #505a8c) 60%, transparent));
 }
 
 .auth-nickname {
   font-size: 15px;
   font-weight: 600;
-  color: var(--text-0);
+  color: var(--ui-ink, var(--text-0));
   max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -338,7 +340,7 @@ const cards = computed(() =>
 .auth-status-line {
   margin-top: 3px;
   font-size: 11.5px;
-  color: var(--text-2);
+  color: var(--ui-sub, var(--text-2));
 }
 
 .auth-qr-zone {
@@ -353,6 +355,7 @@ const cards = computed(() =>
   width: 168px;
   height: 168px;
   border-radius: 14px;
+  /* 二维码静区必须近白才扫得动，不随主题；真码出现时由 global 强制近白。 */
   background: #f4f6f5;
   display: grid;
   place-items: center;
@@ -361,13 +364,14 @@ const cards = computed(() =>
 }
 
 .auth-qr-box.is-waiting {
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 8px 32px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 0 0 1px var(--ui-line, rgba(255, 255, 255, 0.14)), 0 8px 32px rgba(0, 0, 0, 0.35);
   animation: auth-qr-breathe 2.4s var(--ease-soft) infinite;
 }
 
 .auth-qr-box.is-scanned,
 .auth-qr-box.is-success {
-  box-shadow: 0 0 0 2px var(--pink-glow), 0 0 32px var(--pink-weak);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--cover-accent, #e879c6) 55%, transparent),
+    0 0 32px var(--cover-soft, var(--pink-weak));
 }
 
 .auth-qr-img {
@@ -385,7 +389,7 @@ const cards = computed(() =>
 }
 
 .auth-qr-placeholder {
-  color: #5a6470;
+  color: var(--ui-sub, #5a6470);
   font-size: 13px;
   letter-spacing: 0.1em;
 }
@@ -395,8 +399,8 @@ const cards = computed(() =>
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  border: 3px solid rgba(90, 100, 112, 0.25);
-  border-top-color: var(--pink);
+  border: 3px solid color-mix(in srgb, var(--ui-ink, #5a6470) 25%, transparent);
+  border-top-color: var(--cover-accent, var(--pink));
   animation: auth-spin 0.8s linear infinite;
 }
 
@@ -405,7 +409,7 @@ const cards = computed(() =>
   inset: 0;
   display: grid;
   place-items: center;
-  background: rgba(10, 14, 20, 0.45);
+  background: color-mix(in srgb, var(--cover-deep, #0a0e14) 45%, transparent);
   animation: auth-fade-in 300ms var(--ease-soft);
 }
 
@@ -416,9 +420,9 @@ const cards = computed(() =>
   display: grid;
   place-items: center;
   font-size: 26px;
-  color: #fff;
-  background: var(--pink);
-  box-shadow: 0 0 28px var(--pink-glow);
+  color: var(--cover-on-accent, #fff);
+  background: var(--cover-accent, var(--pink));
+  box-shadow: 0 0 28px var(--cover-glow, var(--pink-glow));
   animation: auth-pop 420ms var(--ease-soft);
 }
 
@@ -427,7 +431,7 @@ const cards = computed(() =>
   min-height: 17px;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--text-1);
+  color: var(--ui-sub, var(--text-1));
 }
 .auth-qr-diagnostic {
   margin: 2px 0 8px;
@@ -450,13 +454,13 @@ const cards = computed(() =>
   border: none;
   padding: 4px 0;
   
-  color: var(--text-2);
+  color: var(--ui-sub, var(--text-2));
   cursor: pointer;
   transition: color 220ms var(--ease-soft);
 }
 
 .auth-paste-toggle:hover {
-  color: var(--text-0);
+  color: var(--ui-ink, var(--text-0));
 }
 
 .auth-paste-arrow {
@@ -491,7 +495,7 @@ const cards = computed(() =>
   margin-bottom: 8px;
   font-size: 11.5px;
   letter-spacing: 0.12em;
-  color: var(--text-2);
+  color: var(--ui-sub, var(--text-2));
 }
 
 .settings-input {
@@ -508,10 +512,11 @@ const cards = computed(() =>
 @keyframes auth-qr-breathe {
   0%,
   100% {
-    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 8px 32px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 0 0 1px var(--ui-line, rgba(255, 255, 255, 0.14)), 0 8px 32px rgba(0, 0, 0, 0.35);
   }
   50% {
-    box-shadow: 0 0 0 1px var(--pink-glow), 0 8px 36px var(--pink-weak);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--cover-accent, #e879c6) 55%, transparent),
+      0 8px 36px var(--cover-soft, var(--pink-weak));
   }
 }
 
@@ -552,41 +557,41 @@ const cards = computed(() =>
   gap: 12px;
   margin-top: 16px;
   padding-top: 14px;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--ui-line, var(--line));
   
-  color: var(--text-1);
+  color: var(--ui-ink, var(--text-1));
 }
 
 /* 2.9.0 已扫待确认：明确视觉——勾选脉冲环 + 文字，不与成功态混淆 */
 .auth-overlay-check.is-scanned{display:flex;flex-direction:column;align-items:center;gap:6px;
   animation:auth-scanned-pulse 1.6s var(--ease-soft) infinite}
 .auth-overlay-check.is-scanned small{font-size:11px;line-height:1.5;letter-spacing:.14em;text-align:center}
-.auth-qr-box.is-scanned{box-shadow:0 0 0 2px rgba(120,220,170,.75),0 18px 48px rgba(0,0,0,.5)}
+.auth-qr-box.is-scanned{box-shadow:0 0 0 2px color-mix(in srgb,var(--cover-accent,#e879c6) 70%,transparent),0 18px 48px rgba(0,0,0,.5)}
 @keyframes auth-scanned-pulse{0%,100%{transform:scale(1);opacity:.92}50%{transform:scale(1.07);opacity:1}}
 @media (prefers-reduced-motion:reduce){.auth-overlay-check.is-scanned{animation:none}}
 
 .auth-profile-actions{display:flex;gap:8px}
-.sync-picker{margin-top:18px;border:1px solid rgba(255,255,255,.1);
+.sync-picker{margin-top:18px;border:1px solid var(--ui-line,rgba(255,255,255,.1));
   animation:auth-fade-up 360ms var(--ease-soft)}
 .sync-picker-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:10px}
-.sync-picker-head h3{margin:0;font-size:14px;font-weight:600;color:var(--text-0)}
-.sync-picker-platform{font-size:11.5px;color:var(--text-2);font-variant-numeric:tabular-nums}
-.sync-picker-state{display:flex;align-items:center;gap:10px;color:var(--text-1);font-size:12.5px;padding:14px 2px}
+.sync-picker-head h3{margin:0;font-size:14px;font-weight:600;color:var(--ui-ink,var(--text-0))}
+.sync-picker-platform{font-size:11.5px;color:var(--ui-sub,var(--text-2));font-variant-numeric:tabular-nums}
+.sync-picker-state{display:flex;align-items:center;gap:10px;color:var(--ui-sub,var(--text-1));font-size:12.5px;padding:14px 2px}
 .sync-spinner{width:18px;height:18px;border-width:2px}
 .sync-retry{margin-left:10px}
 .sync-list{list-style:none;margin:0;padding:0;max-height:300px;overflow-y:auto;scrollbar-gutter:stable}
 .sync-item{display:grid;grid-template-columns:20px 40px minmax(0,1fr) auto;align-items:center;gap:12px;
-  padding:0 10px;border-bottom:1px solid rgba(255,255,255,.04);border-radius:10px;cursor:pointer;
+  padding:0 10px;border-bottom:1px solid color-mix(in srgb,var(--ui-ink,#f4f6f5) 5%,transparent);border-radius:10px;cursor:pointer;
   transition:background var(--dur-press) var(--ease-soft)}
-.sync-item:hover{background:rgba(255,255,255,.04)}
+.sync-item:hover{background:color-mix(in srgb,var(--cover-accent,#e879c6) 10%,transparent)}
 
 .sync-item input[type="checkbox"]{accent-color:var(--accent)}
-.sync-cover{width:40px;height:40px;border-radius:8px;object-fit:cover;background:var(--bg-2)}
-.sync-cover--empty{display:grid;place-items:center;font-family:var(--font-serif);color:var(--text-3)}
+.sync-cover{width:40px;height:40px;border-radius:8px;object-fit:cover;background:var(--ui-card,var(--bg-2))}
+.sync-cover--empty{display:grid;place-items:center;font-family:var(--font-serif);color:var(--ui-faint,var(--text-3))}
 .sync-main{display:flex;flex-direction:column;gap:2px;min-width:0}
-.sync-name{font-size:13px;color:var(--text-0);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sync-sub{font-size:11.5px;color:var(--text-2);font-variant-numeric:tabular-nums}
-.sync-badge{font-size:10.5px;color:var(--accent-strong);border:1px solid rgba(168,184,173,.35);
+.sync-name{font-size:13px;color:var(--ui-ink,var(--text-0));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sync-sub{font-size:11.5px;color:var(--ui-sub,var(--text-2));font-variant-numeric:tabular-nums}
+.sync-badge{font-size:10.5px;color:var(--cover-accent,var(--accent-strong));border:1px solid color-mix(in srgb,var(--cover-accent,#e879c6) 40%,transparent);
   border-radius:999px;padding:2px 8px;white-space:nowrap}
 .sync-picker-foot{display:flex;align-items:center;gap:8px;margin-top:12px}
 .sync-foot-spacer{flex:1}
@@ -596,20 +601,22 @@ const cards = computed(() =>
 .modal-title { font-size: 19px; font-weight: 600; letter-spacing: .06em; }
 
 .auth-cards { gap: 14px; margin-top: 14px; }
-.auth-card { border-radius: 20px; padding: 20px 18px; background: rgba(255,255,255,.045);
-  border-color: rgba(255,255,255,.1); }
-.sync-picker { border-radius: 20px; padding: 18px; background: rgba(255,255,255,.04);
-  border-color: rgba(255,255,255,.1); }
-.sync-item { height: 58px; border-bottom-color: rgba(255,255,255,.06); }
-.sync-item.is-checked { background: rgba(255,255,255,.07); box-shadow: inset 3px 0 0 var(--accent-strong); }
+.auth-card { border-radius: 20px; padding: 20px 18px; background: var(--ui-card, rgba(255,255,255,.045));
+  border-color: var(--ui-line, rgba(255,255,255,.1)); }
+.sync-picker { border-radius: 20px; padding: 18px; background: var(--ui-card, rgba(255,255,255,.04));
+  border-color: var(--ui-line, rgba(255,255,255,.1)); }
+.sync-item { height: 58px; border-bottom-color: color-mix(in srgb, var(--ui-ink, #f4f6f5) 6%, transparent); }
+.sync-item.is-checked { background: color-mix(in srgb, var(--cover-accent, #e879c6) 16%, transparent);
+  box-shadow: inset 3px 0 0 var(--cover-accent, var(--accent-strong)); }
 .sync-item input[type="checkbox"] {
   appearance: none; -webkit-appearance: none; width: 21px; height: 21px; border-radius: 7px; margin: 0;
-  border: 1.5px solid rgba(255,255,255,.35); background: rgba(255,255,255,.06); cursor: pointer;
+  border: 1.5px solid color-mix(in srgb, var(--ui-ink, #f4f6f5) 35%, transparent);
+  background: color-mix(in srgb, var(--ui-ink, #f4f6f5) 6%, transparent); cursor: pointer;
   display: grid; place-items: center; transition: background .25s, border-color .25s;
 }
-.sync-item input[type="checkbox"]::after { content: '✓'; font-size: 13px; font-weight: 700; color: #14181d;
+.sync-item input[type="checkbox"]::after { content: '✓'; font-size: 13px; font-weight: 700; color: var(--cover-on-accent, var(--ui-invert-ink, #14181d));
   opacity: 0; transform: scale(.5); transition: opacity .2s, transform .25s var(--ease-out); }
-.sync-item input[type="checkbox"]:checked { background: #f2f5f3; border-color: transparent; }
+.sync-item input[type="checkbox"]:checked { background: var(--cover-accent, var(--ui-invert-bg, #f2f5f3)); border-color: transparent; }
 .sync-item input[type="checkbox"]:checked::after { opacity: 1; transform: scale(1); }
 .settings-row { padding: 16px 4px 2px; font-size: 13px; }
 .auth-paste-toggle { margin-top: 22px; font-size: 13px; }

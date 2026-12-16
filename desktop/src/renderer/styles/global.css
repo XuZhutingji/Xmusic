@@ -1201,6 +1201,8 @@ input[type="checkbox"],input[type="radio"]{border-color:rgba(255,255,255,.22);ba
   --ui-card:linear-gradient(165deg,rgba(255,255,255,.09),rgba(255,255,255,.025) 58%,rgba(8,11,17,.16));
   --ui-row:radial-gradient(90% 130% at 18% 50%,color-mix(in srgb,var(--cover-accent) 10%,rgba(10,14,20,.30)),transparent 82%);
   --ui-title-font:inherit;--ui-title-spacing:.14em;--ui-blur:16px;
+  /* 反相控件（开态圆钮等）：深色包用浅底深字，浅色雾字包反过来；组件只吃令牌 */
+  --ui-invert-bg:rgba(244,246,245,.94);--ui-invert-ink:#14181d;
   --ui-shadow:0 28px 72px rgba(0,0,0,.50),0 0 44px var(--cover-soft),inset 0 1px 0 rgba(255,255,255,.26),inset 0 -1px 0 rgba(255,255,255,.05);
 }
 /* 斜切舞台：墨蓝斜切、锐角、斜向封面色带、编号式字距 */
@@ -1212,6 +1214,7 @@ input[type="checkbox"],input[type="radio"]{border-color:rgba(255,255,255,.22);ba
 /* 雾字跳动：奶白雾面、深墨字、衬线标题、薄荷/封面色点缀（浅色面板融浅雾背景） */
 .ui-themed.pack-misthand{--ui-radius:24px;--ui-btn-radius:999px;--ui-blur:20px;
   --ui-ink:rgba(26,29,33,.92);--ui-sub:rgba(26,29,33,.56);--ui-faint:rgba(26,29,33,.40);
+  --ui-invert-bg:#191a1e;--ui-invert-ink:#f4f6f5;
   --ui-title-font:Georgia,"Songti SC","STSong",serif;--ui-title-spacing:.10em;
   --ui-surface:radial-gradient(125% 95% at 12% -6%,color-mix(in srgb,var(--cover-accent) 22%,transparent),transparent 58%),
     linear-gradient(165deg,rgba(244,246,244,.86),rgba(226,230,227,.80));

@@ -187,12 +187,12 @@ onBeforeUnmount(() => {
 .pb-error-banner {
   max-width: min(560px, calc(100vw - 64px));
   padding: 9px 18px;
-  border: 1px solid rgba(226, 104, 95, 0.45);
+  border: 1px solid color-mix(in srgb, var(--danger, #e2685f) 45%, transparent);
   border-radius: 16px;
-  background: rgba(46, 20, 18, 0.9);
+  background: color-mix(in srgb, var(--danger, #e2685f) 16%, rgba(8, 11, 16, 0.92));
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
-  color: #f0b3ac;
+  color: color-mix(in srgb, var(--danger, #e2685f) 60%, #fff);
   font-size: 12px;
   line-height: 1.55;
   text-align: center;
@@ -217,12 +217,12 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
   padding: 0 14px;
-  border: 1px solid rgba(255, 255, 255, 0.11);
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.11));
   border-radius: 999px;
-  background: rgba(8, 11, 16, 0.5);
+  background: var(--ui-surface, rgba(8, 11, 16, 0.5));
   backdrop-filter: blur(26px) saturate(1.1);
   -webkit-backdrop-filter: blur(26px) saturate(1.1);
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  box-shadow: var(--ui-shadow, 0 18px 44px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.07));
   opacity: 0.78;
   transition: width var(--dur-unfold) var(--ease-out), height var(--dur-unfold) var(--ease-out),
     opacity var(--dur-move) var(--ease-standard), background var(--dur-move) var(--ease-standard),
@@ -236,11 +236,12 @@ onBeforeUnmount(() => {
   width: min(640px, calc(100vw - 48px));
   height: 56px;
   opacity: 1;
-  background: rgba(10, 14, 20, 0.82);
-  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.55), 0 0 34px var(--cover-glow, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  background: var(--ui-surface, rgba(10, 14, 20, 0.82));
+  box-shadow: var(--ui-shadow, 0 24px 56px rgba(0, 0, 0, 0.55)),
+    0 0 34px var(--cover-glow, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--ui-ink, #f4f6f5) 8%, transparent);
 }
-.player-capsule.has-error { border-color: rgba(226, 104, 95, 0.55); }
+.player-capsule.has-error { border-color: color-mix(in srgb, var(--danger, #e2685f) 55%, transparent); }
 .player-capsule.is-empty { opacity: 0.45; }
 .player-capsule.is-empty.is-expanded { opacity: 0.85; }
 
@@ -326,14 +327,15 @@ onBeforeUnmount(() => {
 .pb-time:last-child { text-align: right; }
 .pb-progress .thin-range::-webkit-slider-runnable-track {
   height: 2px;
-  background: linear-gradient(to right, var(--cover-accent, #e879c6) var(--fill), rgba(255, 255, 255, 0.14) var(--fill));
+  background: linear-gradient(to right, var(--cover-accent, #e879c6) var(--fill),
+    color-mix(in srgb, var(--ui-ink, #fff) 14%, transparent) var(--fill));
 }
 .pb-progress .thin-range::-webkit-slider-thumb {
   width: 9px;
   height: 9px;
   margin-top: -3.5px;
   opacity: 0;
-  background: #fff;
+  background: var(--ui-ink, #fff);
   box-shadow: 0 0 0 2px var(--cover-accent, #e879c6);
   transition: opacity var(--dur-fast) var(--ease-standard);
 }
@@ -360,22 +362,28 @@ onBeforeUnmount(() => {
   border: none;
   border-radius: 50%;
   background: transparent;
-  color: var(--text-2);
+  color: var(--ui-sub, var(--text-2));
   cursor: pointer;
   transition: color var(--dur-fast) var(--ease-standard), background var(--dur-fast) var(--ease-standard),
     transform var(--dur-fast) var(--ease-out);
 }
 .pb-btn:active:not(:disabled) { transform: scale(0.9); }
 .pb-btn svg { width: 15px; height: 15px; display: block; }
-.pb-btn:hover:not(:disabled) { color: var(--text-0); background: rgba(255, 255, 255, 0.07); }
+.pb-btn:hover:not(:disabled) {
+  color: var(--ui-ink, var(--text-0));
+  background: color-mix(in srgb, var(--ui-ink, #f4f6f5) 7%, transparent);
+}
 .pb-btn:disabled { opacity: 0.3; cursor: not-allowed; }
 .pb-btn--main {
   width: 38px;
   height: 38px;
-  color: #14181d;
-  background: rgba(244, 246, 245, 0.94);
+  color: var(--cover-on-accent, var(--ui-invert-ink, #14181d));
+  background: var(--cover-accent, rgba(244, 246, 245, 0.94));
 }
-.pb-btn--main:hover:not(:disabled) { color: #14181d; background: #fff; }
+.pb-btn--main:hover:not(:disabled) {
+  color: var(--cover-on-accent, var(--ui-invert-ink, #14181d));
+  background: color-mix(in srgb, var(--cover-accent, #e879c6) 88%, #fff);
+}
 .pb-btn--main svg { width: 16px; height: 16px; }
 .icon-swap-enter-active,
 .icon-swap-leave-active { transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); }
@@ -394,7 +402,7 @@ onBeforeUnmount(() => {
   background: var(--ui-surface, rgba(8, 12, 18, 0.88));
   backdrop-filter: blur(24px) saturate(1.2);
   -webkit-backdrop-filter: blur(24px) saturate(1.2);
-  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.52);
+  box-shadow: var(--ui-shadow, 0 22px 48px rgba(0, 0, 0, 0.52));
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--dur-move) var(--ease-out), transform var(--dur-move) var(--ease-out);

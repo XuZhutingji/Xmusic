@@ -67,12 +67,6 @@ function fmtDuration(sec: number): string {
   <Transition name="panel">
     <div v-if="searchStore.open" class="modal-mask" @click.self="searchStore.closePanel()">
       <div class="modal search-panel" role="dialog" aria-label="搜索音乐">
-        <h2 class="modal-title">搜索音乐</h2>
-        <p class="modal-hint">
-          一处输入，QQ 音乐 + 网易云聚合找歌；已过滤翻唱、DJ、现场等非原版版本与试听片段，
-          只保留原唱完整版。勾选入库后即可直接播放。
-        </p>
-
         <div class="search-row">
           <input
             v-model="searchStore.keyword"
@@ -114,7 +108,6 @@ function fmtDuration(sec: number): string {
               <span class="search-rail-label">{{ option.label }}</span>
               <span class="search-rail-count">{{ option.count }}</span>
             </button>
-            <p class="search-rail-note">聚合自 QQ 音乐与网易云，只保留原唱完整版。</p>
           </nav>
 
           <div class="search-list-wrap">
@@ -203,21 +196,21 @@ function fmtDuration(sec: number): string {
   height: 38px;
   padding: 0 13px;
   border-radius: var(--radius-input);
-  border: 1px solid var(--line-strong);
-  background: rgba(0, 0, 0, 0.28);
-  color: var(--text-0);
+  border: 1px solid var(--ui-line, var(--line-strong));
+  background: color-mix(in srgb, var(--cover-deep, #04060a) 30%, transparent);
+  color: var(--ui-ink, var(--text-0));
   font-size: 13.5px;
   user-select: text;
   transition: border-color var(--dur) var(--ease-soft), background var(--dur) var(--ease-soft);
 }
 
 .search-input::placeholder {
-  color: var(--text-3);
+  color: var(--ui-faint, var(--text-3));
 }
 
 .search-input:focus {
   outline: none;
-  border-color: rgba(168, 184, 173, 0.55);
+  border-color: var(--cover-accent, rgba(168, 184, 173, 0.55));
 }
 
 .search-row .btn {
@@ -252,7 +245,7 @@ function fmtDuration(sec: number): string {
   grid-template-columns: 132px minmax(0, 1fr);
   gap: 18px;
   margin-top: 12px;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--ui-line, var(--line));
   padding-top: 14px;
 }
 
@@ -274,7 +267,7 @@ function fmtDuration(sec: number): string {
   border: none;
   border-radius: 10px;
   background: transparent;
-  color: var(--text-2);
+  color: var(--ui-faint, var(--text-2));
   font-size: 13px;
   letter-spacing: 0.04em;
   cursor: pointer;
@@ -290,15 +283,15 @@ function fmtDuration(sec: number): string {
   width: 2px;
   height: 0;
   border-radius: 2px;
-  background: var(--accent-strong);
+  background: var(--cover-accent, var(--accent-strong));
   transform: translateY(-50%);
   transition: opacity 260ms var(--ease-soft);
   opacity: 0;
 }
 
 .search-rail-item:hover {
-  color: var(--text-0);
-  background: rgba(255, 255, 255, 0.035);
+  color: var(--ui-ink, var(--text-0));
+  background: color-mix(in srgb, var(--cover-accent, #e879c6) 10%, transparent);
 }
 
 .search-rail-item:active {
@@ -307,8 +300,8 @@ function fmtDuration(sec: number): string {
 }
 
 .search-rail-item.is-active {
-  color: var(--text-0);
-  background: var(--accent-weak);
+  color: var(--ui-ink, var(--text-0));
+  background: color-mix(in srgb, var(--cover-accent, #e879c6) 16%, transparent);
 }
 
 .search-rail-item.is-active::before {
@@ -318,20 +311,12 @@ function fmtDuration(sec: number): string {
 
 .search-rail-count {
   font-size: 11px;
-  color: var(--text-3);
+  color: var(--ui-faint, var(--text-3));
   font-variant-numeric: tabular-nums;
 }
 
 .search-rail-item.is-active .search-rail-count {
-  color: var(--accent-strong);
-}
-
-.search-rail-note {
-  margin-top: auto;
-  padding: 0 4px;
-  font-size: 11px;
-  line-height: 1.7;
-  color: var(--text-3);
+  color: var(--cover-accent, var(--accent-strong));
 }
 
 .search-list-wrap {
@@ -360,22 +345,22 @@ function fmtDuration(sec: number): string {
   gap: 12px;
   height: 52px;
   padding: 0 10px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid color-mix(in srgb, var(--ui-ink, #f4f6f5) 6%, transparent);
   border-radius: 10px;
   cursor: pointer;
   font-size: 13px;
-  color: var(--text-1);
+  color: var(--ui-ink, var(--text-1));
   transition: background var(--dur) var(--ease-soft), color var(--dur) var(--ease-soft),
     box-shadow var(--dur) var(--ease-soft);
 }
 
 .search-item:hover {
-  background: rgba(255, 255, 255, 0.03);
+  background: color-mix(in srgb, var(--cover-accent, #e879c6) 10%, transparent);
 }
 
 .search-item.is-checked {
-  color: var(--text-0);
-  box-shadow: inset 2px 0 0 var(--accent);
+  color: var(--ui-ink, var(--text-0));
+  box-shadow: inset 2px 0 0 var(--cover-accent, var(--accent));
 }
 
 /* 筛选切换：FLIP 位移 + 淡入淡出，只用 transform/opacity */
@@ -414,7 +399,7 @@ function fmtDuration(sec: number): string {
   height: 40px;
   border-radius: 8px;
   object-fit: cover;
-  background: var(--bg-2);
+  background: var(--ui-card, var(--bg-2));
   flex-shrink: 0;
 }
 
@@ -423,8 +408,10 @@ function fmtDuration(sec: number): string {
   place-items: center;
   font-family: var(--font-serif);
   font-size: 15px;
-  color: var(--text-3);
-  background: linear-gradient(145deg, rgba(168, 184, 173, 0.18), rgba(255, 255, 255, 0.03));
+  color: var(--ui-faint, var(--text-3));
+  background: linear-gradient(145deg,
+    color-mix(in srgb, var(--ui-ink, #f4f6f5) 14%, transparent),
+    color-mix(in srgb, var(--ui-ink, #f4f6f5) 3%, transparent));
 }
 
 .search-song-main {
@@ -442,37 +429,39 @@ function fmtDuration(sec: number): string {
 }
 
 .search-song-sub {
-  color: var(--text-2);
+  color: var(--ui-sub, var(--text-2));
   font-size: 12px;
 }
 
 /* 来源徽标 */
 .search-song-src {
   padding: 3px 9px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
   border-radius: 999px;
   font-size: 11px;
   letter-spacing: 0.06em;
-  color: var(--text-1);
-  background: rgba(255, 255, 255, 0.04);
+  color: var(--ui-sub, var(--text-1));
+  background: color-mix(in srgb, var(--ui-ink, #f4f6f5) 4%, transparent);
   white-space: nowrap;
 }
 
+/* 平台品牌色是标识色（QQ 绿 / 网易云暖红），只把字色与当前墨色相混，
+   深/浅包都能读清，不改平台识别度。 */
 .search-song-src.is-qq {
-  color: #b9d6c2;
+  color: color-mix(in srgb, #b9d6c2 60%, var(--ui-ink, #f4f6f5));
   border-color: rgba(120, 190, 150, 0.28);
   background: rgba(90, 160, 120, 0.1);
 }
 
 .search-song-src.is-netease {
-  color: #e3b7b0;
+  color: color-mix(in srgb, #e3b7b0 60%, var(--ui-ink, #f4f6f5));
   border-color: rgba(215, 130, 120, 0.28);
   background: rgba(190, 100, 90, 0.1);
 }
 
 .search-song-dur {
   text-align: right;
-  color: var(--text-2);
+  color: var(--ui-sub, var(--text-2));
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -496,10 +485,10 @@ function fmtDuration(sec: number): string {
 }
 /* ===== 3.1.0 第二轮打磨：空状态填满固定高面板、页脚钉底不被胶囊遮 ===== */
 .search-idle{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center}
-.search-idle-ghost{margin:0;font-family:var(--font-serif);font-size:110px;line-height:1;color:transparent;-webkit-text-stroke:1px rgba(255,255,255,.22)}
-.search-panel{background:rgba(20,25,33,.94)}
-.search-idle-text{margin:0;color:var(--text-2);font-size:13px;line-height:1.9}
+.search-idle-ghost{margin:0;font-family:var(--font-serif);font-size:110px;line-height:1;color:transparent;-webkit-text-stroke:1px color-mix(in srgb,var(--ui-ink,#f4f6f5) 22%,transparent)}
+.search-panel{background:var(--ui-surface,rgba(20,25,33,.94))}
+.search-idle-text{margin:0;color:var(--ui-sub,var(--text-2));font-size:13px;line-height:1.9}
 .search-panel .modal-actions{margin-top:auto;padding-top:18px;flex-shrink:0}
-.search-item:active{background:rgba(255,255,255,.05)}
-.search-rail-item:focus-visible,.search-item:focus-visible{outline:1.5px solid rgba(255,255,255,.6);outline-offset:-1px}
+.search-item:active{background:color-mix(in srgb,var(--cover-accent,#e879c6) 16%,transparent)}
+.search-rail-item:focus-visible,.search-item:focus-visible{outline:1.5px solid var(--ui-ink,rgba(255,255,255,.6));outline-offset:-1px}
 </style>

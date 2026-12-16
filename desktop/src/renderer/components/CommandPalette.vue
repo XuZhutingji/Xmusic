@@ -343,7 +343,7 @@ function onKeydown(event: KeyboardEvent) {
   justify-content: center;
   align-items: flex-start;
   padding: 13vh 24px 24px;
-  background: rgba(4, 6, 9, 0.55);
+  background: color-mix(in srgb, var(--cover-deep, #04060a) 55%, transparent);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
 }
@@ -375,12 +375,12 @@ function onKeydown(event: KeyboardEvent) {
 
 .cmd-panel {
   width: min(560px, calc(100vw - 48px));
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
   border-radius: 18px;
-  background: rgba(12, 15, 21, 0.88);
+  background: var(--ui-surface, rgba(12, 15, 21, 0.88));
   backdrop-filter: blur(28px) saturate(1.3);
   -webkit-backdrop-filter: blur(28px) saturate(1.3);
-  box-shadow: 0 36px 88px rgba(0, 0, 0, 0.62);
+  box-shadow: var(--ui-shadow, 0 36px 88px rgba(0, 0, 0, 0.62));
   overflow: hidden;
   will-change: transform, opacity;
 }
@@ -450,7 +450,7 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 .cmd-row.is-active {
-  background: rgba(255, 255, 255, 0.07);
+  background: color-mix(in srgb, var(--cover-accent, #e879c6) 16%, transparent);
 }
 
 .cmd-row:active {
@@ -465,14 +465,14 @@ function onKeydown(event: KeyboardEvent) {
   place-items: center;
   border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.09));
   border-radius: 9px;
-  background: rgba(255, 255, 255, 0.04);
+  background: color-mix(in srgb, var(--ui-ink, #f4f6f5) 4%, transparent);
   color: var(--ui-sub, rgba(255, 255, 255, 0.72));
   transition: color var(--dur) var(--ease-soft), border-color var(--dur) var(--ease-soft);
 }
 
 .cmd-row.is-active .cmd-row-icon {
   color: var(--cover-accent, var(--pink));
-  border-color: color-mix(in srgb, var(--cover-accent, #ff7096) 55%, transparent);
+  border-color: color-mix(in srgb, var(--cover-accent, var(--pink, #e879c6)) 55%, transparent);
 }
 
 .cmd-row-icon svg {

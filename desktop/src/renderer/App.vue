@@ -437,7 +437,7 @@ onBeforeUnmount(() => {
 
   <!-- 三处控件锁死：顶部中央胶囊 / 底部悬浮胶囊 / 右下圆钮面板 -->
   <div class="chrome-layer ui-themed" :class="[uiPackClass, { 'is-idle': chromeIdle, 'is-player': nowPlayingOpen, 'is-wall-dragging': uiStore.wallDragging }]" :style="uiThemeStyle">
-    <TopCapsule :space="nowPlayingOpen ? 'player' : 'home'" @back="closeNowPlaying" />
+    <TopCapsule />
     <PlayerBar
       :space="nowPlayingOpen ? 'player' : 'home'"
       @open-now-playing="openNowPlaying"
@@ -494,8 +494,8 @@ onBeforeUnmount(() => {
   transform-origin: 0 0;
   pointer-events: none;
   will-change: transform, opacity;
-  box-shadow: inset 0 0 0 1px rgba(255,255,255,.28), 0 30px 80px rgba(0,0,0,.55);
-  background: #0a0d12;
+  box-shadow: inset 0 0 0 1px var(--line-strong, rgba(255,255,255,.28)), 0 30px 80px rgba(0,0,0,.55);
+  background: var(--bg-0, #0a0d12);
 }
 .stage-morph img {
   position: absolute;
@@ -512,15 +512,15 @@ onBeforeUnmount(() => {
   place-items: center;
   font-family: var(--font-serif);
   font-size: 72px;
-  color: rgba(244, 246, 245, 0.5);
-  background: linear-gradient(155deg, hsl(320 26% 24%), hsl(260 30% 12%));
+  color: var(--text-1, rgba(244, 246, 245, 0.5));
+  background: linear-gradient(155deg, var(--bg-2, #12161c), var(--bg-0, #0b0e12));
 }
 .stage-morph-scrim {
   position: absolute;
   inset: 0;
   background: linear-gradient(180deg, rgba(2, 5, 7, 0.62), rgba(2, 5, 7, 0.42) 40%, rgba(2, 5, 7, 0.88));
 }
-.pack-flash{position:fixed;left:50%;bottom:86px;transform:translateX(-50%);z-index:80;margin:0;padding:7px 16px;border-radius:999px;background:rgba(8,11,16,.72);border:1px solid rgba(255,255,255,.2);color:#fff;letter-spacing:.24em;font-size:11px;backdrop-filter:blur(20px)}
+.pack-flash{position:fixed;left:50%;bottom:86px;transform:translateX(-50%);z-index:80;margin:0;padding:7px 16px;border-radius:999px;background:var(--bg-panel,rgba(8,11,16,.72));border:1px solid color-mix(in srgb,var(--cover-accent,#e879c6) 35%,transparent);color:var(--text-0,#fff);letter-spacing:.24em;font-size:11px;backdrop-filter:blur(20px)}
 .pack-flash-enter-active,.pack-flash-leave-active{transition:opacity var(--dur-show) var(--ease-out),transform var(--dur-show) var(--ease-out)}
 .pack-flash-enter-from,.pack-flash-leave-to{opacity:0;transform:translate(-50%,-14px) scale(.94)}
 
@@ -541,7 +541,7 @@ onBeforeUnmount(() => {
   transform:translate(10px,10px);transition:opacity .5s ease,transform .5s ease,visibility 0s linear .5s}
 .idle-progress{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);
   width:min(420px,46vw);height:2px;border-radius:2px;overflow:hidden;z-index:64;
-  background:rgba(255,255,255,.14);pointer-events:none}
+  background:var(--ui-line,rgba(255,255,255,.14));pointer-events:none}
 .idle-progress i{display:block;height:100%;background:var(--cover-accent,#e879c6);
   box-shadow:0 0 8px var(--cover-glow,rgba(232,121,198,.5));transition:width .4s linear}
 .chrome-layer.is-wall-dragging .top-capsule{opacity:1!important;pointer-events:auto;transform:translate(-50%,0)}
@@ -552,15 +552,17 @@ body:has(.cmd-mask) .chrome-layer{opacity:0;pointer-events:none}
 /* 每日盲盒入口：主页左下幽灵小胶囊，不抢画面；未开时一颗小点 */
 .blind-entry{position:fixed;left:var(--chrome-side,22px);bottom:var(--chrome-bottom,22px);z-index:65;
   display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 13px 0 9px;border-radius:999px;
-  border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.03);color:rgba(244,246,245,.82);
+  border:1px solid var(--ui-line,rgba(255,255,255,.16));
+  background:color-mix(in srgb,var(--ui-ink,#f4f6f5) 3%,transparent);color:var(--ui-ink,var(--text-0));
   font-size:11px;letter-spacing:.14em;cursor:pointer;
   transition:background .35s cubic-bezier(.22,1,.36,1),border-color .35s,transform .35s cubic-bezier(.22,1,.36,1)}
 .blind-entry i{font-style:normal;display:grid;place-items:center;width:17px;height:17px;border-radius:6px;
-  border:1px solid color-mix(in srgb,var(--cover-accent,#e879c6) 55%,rgba(255,255,255,.35));
-  color:var(--pink-strong,#f0a6d8);font-size:10px;line-height:1}
+  border:1px solid color-mix(in srgb,var(--cover-accent,#e879c6) 55%,var(--ui-line,rgba(255,255,255,.35)));
+  color:var(--cover-accent,#e879c6);font-size:10px;line-height:1}
 .blind-entry em{width:5px;height:5px;border-radius:50%;background:var(--cover-accent,#e879c6);
   box-shadow:0 0 8px var(--cover-glow,rgba(232,121,198,.5))}
-.blind-entry:hover{background:rgba(255,255,255,.07);border-color:rgba(255,255,255,.34);transform:translateY(-1px)}
+.blind-entry:hover{background:color-mix(in srgb,var(--cover-accent,#e879c6) 14%,transparent);
+  border-color:color-mix(in srgb,var(--cover-accent,#e879c6) 45%,transparent);transform:translateY(-1px)}
 .blind-entry:active{transform:scale(.96)}
 .chrome-layer.is-idle .blind-entry{opacity:0;visibility:hidden;pointer-events:none;
   transform:translateY(10px);transition:opacity .5s ease,transform .5s ease,visibility 0s linear .5s}
