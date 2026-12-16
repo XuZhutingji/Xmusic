@@ -6199,4 +6199,27 @@ onMounted(() => {
 .app.force-portrait .capsule{max-width:calc(100cqw - 32px)}
 .app.force-portrait .capsule.tall{max-width:none}
 .app.force-portrait .sheet{max-width:calc(100cqw - 32px)}
+
+/* ---- 7. 轮播两套主页几何拉开（序真机反馈「主页只剩两种/风格包重复」）----
+   misthand/free 此前共用同一 --card-w 与居中骨架，只换卡面处理，
+   切包像换色。竖屏分几何：misthand 拍立得收小左偏、右侧留给竖排
+   歌手、邻卡退成雾里淡影、接下来横条同步收小；free 展柜卡放大
+   居中、邻卡贴近更亮、歌名区居中。控件位置/点击、横屏、播放页不动。 */
+.app.view-home.pack-misthand:not(.is-landscape) .carousel{--card-w:min(66cqw,272px,32cqh)}
+.app.view-home.pack-misthand:not(.is-landscape) .card-stage{justify-items:start;padding-left:8cqw}
+.app.view-home.pack-misthand:not(.is-landscape) .carousel:not(.expanding) .side-card{
+  opacity:.38;filter:grayscale(.6) brightness(.94)}
+.app.view-home.pack-misthand:not(.is-landscape) .card-meta{transform:translateX(-7cqw)}
+.app.view-home.pack-misthand:not(.is-landscape) .queue-item{width:56px}
+.app.view-home.pack-misthand:not(.is-landscape) .queue-cover{width:56px;height:56px;border-radius:8px}
+.app.view-home.pack-free:not(.is-landscape) .carousel{--card-w:min(82cqw,340px,38.5cqh)}
+.app.view-home.pack-free:not(.is-landscape) .carousel:not(.expanding) .side-card{
+  opacity:.82;filter:brightness(.85) saturate(.95)}
+.app.view-home.pack-free:not(.is-landscape) .side-l{transform:translate(-66%,-50%) scale(.92)}
+.app.view-home.pack-free:not(.is-landscape) .side-r{transform:translate(66%,-50%) scale(.92)}
+.app.view-home.pack-free:not(.is-landscape) .card-meta{text-align:center}
+.app.view-home.pack-free:not(.is-landscape) .meta-title-row{justify-content:center}
+.app.view-home.pack-free:not(.is-landscape) .central-title{flex:none;max-width:100%}
+.app.view-home.pack-free:not(.is-landscape) .card-meta .hero-artist,
+.app.view-home.pack-free:not(.is-landscape) .card-meta .mid-lyric{text-align:center}
 </style>
