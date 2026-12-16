@@ -403,6 +403,12 @@ export async function searchQq(keyword: string, limit = 12, cookie = ''): Promis
               if (ck) cookieOutstanding--
               if (isPrimary) primaryOutstanding--
               if (finished) return
+              // 每条通道都落一行诊断：真机能看到 legacy-first 竞速
+              // 实际由哪条命中、哪条为空/失败，不用再靠结果倒推
+              console.log(
+                `[qq-search] "${keyword}" ${name}${ck ? '' : '(anon)'} result=${hits.length}` +
+                  ` elapsed=${Date.now() - startedAt}ms`,
+              )
               if (hits.length > 0) {
                 const label = `${name}${ck ? '' : '(anon)'}`
                 if (!isPrimary && primaryOutstanding > 0 && !heldSmartbox) {
