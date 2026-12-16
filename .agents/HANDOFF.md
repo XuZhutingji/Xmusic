@@ -1,4 +1,4 @@
-﻿# 交接记录
+# 交接记录
 
 最新在最上面。格式见 TEAM.md「交接」一节。
 
@@ -55,3 +55,9 @@
 - 怎么测的 / 结果：提交后回读仓库确认文件存在。
 - 没验证的：Orca 在用户电脑上的实际接入（Codex / DeepSeek Harness / CodeBuddy 登录与工作区）。
 - 风险与下一步：用户在天选2装 Orca 并打开本仓库后，第一次派活验证全流程。
+## 2026-12-16 Codex 音频分离「下了就能去」
+- 改了什么：模型不进 git/安装包；UVR-MDX-NET-Voc_FT 首用由主进程后台流式下载到 userData/models，保留进度事件并新增取消 IPC，SHA-256 校验通过后原子改名。推理从渲染主线程搬到 module Web Worker（ORT WebGPU 优先/WASM 兜底），worker 可终止取消。切歌/恢复原曲/面板卸载统一 generation 守卫并同时取消下载/推理；结果只存回起跑时锁定的那首歌缓存。引擎去掉模型未就绪时的中/侧声道伪分离，未就绪保持原曲；恢复原曲先淡出双轨/淡回原轨再卸载，减少爆音。CSP 补 connect-src 以允许本地代理模型/音源 fetch。模型体积、SHA-256、许可证与“是否需要加速镜像”写入 .agents/DECISIONS.md 标待确认。
+- 动了哪些文件：desktop/electron/services/separation.ts、desktop/electron/main.ts、desktop/electron/preload.ts、desktop/src/shared/ipc.ts、desktop/src/renderer/audio/separationWorker.ts（新）、desktop/src/renderer/audio/separationWorkerClient.ts（新）、desktop/src/renderer/components/SeparationPanel.vue、desktop/src/renderer/audio/engine.ts、desktop/index.html；.agents/{DECISIONS,TASKS,HANDOFF}.md、.agents/status/codex.md。
+- 怎么测的 / 结果：desktop 下 npm run typecheck:electron、npm run typecheck:renderer 均 0 错误；npm run build:electron 后 npm run test:audit-pure 11/11 PASS；git diff --check 通过。build:renderer 在本副本仍被既有缺失 bunny-icon.png 资产挡住，非本轮引入。
+- 没验证的：Electron/Windows 真机未跑：模型实际下载速率、取消按钮、Worker ORT WebGPU/WASM 成功率、整首分离耗时、切歌/返回不串结果、恢复原曲听感无爆音均待验；按规则记“代码层已改，待验证”。
+- 风险与下一步：当前只用 UVR 官方 GitHub release 直链，未自行加第三方加速域名；若真机首下仍慢，需用户确认镜像/自建通道后再改。已提交本分支，不自行合 main、不 push。

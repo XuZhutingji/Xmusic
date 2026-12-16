@@ -2,6 +2,11 @@
 
 新决定追加在最上面，写日期和依据；拿不准的标注「待用户确认」。
 
+## 2026-12-16 音频分离模型分发与运行边界（Codex，待 Muse/用户确认）
+- 默认模型沿用已认可的 UVR-MDX-NET-Voc_FT.onnx（MDX-Net），不回退中/侧声道伪分离。来源：`https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Voc_FT.onnx`；准确体积 66,762,490 bytes（约 63.7 MiB）；SHA-256 `534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111`。UVR 官方声明按 MIT 使用并须署名 Ultimate Vocal Remover / Anjok07 / aufr33 及 MDX-Net（KUIELab）；运行时 onnxruntime-web 也是 MIT。Demucs 权重声明仅供科研，不采用。
+- 体积边界：模型与整首分离 WAV 都不进 git、不进安装包；模型首用下载到 `userData/models`，流式写 `.part`，SHA-256 通过后原子改名；结果缓存仍在 `userData/separations`。下载在主进程后台，带进度和取消；推理在渲染层 module Web Worker（ORT WebGPU 优先、WASM 兜底），worker 可终止取消。
+- 待确认：当前只接 UVR 官方 GitHub release 直链，不引入第三方加速域名。若目标用户网络对 GitHub 下载慢，需要用户确认是否加官方可验证镜像/自建下载通道；在确认前只保留进度+取消，不把模型塞进仓库。
+
 ## 2026-12-16 壁纸融合机制核实与样机边界（DeepSeek，待 Claude 确认）
 - 依据：`REFERENCES-3.14.md` 笔记 7（Mineradio 沉浸全屏）、笔记 8（Mineradio 二创桌面共存）+ `desktop/` 现有代码（`electron/main.ts` 旧壁纸窗/桌面歌词窗、`renderer/main.ts` hash 挂载、`services/coverColor`、`audio/engine.ts` FFT、`App.vue` 歌词派生）+ 官方/社区资料：Wallpaper Engine 官方 CLI 文档（<https://help.wallpaperengine.io/en/functionality/cli.md>）、Wallpaper Engine 壁纸编辑/类型文档（<https://help.wallpaperengine.io/en/functionality/editingwallpapers.md>）、Electron BrowserWindow/Page Visibility（<https://www.electronjs.org/docs/latest/api/browser-window>）、weebp/Lively 的 Win32 桌面层路线资料。**以下只到「资料 + 代码层」，本轮未在 Windows 真机跑 Electron，也未安装/对接 Wallpaper Engine 实测；无法核实的点已单列。**
 - 前提校正：**Mineradio 不是网页壁纸**。笔记 7 视频里无边框无图标无任务栏、没有证据证明嵌进 Windows 真壁纸层，只能确认是「壁纸即界面」的沉浸全屏观感（可能就是普通全屏/无边框窗盖住壁纸，无法从笔记断言具体实现）；笔记 8 只能确认是「桌面共存」观感（透明/半透明卡片铺在壁纸之上），同样不能从视频断言它用的是透明窗、Wallpaper Engine 还是 WorkerW 注入。后续不许把 Mineradio 当网页壁纸或把未核实实现写死。
