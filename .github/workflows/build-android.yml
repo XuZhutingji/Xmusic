@@ -1,0 +1,65 @@
+name: Build Android APK (debug)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ios-app/**'
+      - '.github/workflows/build-android.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ios-app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: ios-app/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web assets
+        run: npm run build
+
+      - name: Ensure Android scaffold
+        run: |
+          if [ ! -f android/gradlew ]; then
+            # 缺 gradlew 等脚手架时用 cap add 重新生成，并保留已有自定义原生文件
+            rm -rf android_custom
+            if [ -d android ]; then mv android android_custom; fi
+            npx cap add android
+            if [ -d android_custom ]; then
+              cp -r android_custom/app/src/main/. android/app/src/main/
+              cp android_custom/app/build.gradle android/app/build.gradle
+              rm -rf android_custom
+            fi
+          fi
+
+      - name: Sync Capacitor Android
+        run: npm run cap:sync:android
+
+      - name: Build debug APK
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: xmusic-debug-apk
+          path: ios-app/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
