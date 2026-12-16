@@ -18,6 +18,7 @@
 ## 待合并
 
 ## 待验收
+- [ ] PC UI 硬编码颜色收口为变量 + 低风险去繁（负责人：DeepSeek，分支：deepseek/3.14-batch；代码层已改、待真机验证，待 Muse 验收，不合并 main）
 
 ## 已完成
 - [x] 建立 TEAM.md 协作规则与 .agents 共享区（Muse，2026-12-13）
