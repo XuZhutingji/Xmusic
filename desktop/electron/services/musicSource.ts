@@ -45,6 +45,10 @@ export interface SearchHit {
   album: string
   durationSec: number
   coverUrl: string
+  /** 平台权益：付费曲（结果保留，起播用用户本人会员 Cookie） */
+  isPaid?: boolean
+  /** 平台权益：已下架 / 无版权 */
+  unavailable?: boolean
 }
 
 export interface MusicSourceOptions {
@@ -57,6 +61,8 @@ export interface MusicSourceOptions {
   /** 增量结果回调（聚合搜索专用）：原唱筛出即先推一版（未验直链），
       直链校验完的最终版仍走 aggregateSearch 的返回值 */
   onPartial?: (hits: SearchHit[]) => void
+  /** 调用方取消信号：超时/重搜时透传给底层 HTTP 与探针 */
+  signal?: AbortSignal
 }
 
 /* ---------- 搜索性能：缓存 / 超时 / 并发预算 ----------
@@ -344,17 +350,25 @@ async function searchAll(
   const cached = poolCache.get(cacheKey)
   if (cached) return { songs: cached, cacheable: true }
 
+  const neteaseController = new AbortController()
+  const qqController = new AbortController()
   const [netease, qq] = await Promise.all([
     withDeadline(
-      searchNetease(keyword, limit, options.neteaseCookie ?? '').catch(() => null),
+      searchNetease(keyword, limit, options.neteaseCookie ?? '', neteaseController.signal).catch(() => null),
       SOURCE_SEARCH_DEADLINE_MS,
       null,
-    ),
+    ).then((r) => {
+      if (r.timedOut) neteaseController.abort()
+      return r
+    }),
     withDeadline(
-      searchQq(keyword, limit, options.qqCookie ?? '').catch(() => null),
+      searchQq(keyword, limit, options.qqCookie ?? '', qqController.signal).catch(() => null),
       SOURCE_SEARCH_DEADLINE_MS,
       null,
-    ),
+    ).then((r) => {
+      if (r.timedOut) qqController.abort()
+      return r
+    }),
   ])
   if (netease.timedOut) console.log(`[search] "${keyword}" netease 超过 ${SOURCE_SEARCH_DEADLINE_MS}ms，先用 QQ 结果`)
   if (qq.timedOut) console.log(`[search] "${keyword}" qq 超过 ${SOURCE_SEARCH_DEADLINE_MS}ms，先用网易云结果`)
@@ -379,10 +393,10 @@ async function playUrlOf(song: UnionSong, options: MusicSourceOptions): Promise<
   try {
     let url: string | null
     if (song.src === 'qq') {
-      const r = await qqPlayUrl(song.key, options.qqCookie ?? '', song.durationSec)
+      const r = await qqPlayUrl(song.key, options.qqCookie ?? '', song.durationSec, options.signal)
       url = r.url
     } else {
-      url = await neteasePlayUrl(song.key, options.neteaseCookie ?? '', song.durationSec)
+      url = await neteasePlayUrl(song.key, options.neteaseCookie ?? '', song.durationSec, options.signal)
     }
     if (url) playUrlCache.set(cacheKey, url, PLAY_URL_CACHE_TTL_MS)
     return url
@@ -696,6 +710,8 @@ function hitsFromOriginals(originals: UnionSong[], limit: number): SearchHit[] {
       album: s.album,
       durationSec: s.durationSec,
       coverUrl: s.coverUrl ?? '',
+      isPaid: s.isPaid,
+      unavailable: s.unavailable,
     })
   }
   return hits

@@ -68,12 +68,18 @@ export interface QrPollOutcome {
  * 脱敏诊断串：只允许阶段名/状态码/耗时/布尔/Cookie 名，
  * 值一律清洗为 [\w.,:/-] 并截断，票据值永不进诊断（导出供测试）。
  */
+/** 诊断值安全化：疑似凭据字段整值打码；其余只留安全字符并截断 */
+function safeDiagnosticValue(key: string, value: string | number | boolean): string {
+  if (/ticket|token|key|sig|cookie|auth/i.test(key)) return '[redacted]'
+  return String(value).replace(/[^\w.,:/-]/g, '_').slice(0, 160)
+}
+
 export function formatQrDiagnostic(
   stage: string,
   fields: Record<string, string | number | boolean> = {},
 ): string {
   const safe = Object.entries(fields)
-    .map(([k, v]) => `${k}=${String(v).replace(/[^\w.,:/-]/g, '_').slice(0, 160)}`)
+    .map(([k, v]) => `${k}=${safeDiagnosticValue(k, v)}`)
     .join(' ')
   return `stage=${stage}${safe ? ` ${safe}` : ''}`
 }
@@ -168,7 +174,7 @@ export function getSetCookies(headers: Headers): string[] {
 /** 脱敏诊断日志：只留阶段/状态码/Cookie 名/长度，凭据值与 uin 一律不进日志 */
 export function qrLog(stage: string, fields: Record<string, string | number | boolean> = {}): void {
   const safe = Object.entries(fields)
-    .map(([k, v]) => `${k}=${String(v).replace(/[^\w.,:/-]/g, '_').slice(0, 160)}`)
+    .map(([k, v]) => `${k}=${safeDiagnosticValue(k, v)}`)
     .join(' ')
   console.log(`[qq-qr] stage=${stage}${safe ? ` ${safe}` : ''}`)
 }

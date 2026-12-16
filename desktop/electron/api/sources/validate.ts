@@ -17,6 +17,8 @@ export interface AudioProbeOptions {
   /** 期望完整时长（秒）；未知时只做最低字节数与音频类型校验 */
   expectedDurationSec?: number
   timeoutMs?: number
+  /** 调用方取消信号：超时/换源时立刻中断探测请求 */
+  signal?: AbortSignal
 }
 
 export interface AudioProbeResult {
@@ -84,6 +86,7 @@ export async function probeAudioUrl(url: string, options: AudioProbeOptions = {}
       maxRedirects: 5,
       validateStatus: () => true,
       decompress: false,
+      signal: options.signal,
     })
     const finalUrl: string = res.request?.res?.responseUrl ?? url
     const contentType = String(res.headers['content-type'] ?? '')
@@ -96,6 +99,7 @@ export async function probeAudioUrl(url: string, options: AudioProbeOptions = {}
           timeout: 8000,
           maxRedirects: 5,
           validateStatus: () => true,
+          signal: options.signal,
         })
         const len = Number(head.headers['content-length'] ?? 0)
         if (Number.isFinite(len) && len > 0) totalBytes = len
@@ -111,6 +115,7 @@ export async function probeAudioUrl(url: string, options: AudioProbeOptions = {}
       const done = () => {
         if (settled) return
         settled = true
+        clearTimeout(firstChunkTimer)
         try {
           res.data.destroy()
         } catch {
@@ -124,7 +129,8 @@ export async function probeAudioUrl(url: string, options: AudioProbeOptions = {}
       })
       res.data.on('end', done)
       res.data.on('error', done)
-      setTimeout(done, 4000)
+      const firstChunkTimer = setTimeout(done, 4000)
+      if (options.signal?.aborted) done()
     })
 
     if (res.status !== 200 && res.status !== 206) {

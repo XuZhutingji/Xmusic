@@ -2,6 +2,13 @@
 
 最新在最上面。格式见 TEAM.md「交接」一节。
 
+## 2026-12-16 Codex desktop 审计修复
+- 改了什么：搜索结果透传 isPaid/unavailable 到 SearchSong/UI 并加 VIP/下架徽标（不静默删除 VIP）；searchAll 超时把 AbortSignal 透传到 QQ/网易云搜索、直链解析和探针，探针首块定时器已清理；扫码诊断脱敏疑似凭据整值打码；expired/error 关面板/切平台与取码开始都清旧 QR 会话；success 无 cookie 返回 error 不假成功并保留会话；loading/expired/error 清空旧二维码；同步歌单 UI 限勾 50 个并提示分批；desktop/HANDOFF.md 去掉酷我漂移并按代码改时长闸门；新增不联网 dist-electron 断言脚本。QQ guid 持久化按 P3 评估暂不改，结论写入 DECISIONS.md。
+- 动了哪些文件：desktop/electron/{main.ts,services/musicSource.ts,services/qrLogin.ts,api/sources/{qq,netease,validate}.ts}；desktop/src/shared/ipc.ts、renderer/stores/{search,settings}.ts、components/SearchPanel.vue；desktop/scripts/test-audit-pure.mjs、package.json；desktop/HANDOFF.md；.agents/{TASKS,DECISIONS,HANDOFF}.md、status/codex.md。
+- 怎么测的 / 结果：npm run typecheck:electron、npm run typecheck:renderer、npm run build:electron、npm run test:audit-pure 全通过；audit-pure 11/11 PASS。
+- 没验证的：Electron 真机 UI 搜索/徽标、超时取消性能、扫码全态与自动刷新、QR 会话取消、会员 Cookie VIP 播放、同步歌单导入；P3 结论也需 C2/D2 真机复核。
+- 风险与下一步：按 TEAM.md 记「代码层已改，待验证」；等待 Claude 审查后 Muse 合并，Codex 不自行合 main。
+
 ## 2026-12-16 CodeBuddy PC 验收清单可执行版 + desktop 搜索/扫码审计
 - 改了什么：把上一轮（merrow 工作区，2026-12-14）PC 真机验收清单按最新 `desktop/` 与 3.14 任务书重锚定成可执行手册；搜索判定线完整歌名 6 秒 / 部分词 8 秒按 DECISIONS.md 标「待用户确认」。新增 desktop/ 搜索与扫码只读审计问题清单。
 - 动了哪些文件：`.agents/ACCEPTANCE-PC.md`（新）、`.agents/AUDIT-DESKTOP-SEARCH-QR.md`（新）、`.agents/status/workbuddy.md`、`.agents/HANDOFF.md`。未改任何业务代码。

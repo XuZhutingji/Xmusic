@@ -325,7 +325,7 @@ const QQ_SMARTBOX_DELAY_MS = 900
 const QQ_ANON_HEDGE_MS = 2600
 const QQ_SMARTBOX_GRACE_MS = 500
 
-export async function searchQq(keyword: string, limit = 12, cookie = ''): Promise<QqSong[]> {
+export async function searchQq(keyword: string, limit = 12, cookie = '', signal?: AbortSignal): Promise<QqSong[]> {
   const startedAt = Date.now()
   const channels: Array<[string, QqSearchChannel]> = [
     ['legacy', searchQqLegacy],
@@ -357,6 +357,7 @@ export async function searchQq(keyword: string, limit = 12, cookie = ''): Promis
       timers.clear()
       for (const controller of controllers) controller.abort()
       controllers.clear()
+      signal?.removeEventListener('abort', onAbort)
       if (hits.length > 0) {
         console.log(
           `[qq-search] "${keyword}" ${label}=${hits.length}` +
@@ -369,6 +370,15 @@ export async function searchQq(keyword: string, limit = 12, cookie = ''): Promis
       }
       resolve(hits)
     }
+    const onAbort = (): void => {
+      finish([], 'aborted')
+    }
+    if (signal?.aborted) {
+      finish([], 'aborted')
+      return
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+
     const remainingMs = (): number =>
       Math.max(400, QQ_SEARCH_BUDGET_MS - (Date.now() - startedAt))
 
@@ -464,6 +474,7 @@ async function vkeyOnce(
   cookie: string,
   filenames: string[] | undefined,
   expectedDurationSec: number,
+  signal?: AbortSignal,
 ): Promise<{ url: string | null; mediaMid: string }> {
   const uin = extractQqUin(cookie)
   const param: Record<string, unknown> = {
@@ -483,6 +494,7 @@ async function vkeyOnce(
     },
     headers: qqHeaders(cookie),
     retries: 1,
+    signal,
   })
   const data = resp.req_0?.data
   const sip = data?.sip?.find((s) => /^https?:\/\//.test(s)) ?? 'https://aqqmusic.tc.qq.com/'
@@ -496,6 +508,7 @@ async function vkeyOnce(
     const probe = await probeAudioUrl(remote, {
       referer: 'https://y.qq.com/',
       expectedDurationSec,
+      signal,
     })
     if (probe.ok) return { url: probe.finalUrl, mediaMid }
   }
@@ -511,11 +524,12 @@ export async function qqPlayUrl(
   songmid: string,
   cookie: string,
   expectedDurationSec = 0,
+  signal?: AbortSignal,
 ): Promise<{ url: string; reason?: undefined } | { url: null; reason: string }> {
   const cookieVariants = cookie ? [cookie, ''] : ['']
   for (const ck of cookieVariants) {
     try {
-      const first = await vkeyOnce(songmid, ck, undefined, expectedDurationSec)
+      const first = await vkeyOnce(songmid, ck, undefined, expectedDurationSec, signal)
       if (first.url) return { url: first.url }
       if (first.mediaMid) {
         const filenames = [
@@ -523,7 +537,7 @@ export async function qqPlayUrl(
           `M500${first.mediaMid}.mp3`,
           `C400${first.mediaMid}.m4a`,
         ]
-        const second = await vkeyOnce(songmid, ck, filenames, expectedDurationSec)
+        const second = await vkeyOnce(songmid, ck, filenames, expectedDurationSec, signal)
         if (second.url) return { url: second.url }
       }
     } catch {

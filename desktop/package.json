@@ -20,7 +20,8 @@
     "test:stage5": "node scripts/test-stage5.mjs",
     "icon": "python3 scripts/make-icon.py",
     "dist": "npm run build && electron-builder --win --x64",
-    "rebuild:native": "electron-rebuild -f -w better-sqlite3"
+    "rebuild:native": "electron-rebuild -f -w better-sqlite3",
+    "test:audit-pure": "node scripts/test-audit-pure.mjs"
   },
   "dependencies": {
     "axios": "1.22.0",

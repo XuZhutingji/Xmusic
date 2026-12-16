@@ -340,6 +340,10 @@ export interface SearchSong {
   durationSec: number
   /** 专辑封面 URL（搜索结果与入库曲目都要带封面） */
   coverUrl: string
+  /** 平台权益标记：付费曲。搜索仍保留候选，起播用用户本人会员 Cookie */
+  isPaid?: boolean
+  /** 平台权益标记：已下架 / 无版权 */
+  unavailable?: boolean
 }
 
 /** 一行歌词 */

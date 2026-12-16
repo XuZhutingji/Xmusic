@@ -137,7 +137,11 @@ function fmtDuration(sec: number): string {
                     {{ song.artist || '未知歌手' }}<template v-if="song.album"> · {{ song.album }}</template>
                   </span>
                 </span>
-                <span class="search-song-src" :class="`is-${song.src}`">{{ sourceLabel(song.src) }}</span>
+                <span class="search-song-badges">
+                  <span class="search-song-src" :class="`is-${song.src}`">{{ sourceLabel(song.src) }}</span>
+                  <span v-if="song.unavailable" class="search-song-right" title="平台标记已下架 / 无版权，播放可能需要换源">下架</span>
+                  <span v-else-if="song.isPaid" class="search-song-right" title="会员曲：登录本人会员后可播">VIP</span>
+                </span>
                 <span class="search-song-dur">{{ fmtDuration(song.durationSec) }}</span>
                 <AddToPlaylist :track="songToTrack(song)" label="＋歌单" />
               </li>

@@ -382,6 +382,9 @@ if (!gotLock) {
       IPC_CHANNELS.AUTH_QR_START,
       async (_event, platform: AuthPlatform): Promise<QrStartResult> => {
         const seq = ++qrStartSeq[platform]
+        // 兜底清旧会话：即使渲染层漏发 cancel，新取码开始时也不保留旧
+        // 连接/旧落盘窗口；在飞轮询靠会话身份比对自然作废。
+        qrSessions.delete(platform)
         try {
           const { session, qrImage, diagnostic } = await startQrLogin(platform)
           // 期间又取了新码/已取消：旧码作废，绝不覆盖当前会话
@@ -420,6 +423,15 @@ if (!gotLock) {
           // 在用户取消后把旧授权的 Cookie 落盘——只认当前会话的结果
           if (qrSessions.get(platform) !== session) {
             return { state: 'waiting', message: '等待扫码', diagnostic: outcome.diagnostic }
+          }
+          if (outcome.state === 'success' && !outcome.cookie) {
+            // 防御假成功：poller 异常返回 success 但凭据为空时，保留会话
+            // 供下一次轮询/重试，渲染层不能打开同步面板。
+            return {
+              state: 'error',
+              message: '登录成功但未拿到凭据，请重试或点刷新二维码',
+              diagnostic: outcome.diagnostic,
+            }
           }
           if (outcome.state === 'success' && outcome.cookie) {
             qrSessions.delete(platform)
