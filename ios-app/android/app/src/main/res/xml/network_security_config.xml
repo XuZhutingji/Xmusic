@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 音频/封面源可能下发 http 直链；Android 9+ 默认拦截明文会
+     造成桌面可播、真机不可播。这里显式放行明文媒体直链，
+     HTTPS 仍按系统证书校验，不影响 WebView 页面加载。 -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
