@@ -12,7 +12,10 @@ import {
 } from './services/sync'
 import { loadPlaylistsFromIdb, savePlaylistsToIdb } from './services/storage'
 import type { Cookies, LyricsLine, Playlist, Song } from './services/types'
-import { STYLE_PACKS, migrateStylePackId, type StylePackId } from './stylePacks'
+import {
+  STYLE_PACKS, stylePackDef, pickPackLyricsMode, migrateStylePackId,
+  type LyricsModeId, type StylePackId,
+} from './stylePacks'
 import { classifyGenreMood, genreMoodStyle } from './genreMood'
 import FogGlass from './FogGlass.vue'
 import { encodeWavAsync, ensureDownloadedModelUrl, ensureModelUrl, getCachedStems, isAbortError, putCachedStems, separateWithMdx } from './services/mdx'
@@ -122,14 +125,23 @@ function wakeChrome() {
   scheduleChromeHide()
 }
 /** 用户活动唤醒：隐藏中第一下只唤醒并 suppress 随后的舞台 click */
-function pokeChrome() {
-  const now = Date.now()
-  if (chromeIdle.value || chromeManualHidden.value) {
+function pokeChrome(e?: Event) {
+  const target = e?.target as HTMLElement | null
+  const onControl = !!target?.closest?.('button, a, input, textarea, select, label, .sheet, .prompt-card')
+  const hidden = chromeIdle.value || chromeManualHidden.value
+  if (hidden) {
+    // 播放页自动隐藏时返回键仍常驻可点：点到已显形控件直接执行，
+    // 不再先唤醒（否则顶栏位移，click 落空 = 返回点不动）；
+    // 点到舞台空白才唤醒控件并把这一次点击留作唤醒，不误触隐藏。
+    if (onControl) return
+    const now = Date.now()
     chromeSuppressStageHideUntil = now + 350
     chromeLastPokeAt = now
     wakeChrome()
     return
   }
+  if (onControl) { scheduleChromeHide(); return }
+  const now = Date.now()
   if (now - chromeLastPokeAt < 250) return
   chromeLastPokeAt = now
   scheduleChromeHide()
@@ -191,6 +203,13 @@ const stylePack = ref<StylePackId>((() => {
   try { return migrateStylePackId(localStorage.getItem('xmusic-style-pack')) } catch { return 'slant' }
 })())
 const packName = computed(() => STYLE_PACKS.find(p => p.id === stylePack.value)?.name ?? '')
+/** 风格包元数据（与桌面定义层同构）：主页骨架/歌词形态/主题都由元数据驱动，
+ *  切包 = 换整套搭配（墙⇄轮播、歌词形态、主题），不只是换色。 */
+const packDef = computed(() => stylePackDef(stylePack.value))
+const packHomeView = computed(() => packDef.value.homeView)
+const isWallHome = computed(() => packHomeView.value === 'wall')
+const packLyricsMode = computed<LyricsModeId | null>(() =>
+  pickPackLyricsMode(packDef.value, current.value?.id ?? selected.value?.id ?? ''))
 const packFlash = ref('')
 let packFlashTimer = 0
 function setStylePack(id: StylePackId) {
@@ -286,6 +305,8 @@ function enterStage() {
 /** 舞台 → 中间态：歌词先沉回雾里，再落回中央小播放器（逆向连续，不跳变） */
 function exitStage() {
   capsuleExpanded.value = false
+  chromeIdle.value = false
+  chromeManualHidden.value = false
   // 展开动画中途也能取消：清计时器直接落回主页，界面永不卡在半路关不掉
   if (expanding.value) { clearTimeout(stageTimer); expanding.value = false; view.value = 'home'; return }
   if (view.value !== 'now' || contracting.value) return
@@ -301,9 +322,10 @@ function exitStage() {
  *  返回 true 表示吃掉这一层；主页无层可退返回 false 交给系统。 */
 function goBackLayer(): boolean {
   if (promptDialog.value) { closePrompt(); return true }
+  if (blindOpen.value) { blindOpen.value = false; refreshBlindOpened(); return true }
   if (panel.value) { panelBack(); return true }
-  if (capsuleExpanded.value) { setCapsuleExpanded(false); return true }
   if (view.value === 'now' || expanding.value) { exitStage(); return true }
+  if (capsuleExpanded.value) { setCapsuleExpanded(false); return true }
   return false
 }
 
@@ -1122,9 +1144,11 @@ const selectedMoodStyle = computed(() => genreMoodStyle(selectedMood.value))
 interface FoliaCell { key: number; song: Song; col: number; row: number; dim: number; index: number }
 /* 2026-12-12 用户：封面太密 → 格子放大密度降约 1/4-1/3（横屏 14→11 列、
    竖屏 8→6 列），中央卡 hole 相应收为 3×2 / 2×2 保持比例协调 */
+/* p3 排太满：整墙格子从竖屏 6×11 / 横屏 11×6 降到 5×9 / 8×6（约减 1/3），
+   格子放大、墙不再密不透风；中央 hole 仍 2×2 保持小播放器份量。 */
 const foliaGeom = computed(() => isLandscape.value
-  ? { cols: 11, rows: 6, left: -27, top: -30, w: 154, h: 150, holeC: 3, holeR: 2, hole0: { col: 4, row: 2 } }
-  : { cols: 6, rows: 11, left: -34, top: -51, w: 168, h: 176, holeC: 2, holeR: 2, hole0: { col: 2, row: 5 } })
+  ? { cols: 8, rows: 6, left: -22, top: -30, w: 148, h: 156, holeC: 2, holeR: 2, hole0: { col: 3, row: 2 } }
+  : { cols: 5, rows: 9, left: -30, top: -36, w: 160, h: 174, holeC: 2, holeR: 2, hole0: { col: 2, row: 3 } })
 const foliaCells = computed<FoliaCell[]>(() => {
   const { cols, rows } = foliaGeom.value
   const list = wallTracks.value
@@ -1184,6 +1208,16 @@ const VARIANT_ORDER: Record<StylePackId, [LyricVariant, LyricVariant]> = {
   free: ['arc', 'arc'],
   bravais: ['scatter', 'scatter'],
 }
+/* 由 stylePacks.ts 的 lyricsMode / lyricsPool 元数据映射逐字版式；
+   节拍/方向仍由各套自身的模板与字体决定，这里只消费元数据不另造形态。 */
+const MODE_VARIANT: Partial<Record<LyricsModeId, LyricVariant>> = {
+  walllist: 'stack', floatjoin: 'vertical', brushdiag: 'scatter', camspace: 'arc',
+  poster: 'scatter', immersive: 'stack',
+}
+const MODE_ALT: Partial<Record<LyricsModeId, LyricVariant>> = {
+  walllist: 'stack', floatjoin: 'vertical', brushdiag: 'stack', camspace: 'arc',
+  poster: 'stack', immersive: 'scatter',
+}
 const lineVariant = computed<LyricVariant>(() => {
   // rhythm 按曲风定形态（古风/伤感竖排、说唱/摇滚散布、电子/爵士弧线、
   // 抒情/民谣横排叠压），每 4 行轮换该曲风的副形态；其余套不变。
@@ -1191,7 +1225,10 @@ const lineVariant = computed<LyricVariant>(() => {
     const m = currentMood.value
     return Math.abs(currentLineIndex.value) % 4 === 3 ? m.altVariant : m.variant
   }
-  const [main, sub] = VARIANT_ORDER[stylePack.value]
+  const mode = packLyricsMode.value
+  const [fallbackMain, fallbackSub] = VARIANT_ORDER[stylePack.value]
+  const main = (mode && MODE_VARIANT[mode]) || fallbackMain
+  const sub = (mode && MODE_ALT[mode]) || fallbackSub
   return Math.abs(currentLineIndex.value) % 4 === 3 ? sub : main
 })
 /** 确定性伪随机：同一句同一字位置稳定，不逐帧抖 */
@@ -1502,7 +1539,7 @@ function resetWallHome() {
 }
 let wallFocusToken = 0
 function activateWallCell(cell: FoliaCell, fromRect?: DOMRect) {
-  if (stylePack.value !== 'rhythm') return
+  if (!isWallHome.value) return
   const token = ++wallFocusToken
   const g = foliaGeom.value
   const oldKey = focusCellKey.value
@@ -1554,7 +1591,7 @@ function activateWallCell(cell: FoliaCell, fromRect?: DOMRect) {
   }
 }
 function syncWallFocus() {
-  if (stylePack.value !== 'rhythm') return
+  if (!isWallHome.value) return
   if (!foliaCells.value.length || !selected.value) return
   const cur = foliaCells.value.find((c) => c.key === focusCellKey.value)
   if (cur && cur.song.id === selected.value.id) return
@@ -1568,15 +1605,17 @@ function syncWallFocus() {
   if (focusCellKey.value === null) { focusCellKey.value = cell.key; return }
   activateWallCell(cell)
 }
-watch(() => selected.value?.id, () => { if (stylePack.value === 'rhythm') syncWallFocus() })
+watch(() => selected.value?.id, () => { if (isWallHome.value) syncWallFocus() })
 watch(stylePack, (pack) => {
   ++wallFocusToken // 切包作废旧墙动画计时，防落到新包上
-  if (pack === 'rhythm') void nextTick(() => syncWallFocus())
+  if (stylePackDef(pack).homeView === 'wall') {
+    void nextTick(() => { resetWallHome(); syncWallFocus() })
+  }
 })
 watch(isLandscape, () => {
-  if (stylePack.value !== 'rhythm') return
+  if (!isWallHome.value) return
   // 等 .app 的 force-* 类落定、容器尺寸翻转后再算居中 pan
-  void nextTick(() => { if (stylePack.value === 'rhythm') { resetWallHome(); syncWallFocus() } })
+  void nextTick(() => { if (isWallHome.value) { resetWallHome(); syncWallFocus() } })
 })
 const wallDragStyle = computed<Record<string, string>>(() => {
   const g = foliaGeom.value
@@ -2376,7 +2415,7 @@ if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'ios') {
 let touchStart: { x: number; y: number; t: number } | null = null
 let suppressClickUntil = 0
 function onTouchStart(e: TouchEvent) {
-  pokeChrome()
+  pokeChrome(e)
   const t = e.touches[0]
   touchStart = t ? { x: t.clientX, y: t.clientY, t: Date.now() } : null
 }
@@ -2411,12 +2450,15 @@ function onClickCapture(e: MouseEvent) {
 /* ---------- 长按菜单 ---------- */
 let pressTimer = 0
 let pressOrigin: { x: number; y: number } | null = null
+let pressFired = false
 function pressStart(e: TouchEvent | MouseEvent, song: Song | null) {
   if (!song) return
   const p = 'touches' in e ? e.touches[0] : e
   pressOrigin = p ? { x: p.clientX, y: p.clientY } : null
   clearTimeout(pressTimer)
+  pressFired = false
   pressTimer = window.setTimeout(() => {
+    pressFired = true
     menuSong.value = song
     panel.value = 'songmenu'
     suppressClickUntil = Date.now() + 400
@@ -2429,7 +2471,12 @@ function pressMove(e: TouchEvent) {
     clearTimeout(pressTimer)
   }
 }
-function pressEnd() { clearTimeout(pressTimer) }
+function pressEnd() {
+  clearTimeout(pressTimer)
+  // 长按已经弹出菜单：松手时补一次点击抑制，长按再久也不会顺手触到
+  // 底下的「点封面进播放页 / 点胶囊展开」（按钮无反应/误触的常见来源）。
+  if (pressFired) { suppressClickUntil = Date.now() + 400; pressFired = false }
+}
 /* 面板下拉关闭：抓手/标题栏下滑 >64px 即关，长列表滚到底也能关 */
 let sheetDragFrom: { x: number; y: number } | null = null
 function sheetDragStart(e: TouchEvent) {
@@ -2865,7 +2912,9 @@ onMounted(() => {
 
 <template>
   <div v-if="splashOn" class="splash" :class="{ 'force-landscape': forceLandscape, 'force-portrait': forcePortrait }"><img :src="bunnyIcon" alt=""/><p>XMUSIC</p></div>
-  <div ref="appEl" class="app" :class="[`pack-${stylePack}`, `view-${view}`, `state-${homeState}`, { 'chrome-idle': chromeIdle, contracting, 'wall-dragging': wallDrag.active, 'is-landscape': isLandscape, 'force-landscape': forceLandscape, 'force-portrait': forcePortrait }]"
+  <div ref="appEl" class="app"
+    :class="[`pack-${stylePack}`, `view-${view}`, `state-${homeState}`, `home-${packHomeView}`, `theme-${packDef.themeId}`, { 'chrome-idle': chromeIdle, contracting, 'wall-dragging': wallDrag.active, 'is-landscape': isLandscape, 'force-landscape': forceLandscape, 'force-portrait': forcePortrait }]"
+    :data-home-view="packHomeView" :data-theme="packDef.themeId"
     @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @touchcancel.passive="pressEnd" @click.capture="onClickCapture">
     <!-- 背景层：封面取色双层 crossfade（新层解码成功才翻面，旧层垫底淡出，不黑闪） -->
     <div ref="bgEl" class="bg-stack" aria-hidden="true">
@@ -2931,8 +2980,9 @@ onMounted(() => {
            描边发光，格内歌名/歌手/歌词一行/播放/展开/细进度）。
            点小格只聚焦、圆钮播放、展开钮/双击进舞台，与其它套一致。
            横屏墙更宽（8×4）。序号在格顶、歌名在格底，互不压。 -->
-      <section v-else-if="selected && stylePack === 'rhythm'" class="folia-home"
-        :class="[`genre-${selectedMood.id}`, { expanding, 'wall-dragging': wallDrag.active }]" :style="selectedMoodStyle"
+      <section v-else-if="selected && isWallHome" class="folia-home"
+        :class="[stylePack === 'rhythm' ? `genre-${selectedMood.id}` : '', { expanding, 'wall-dragging': wallDrag.active }]"
+        :style="stylePack === 'rhythm' ? selectedMoodStyle : undefined"
         @pointerdown="wallPointerDown" @pointermove="wallPointerMove"
         @pointerup="wallPointerUp" @pointercancel="wallPointerUp">
         <div class="folia-wall" :style="wallDragStyle" aria-label="封面拼贴墙，点格聚焦，拖动整墙">
@@ -3024,7 +3074,7 @@ onMounted(() => {
           </button>
 
           <div class="central-card" :key="selected.id" :class="`central-${stylePack}`"
-            @dblclick="tapCentral"
+            @click="tapCentral"
             @touchstart.passive="pressStart($event, selected)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
             @mousedown="pressStart($event, selected)" @mouseup="pressEnd" @mouseleave="pressEnd">
             <img v-if="coverOk(selected)" class="cover-fill" :src="selected.coverUrl" alt=""
@@ -3095,7 +3145,8 @@ onMounted(() => {
     <!-- ===== 空间二 · 播放页：全屏歌词舞台，控件仍是那三处 ===== -->
     <main v-show="view === 'now'" class="now" :class="{ contracting }">
       <div v-if="current" class="stage" :key="stylePack"
-        :class="stylePack === 'rhythm' ? [`genre-${currentMood.id}`, `genre-align-${currentMood.align}`] : []"
+        :class="[stylePack === 'rhythm' ? `genre-${currentMood.id}` : '', stylePack === 'rhythm' ? `genre-align-${currentMood.align}` : '', `lyrics-${packLyricsMode ?? 'none'}`]"
+        :data-lyrics-mode="packLyricsMode ?? ''"
         :style="stylePack === 'rhythm' ? currentMoodStyle : lyricStageStyle" @click="onStageBlankClick"
         @touchstart.passive="pressStart($event, current)" @touchmove.passive="pressMove" @touchend.passive="pressEnd"
         @mousedown="pressStart($event, current)" @mouseup="pressEnd" @mouseleave="pressEnd">
@@ -3123,21 +3174,21 @@ onMounted(() => {
 
         <!-- 运镜层：整句随行进度推/摇/斜移（--cam-* 由 rAF 逐帧写），四套方向不同 -->
         <div ref="camEl" class="lyric-camera" :class="`variant-${lineVariant}`">
-          <template v-if="stylePack === 'slant'">
+          <template v-if="packLyricsMode === 'walllist'">
             <div class="split" :key="currentLineIndex">
               <span v-for="(t, i) in splitTokens" :key="i" class="split-token cam-ch"
                 :class="{ key: i === Math.floor(splitTokens.length / 2), sung: i < splitTokens.length * (activeCharIndex + 1) / Math.max(1, lyricChars.length) }"
                 :style="tokenStyles[i]">{{ t }}</span>
             </div>
           </template>
-          <template v-else-if="stylePack === 'misthand'">
+          <template v-else-if="packLyricsMode === 'floatjoin'">
             <div class="mist-lyric" :key="currentLineIndex">
               <span v-for="(ch, i) in lyricChars" :key="i" class="mist-ch cam-ch"
                 :class="{ sung: !currentLine || i < activeCharIndex, active: i === activeCharIndex && playing }"
                 :style="floatStyles[i]">{{ ch === ' ' ? '\u00a0' : ch }}</span>
             </div>
           </template>
-          <template v-else-if="stylePack === 'rhythm'">
+          <template v-else-if="packLyricsMode === 'brushdiag'">
             <div class="brush-stage fogglass-stage">
               <FogGlass :active="view === 'now' && !panel" :cover-url="current.coverUrl" :text="currentLine?.text ?? current.title"
                 :prev-text="prevLine?.text ?? ''" :progress="fogProgress" :seed="currentLineIndex" />
@@ -3153,13 +3204,13 @@ onMounted(() => {
               </div>
             </div>
           </template>
-          <template v-else-if="stylePack === 'free'">
+          <template v-else-if="packLyricsMode === 'camspace'">
             <div class="camspace-stage">
               <CamText :active="view === 'now' && !panel" :text="currentLine?.text ?? current.title" :prev-text="prevLine?.text ?? ''"
                 :next-text="nextLine?.text ?? ''" :progress="fogProgress" :index="currentLineIndex"
                 :cover-url="current.coverUrl" :song-key="current.id" />
               <aside class="cam-card">
-                <button type="button" class="cam-card-x" aria-label="收回封面墙" @click.stop="exitStage">×</button>
+                <button type="button" class="cam-card-x" aria-label="收回封面墙" @click.stop="goBackLayer">×</button>
                 <img v-if="coverOk(current)" :src="current.coverUrl" alt="" draggable="false" @error="markCoverBroken(current)" />
                 <span v-else class="cell-fallback"><b>{{ initial(current) }}</b></span>
                 <p class="cam-card-icons"><button type="button" aria-label="加入我的收藏" @click.stop="current && addToLibrary(current)">♡</button><button type="button" aria-label="横竖屏切换" @click.stop="setOrientation(isLandscape ? 'portrait' : 'landscape')">⤢</button><button type="button" aria-label="歌曲菜单" @click.stop="openCurrentSongMenu">···</button></p>
@@ -3172,7 +3223,7 @@ onMounted(() => {
             </div>
           </template>
           <template v-else>
-            <div class="tile-lyric" :key="currentLineIndex">
+            <div class="tile-lyric" :key="currentLineIndex" :class="[`lyrics-${packLyricsMode ?? 'none'}`, `variant-${lineVariant}`]">
               <span v-for="(ch, i) in lyricChars" :key="i" class="tile-ch cam-ch"
                 :class="{ sung: !currentLine || i < activeCharIndex, active: i === activeCharIndex && playing }"
                 :style="charStyles[i]">{{ ch === ' ' ? '\u00a0' : ch }}</span>
@@ -3271,12 +3322,12 @@ onMounted(() => {
 
     <!-- ===== 抽屉 / 面板：所有次级功能收在这里 ===== -->
     <Transition name="sheet">
-      <div v-if="panel" class="sheet-mask" @click.self="closePanel">
+      <div v-if="panel" class="sheet-mask" @click.self="goBackLayer">
         <section class="sheet" :class="{ tall: panel === 'playlists' || panel === 'search' || panel === 'sync' }">
           <div class="sheet-headbar" @touchstart.passive="sheetDragStart" @touchend.passive="sheetDragEnd">
             <div class="sheet-grab" aria-hidden="true" />
             <div class="sheet-head">
-              <button v-if="panel !== 'drawer'" class="icon-btn sheet-back" aria-label="返回上一层" @click="panelBack">‹</button>
+              <button v-if="panel !== 'drawer'" class="icon-btn sheet-back" aria-label="返回上一层" @click="goBackLayer">‹</button>
               <span>{{ { drawer: '我的音乐', styles: '风格包', playlists: '歌单', search: '搜索原唱', sync: '同步歌单', settings: '设置', songmenu: '歌曲', stems: '人声 / 伴奏', custom: '自定义' }[panel] }}</span>
             </div>
           </div>
@@ -4874,39 +4925,8 @@ onMounted(() => {
 .orient-ico.land{width:18px;height:11px}
 .orient-hint{margin-top:0}
 
-.app.is-landscape .toprow,.app.is-landscape .now-top{min-height:40px;
-  padding:calc(var(--sa-t) + 10px) calc(var(--sa-r) + 24px) 0 calc(var(--sa-l) + 24px)}
-.app.is-landscape .pack-name{max-width:36cqw}
-.app.is-landscape .hint-line{display:none}
-
-/* --- 横屏主页：墙铺满整屏（8×4），中央卡与歌名/控制横排居中 --- */
-.app.is-landscape .fusion-wall{padding:0}
-.app.is-landscape .wall-grid{inset:0;grid-template-columns:repeat(8,1fr);gap:6px;opacity:.5;
-  transform:none;filter:saturate(.85) brightness(.72);
-  -webkit-mask-image:radial-gradient(62% 80% at 50% 50%,transparent 30%,#000 84%);
-  mask-image:radial-gradient(62% 80% at 50% 50%,transparent 30%,#000 84%)}
-.app.is-landscape.state-mid .wall-grid{opacity:.38}
-.app.is-landscape .wall-cell{border-radius:10px}
-.app.is-landscape .central-wrap{display:grid;grid-template-columns:auto minmax(240px,420px);
-  column-gap:30px;align-items:center;align-content:center;text-align:left;
-  width:auto;max-width:min(94cqw,900px);max-height:100%;
-  padding:6px calc(var(--sa-r) + 24px) 82px calc(var(--sa-l) + 24px)}
 .app.is-landscape .frame-corners{display:none}
-.app.is-landscape .central-card{grid-row:1/span 7;justify-self:end;
-  width:min(56cqh,272px);max-height:none}
-.app.is-landscape .central-wrap>*:not(.central-card):not(.frame-corners){
-  grid-column:2;justify-self:start;min-width:0}
-.app.is-landscape .central-wrap .hero-index{margin:0 0 10px}
-.app.is-landscape .central-title{margin:0;font-size:clamp(28px,8cqh,42px);line-height:1.12;
-  letter-spacing:.01em;text-indent:0;max-width:48cqw;text-align:left;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.app.is-landscape .hero-artist{margin:8px 0 0;text-align:left;letter-spacing:.24em;
-  max-width:48cqw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.app.is-landscape .free-lyric{display:none}
-.app.is-landscape .mid-lyric{margin:12px 0 0;max-width:46cqw;text-align:left;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.app.is-landscape .mid-progress{margin-top:14px;width:min(320px,40cqw)}
-.app.is-landscape .mid-controls{margin-top:16px}
+.app.is-landscape .wall-cell{border-radius:10px}
 /* 空状态横屏压扁：不顶胶囊、不溢出 */
 .app.is-landscape .empty{padding:0 calc(var(--sa-r) + 32px) 78px calc(var(--sa-l) + 32px)}
 .app.is-landscape .empty-orn{margin-bottom:14px}
@@ -4915,21 +4935,12 @@ onMounted(() => {
 .app.is-landscape .empty h1{font-size:30px}
 .app.is-landscape .empty-sub{margin:10px 0 18px;max-width:72cqw}
 .app.is-landscape .empty-tip{margin-top:14px}
-/* 主页胶囊横屏居中收窄，不再贴满宽 */
-.app.is-landscape .capsule{left:0;right:0;margin-inline:auto;
-  width:min(560px,calc(100cqw - var(--sa-l) - var(--sa-r) - 32px));
-  bottom:calc(var(--sa-b) + 14px);min-height:60px}
 
 /* --- 横屏播放：全屏沉浸歌词，控制舱单行（进度|切歌|人声） --- */
 .app.is-landscape .now{--deck-reserve:calc(var(--sa-b) + 76px)}
-.app.is-landscape .now-meta{padding:4px calc(var(--sa-r) + 24px) 0 calc(var(--sa-l) + 24px)}
-.app.is-landscape .now-meta-cover{width:38px;height:38px}
-.app.is-landscape .now .stage{padding:6px calc(var(--sa-r) + 40px) 4px calc(var(--sa-l) + 40px);
-  gap:clamp(8px,2.4cqh,16px)}
 .app.is-landscape .stage-dim{font-size:13.5px}
 .app.is-landscape .now-glow{width:72cqh;height:72cqh;max-width:none;max-height:none}
 .app.is-landscape .lyric-echo{width:min(104cqw,980px)}
-.app.is-landscape .hud{inset:6px calc(var(--sa-r) + 14px) 6px calc(var(--sa-l) + 14px)}
 /* 竖排版式横屏改横排：宽屏横排才沉浸，竖排只会挤成窄柱 */
 .app.is-landscape .variant-vertical .frame-current,
 .app.is-landscape .variant-vertical .rhythm-lyric,
@@ -4940,29 +4951,11 @@ onMounted(() => {
 .app.is-landscape .mist-vertical{display:none}
 .app.is-landscape .variant-stack .frame-current,
 .app.is-landscape .variant-stack .rhythm-lyric{max-width:74cqw}
-.app.is-landscape.pack-slant .lyric-camera{padding:22px 30px}
-.app.is-landscape .rhythm-bar{right:calc(var(--sa-r) + 22px)}
-.app.is-landscape .capsule.tall{display:grid;
-  grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);
-  align-items:center;column-gap:26px;left:0;right:0;width:auto;margin-inline:0;
-  bottom:0;border-radius:24px 24px 0 0;
-  padding:10px calc(var(--sa-r) + 24px) calc(var(--sa-b) + 10px) calc(var(--sa-l) + 24px)}
 .app.is-landscape .capsule-btns{gap:24px}
 .app.is-landscape .capsule-play.big{width:46px;height:46px}
 .app.is-landscape .deck-stem{padding-top:0}
 .app.is-landscape .progress-anchor{left:calc(var(--sa-l) + 7cqw);
   right:calc(var(--sa-r) + 7cqw);bottom:calc(var(--sa-b) + 8px)}
-
-/* --- 横屏面板/提示：收窄居中，矮屏可滚不溢出 --- */
-.app.is-landscape .sheet{width:min(640px,calc(100cqw - var(--sa-l) - var(--sa-r)));
-  margin-inline:auto;max-height:92%;border-radius:24px 24px 0 0;
-  padding:10px 24px calc(var(--sa-b) + 20px)}
-.app.is-landscape .sheet.tall{height:92%}
-.app.is-landscape .sheet-headbar{margin-inline:-24px;padding-inline:24px}
-.app.is-landscape .toast{top:calc(var(--sa-t) + 52px);max-width:72cqw}
-.app.is-landscape .qr-img,.app.is-landscape .qr-placeholder{width:168px;height:168px}
-.app.is-landscape .chip{max-width:36cqw}
-.app.is-landscape .mist-lines button span{max-width:40cqw}
 
 /* --- 强转竖屏（选竖屏但手机横着）：关键边距改走换算后的安全区 --- */
 .app.force-portrait .toprow,.app.force-portrait .now-top{
@@ -5055,7 +5048,9 @@ onMounted(() => {
 .top-ico{width:36px;height:36px;border-radius:50%;flex:none;display:grid;place-items:center;
   font-size:18px;background:rgba(128,136,150,.18)}
 .top-back{width:36px;height:36px;border-radius:50%;flex:none;display:grid;place-items:center;
-  font-size:22px;line-height:1;background:rgba(128,136,150,.18);margin-left:-8px}
+  font-size:22px;line-height:1;background:rgba(128,136,150,.18);margin-left:-8px;position:relative}
+/* 返回键热区 ≥44px：视觉仍是小圆，伪元素向四周各扩 7px */
+.top-back::after{content:'';position:absolute;inset:-7px;border-radius:50%}
 .top-song{display:flex;flex-direction:column;min-width:0;max-width:56cqw;line-height:1.2}
 .top-song b{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .top-song small{font-size:11px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -5197,30 +5192,22 @@ onMounted(() => {
   background:#fff;color:#111;font-size:12px;transition:transform var(--m-fast) var(--ease-out)}
 .track-play:active{transform:scale(.92)}
 
-/* ---- 横屏：整面封面墙垫底 + 中央卡；播放全屏沉浸，控件同位 ---- */
-.app.is-landscape .home{padding-top:calc(var(--sa-t) + 58px)}
-.app.is-landscape .carousel{flex-direction:row;justify-content:center;gap:34px;padding:0 40px}
+/* ---- 横屏：唯一权威布局（方向/安全区/cqw·cqh；style.css 不再叠写） ---- */
 .app.is-landscape .wall-grid{inset:0;grid-template-columns:repeat(8,1fr);gap:6px;opacity:.42;
   transform:none;filter:saturate(.85) brightness(.66);
   -webkit-mask-image:radial-gradient(58% 82% at 50% 50%,transparent 26%,#000 82%);
   mask-image:radial-gradient(58% 82% at 50% 50%,transparent 26%,#000 82%)}
-.app.is-landscape .card-stage{width:auto}
-.app.is-landscape .central-card{width:min(58cqh,264px)}
-.app.is-landscape .side-card{display:none}
-.app.is-landscape .side-l{transform:translate(-72%,-50%) scale(.74) rotate(-4deg)}
-.app.is-landscape .side-r{transform:translate(72%,-50%) scale(.74) rotate(4deg)}
-.app.is-landscape .card-meta{text-align:left;padding:0;max-width:42cqw}
-.app.is-landscape .central-title{font-size:clamp(28px,8cqh,42px);max-width:42cqw}
-.app.is-landscape .card-meta .hero-artist{text-align:left}
+.app.is-landscape .central-title{max-width:42cqw;text-align:left}
 .app.is-landscape .card-meta .mid-lyric{margin-left:0;max-width:40cqw;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.app.is-landscape .hint-line{display:none}
 .app.is-landscape .top-capsule{top:calc(var(--sa-t) + 10px);height:42px}
-.app.is-landscape .capsule{left:50%;right:auto;transform:translateX(calc(-50% - 36px));
-  width:min(520px,calc(100cqw - 180px));bottom:calc(var(--sa-b) + 14px);min-height:52px}
-.app.is-landscape .fab{bottom:calc(var(--sa-b) + 12px)}
-.app.is-landscape .now .stage{padding:calc(var(--sa-t) + 62px) 7cqw calc(var(--sa-b) + 84px)}
-.app.is-landscape .sheet{width:min(560px,calc(100cqw - 32px));
+.app.is-landscape .capsule{left:50%;right:auto;transform:translateX(-50%);
+  width:min(520px,calc(100cqw - var(--sa-l) - var(--sa-r) - 200px));
+  bottom:calc(var(--sa-b) + 14px);min-height:52px}
+.app.is-landscape .fab{bottom:calc(var(--sa-b) + 14px)}
+.app.is-landscape .now .stage{padding:calc(var(--sa-t) + 58px) 6cqw calc(var(--sa-b) + 20px);
+  gap:clamp(8px,2.4cqh,16px)}
+.app.is-landscape .sheet{width:min(560px,calc(100cqw - var(--sa-l) - var(--sa-r) - 32px));
   max-height:calc(100cqh - var(--sa-t) - var(--sa-b) - 120px);bottom:calc(var(--sa-b) + 78px)}
 .app.is-landscape .empty{padding-bottom:70px}
 .toast{top:calc(var(--sa-t) + 72px)}
@@ -5660,7 +5647,7 @@ onMounted(() => {
 .app.pack-rhythm.view-now.chrome-idle .capsule{opacity:0;pointer-events:none;
   transform:translateY(14px)}
 .app.is-landscape.pack-rhythm.view-now.chrome-idle .capsule{
-  transform:translateX(calc(-50% - 36px)) translateY(14px)}
+  transform:translateX(-50%) translateY(14px)}
 
 /* ---- 横屏：墙更宽（8×4），中央格居中 ---- */
 
@@ -5737,7 +5724,7 @@ onMounted(() => {
    此前手机 slant 是斜切横幅、misthand 是亮雾竖排，与桌面三套对不上（用户说手机怪）。
    本块覆盖为同明暗同构图：浅雾深墨 / 深绿星雾薄荷衬线 / 深底巨字色散。 */
 /* 一 墨迹残影：浅雾底、深墨衬线大字自由落位、上一行残影、底部三行 */
-.app.pack-slant.view-now .stage{background:radial-gradient(80% 62% at 32% 24%,rgba(244,242,248,.96),rgba(222,218,234,.92) 55%,rgba(198,192,218,.94));justify-content:center;padding:12vh 8vw 18vh;color:#232038}
+.app.pack-slant.view-now .stage{background:radial-gradient(80% 62% at 32% 24%,rgba(244,242,248,.96),rgba(222,218,234,.92) 55%,rgba(198,192,218,.94));justify-content:center;padding:calc(var(--sa-t) + 12cqh) 8cqw calc(var(--sa-b) + 12cqh);color:#232038}
 .app.pack-slant.view-now .arch-slant-banner,.app.pack-slant.view-now .arch-slant-list,.app.pack-slant.view-now .slant-rule,.app.pack-slant.view-now .lyric-echo,.app.pack-slant.view-now .particles{display:none!important}
 .app.pack-slant.view-now .now-glow{opacity:.5;filter:blur(30px) saturate(.85) brightness(1.28)}
 .app.pack-slant.view-now .split{justify-content:flex-start;text-align:left;max-width:86vw}
@@ -5748,7 +5735,7 @@ onMounted(() => {
 .app.pack-slant.view-now .stage-dim-next{display:none}
 .app.pack-slant.view-now .stage-trans{display:none}
 /* 二 漂浮拼合：深绿星雾、薄荷衬线斜体、入场散布飞回、上一行右侧竖列、下一行半拼预告 */
-.app.pack-misthand.view-now .stage{background:radial-gradient(75% 85% at 50% 42%,rgba(10,38,32,.55),rgba(2,10,9,.96) 82%);color:#d9fff0;justify-content:center;padding:14vh 9vw 18vh}
+.app.pack-misthand.view-now .stage{background:radial-gradient(75% 85% at 50% 42%,rgba(10,38,32,.55),rgba(2,10,9,.96) 82%);color:#d9fff0;justify-content:center;padding:calc(var(--sa-t) + 10cqh) 10cqw calc(var(--sa-b) + 12cqh)}
 .app.pack-misthand.view-now .now-glow{opacity:.34;filter:blur(30px) saturate(.7) brightness(.4) hue-rotate(18deg)}
 .app.pack-misthand.view-now .mist-vertical{display:none}
 .app.pack-misthand.view-now .mist-lyric{display:flex;flex-wrap:wrap;justify-content:center;align-content:center;max-width:86vw;line-height:1.42}
@@ -5760,7 +5747,7 @@ onMounted(() => {
 .app.pack-misthand.view-now .stage-dim-next{font-family:var(--serif);font-style:italic;font-size:clamp(18px,5vw,26px);color:rgba(190,220,230,.48);text-align:center;margin-top:5vh}
 .app.pack-misthand.view-now .stage-trans{color:rgba(200,255,235,.45);text-align:center}
 /* 三 巨字发光：深底、未唱柔光白整行在场、已唱色散、当前字虚线框、字号沿行递减、几何母题 */
-.app.pack-rhythm.view-now .stage{background:radial-gradient(80% 85% at 18% 88%,rgba(210,230,220,.14),transparent 46%),radial-gradient(90% 90% at 50% 40%,rgba(6,42,34,.55),rgba(2,16,13,.96) 82%);justify-content:center;padding:14vh 6vw 18vh}
+.app.pack-rhythm.view-now .stage{background:radial-gradient(80% 85% at 18% 88%,rgba(210,230,220,.14),transparent 46%),radial-gradient(90% 90% at 50% 40%,rgba(6,42,34,.55),rgba(2,16,13,.96) 82%);justify-content:center;padding:calc(var(--sa-t) + 8cqh) 6cqw calc(var(--sa-b) + 10cqh)}
 .app.pack-rhythm.view-now .arch-rhythm-cell{display:none}
 .app.pack-rhythm.view-now .stage::before{content:'';position:absolute;inset:0;pointer-events:none;opacity:.5;background:linear-gradient(rgba(200,230,220,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(200,230,220,.05) 1px,transparent 1px);background-size:14vw 14vw;-webkit-mask-image:radial-gradient(75% 70% at 50% 45%,#000 30%,transparent 82%);mask-image:radial-gradient(75% 70% at 50% 45%,#000 30%,transparent 82%)}
 .app.pack-rhythm.view-now .stage::after{content:'';position:absolute;right:9vw;top:13vh;width:17vw;height:17vw;border:1px solid rgba(210,240,230,.16);border-radius:50%;pointer-events:none}
@@ -5773,7 +5760,7 @@ onMounted(() => {
 .app.pack-rhythm.view-now .stage-dim-prev,.app.pack-rhythm.view-now .stage-dim-next{display:none}
 .app.pack-rhythm.view-now .stage-trans{color:rgba(235,248,244,.55);text-align:center}
 /* 底部三行（墨迹/巨字共用，桌面同口径：原文/译文或歌手/歌名） */
-.stage-foot{position:absolute;left:50%;bottom:12vh;transform:translateX(-50%);text-align:center;font-size:14px;line-height:1.65;letter-spacing:.06em;z-index:2;pointer-events:none;width:max-content;max-width:88vw}
+.stage-foot{position:absolute;left:50%;bottom:calc(var(--sa-b) + 84px);transform:translateX(-50%);text-align:center;font-size:14px;line-height:1.65;letter-spacing:.06em;z-index:2;pointer-events:none;width:max-content;max-width:88cqw}
 .stage-foot p{margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .app.pack-slant.view-now .stage-foot{color:rgba(60,55,95,.55)}
 .app.pack-slant.view-now .stage-foot .is-cur{color:rgba(38,34,72,.85);font-weight:600}
@@ -5792,7 +5779,7 @@ onMounted(() => {
 .app.pack-rhythm.view-now .stage-nolyric{color:rgba(235,248,244,.5);text-align:center}
 
 .app.pack-slant.view-now .split-token,.app.pack-slant.view-now .split-token.key{background:none!important;box-shadow:none!important;border:0!important}
-.app.pack-slant.view-now .stage-foot,.app.pack-rhythm.view-now .stage-foot{position:fixed;bottom:17vh;left:50%;transform:translateX(-50%)}
+.app.pack-slant.view-now .stage-foot,.app.pack-rhythm.view-now .stage-foot{position:fixed;bottom:calc(var(--sa-b) + 84px);left:50%;transform:translateX(-50%)}
 
 .app.pack-slant.view-now .lyric-camera{clip-path:none!important}
 .app.pack-slant.view-now .split{transform:rotate(-1deg)}
@@ -5802,7 +5789,7 @@ onMounted(() => {
    底部三行贴控制舱上方，流内 dim/trans 与三行重复直接撤掉。 */
 .app.is-landscape.pack-slant.view-now .stage,
 .app.is-landscape.pack-misthand.view-now .stage,
-.app.is-landscape.pack-rhythm.view-now .stage{padding:calc(var(--sa-t) + 62px) 7cqw calc(var(--sa-b) + 148px)}
+.app.is-landscape.pack-rhythm.view-now .stage{padding:calc(var(--sa-t) + 58px) 7cqw calc(var(--sa-b) + 112px)}
 .app.is-landscape.pack-slant.view-now .stage-dim,
 .app.is-landscape.pack-slant.view-now .stage-trans,
 .app.is-landscape.pack-rhythm.view-now .stage-dim,
@@ -5814,14 +5801,16 @@ onMounted(() => {
 .app.is-landscape.pack-slant.view-now .stage-dim-prev{top:calc(var(--sa-t) + 64px);font-size:clamp(16px,5cqh,22px)}
 
 /* ===== 第三套对角手写 / 第四套运镜海报 / 主页拖墙（2026-12-12，clean-room，与桌面同形态）===== */
-.app.pack-rhythm.view-now .stage,.app.pack-free.view-now .stage{position:relative;overflow:hidden}
+.app.pack-rhythm.view-now .stage,.app.pack-free.view-now .stage,.app.pack-bravais.view-now .stage{position:relative;overflow:hidden}
 .app.pack-rhythm.view-now .stage-dim,.app.pack-rhythm.view-now .stage-trans,
 .app.pack-free.view-now .stage-dim,.app.pack-free.view-now .stage-trans,
+.app.pack-bravais.view-now .stage-dim,.app.pack-bravais.view-now .stage-trans,
 .app.pack-rhythm.view-now .lyric-echo,.app.pack-free.view-now .lyric-echo,
-.app.pack-rhythm.view-now .particles{display:none!important}
+.app.pack-rhythm.view-now .particles,.app.pack-bravais.view-now .particles{display:none!important}
 .app.pack-rhythm.view-now .stage::after,.app.pack-rhythm.view-now .now-glow,
 .app.pack-free.view-now .now-glow,
-.app.pack-rhythm.view-now .stage-nolyric,.app.pack-free.view-now .stage-nolyric{display:none!important}
+.app.pack-rhythm.view-now .stage-nolyric,.app.pack-free.view-now .stage-nolyric,
+.app.pack-bravais.view-now .stage-nolyric{display:none!important}
 .app.pack-free.view-now .stage{margin:0;border:0;border-radius:0;background:none;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}
 /* 全屏铺满（竖/横屏）：必须显式清掉旧巨字版式留下的 max-width:90vw
    （rhythm）与 .stage>* 的 max-width:100% 上限，否则 lyric-camera 被
@@ -5831,7 +5820,7 @@ onMounted(() => {
   position:absolute;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;
   background:none!important;border:0!important;
   box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;padding:0!important}
-.app.pack-rhythm.view-now .stage,.app.pack-free.view-now .stage{margin:0;align-self:stretch}
+.app.pack-rhythm.view-now .stage,.app.pack-free.view-now .stage,.app.pack-bravais.view-now .stage{margin:0;align-self:stretch}
 .brush-stage,.camspace-stage{width:100%;height:100%;max-width:none;max-height:none}
 /* 对角手写亮雾底：封面全幅模糊亮上暗下 */
 .app.pack-rhythm.view-now .bg-layer.front{opacity:.96}
@@ -6078,4 +6067,104 @@ onMounted(() => {
 .remote-check{width:24px;height:24px;flex:none;display:grid;place-items:center;border-radius:8px;
   border:1.5px solid rgba(255,255,255,.35);background:rgba(255,255,255,.06);font-size:14px;font-weight:700;color:#14181d}
 .remote-row.on .remote-check{background:#f2f5f3;border-color:transparent}
+
+/* ================================================================
+   3.14 手机同步轮（代码层已改，待真机验证）
+   1) 风格包整套拉开：homeView=wall 的三套走拼贴墙（slant 斜切格 /
+      rhythm 曲风墙 / bravais 磁贴墙），carousel 两套保留大卡+侧卡并
+      恢复各自签名（misthand 拍立得相框 / free 取景框虚线）；
+   2) 方向布局：竖屏/强转竖屏一律 cqw/cqh（不再被物理 vw/vh 带偏），
+      横屏布局收回 App.vue 唯一权威；
+   3) p1 拆词防重叠、p2 仅修动画流畅与 UI 乱（FogGlass/CamText 及字
+      搭配方向不动）、p3 墙密度降档、p4/p5 竖屏定位与字砖尺寸修正。
+   ================================================================ */
+/* ---- 1. 风格包整套切换：墙包 / 轮播包各走自己的骨架 ---- */
+.app.view-home.pack-slant .folia-home{--genre-accent:#ffffff;background:#0a080f}
+.app.view-home.pack-bravais .folia-home{--genre-accent:var(--cover-accent,#f0a6d8);background:#07090d}
+.app.view-home.pack-slant .folia-cell{clip-path:polygon(0 0,100% 0,92% 100%,0 100%)}
+.app.view-home.pack-slant .folia-cell-title{font-style:italic}
+.app.view-home.pack-slant .folia-central{clip-path:polygon(0 0,100% 0,94% 100%,0 100%);border-radius:4px}
+.app.view-home.pack-bravais .folia-cell{border-radius:2px}
+.app.view-home.pack-bravais .folia-central{border-radius:2px;outline-offset:0}
+.app.view-home .folia-cell.dim-2 .folia-cell-title,
+.app.view-home .folia-cell.dim-3 .folia-cell-title{opacity:0}
+.app.view-home.pack-slant .capsule,.app.view-home.pack-rhythm .capsule,
+.app.view-home.pack-bravais .capsule{display:none!important}
+/* misthand：拍立得相框（content-box 保封面正方形，白框不压歌名区） */
+.app.view-home.pack-misthand .carousel .central-card{box-sizing:content-box;
+  border:10px solid #fbfbfa;border-bottom-width:34px;border-radius:3px;
+  background:#fbfbfa;transform:rotate(-2deg);overflow:visible;
+  box-shadow:0 30px 68px rgba(30,30,34,.32),0 0 0 1px rgba(25,26,30,.06)}
+.app.view-home.pack-misthand .carousel .central-card .cover-fill{border-radius:0}
+.app.is-landscape.view-home.pack-misthand .carousel .central-card{width:min(52cqh,210px);
+  border-width:6px;border-bottom-width:20px}
+.app.view-home.pack-free .carousel .central-card{outline:1.5px dashed rgba(240,166,216,.78);outline-offset:10px}
+
+/* ---- 2. p1 斜切舞台：拆词巨字与上下句/底行不再互压 ---- */
+.app.pack-slant.view-now .stage{padding:calc(var(--sa-t) + 11cqh) 7cqw calc(var(--sa-b) + 12cqh)}
+.app.pack-slant.view-now .split{max-width:min(90cqw,760px);gap:2px 8px;line-height:1.04;align-content:center}
+.app.pack-slant.view-now .split-token,
+.app.pack-slant.view-now .split-token.key{font-size:calc(var(--lyr-size,15cqw)*.86);line-height:1.08}
+.app.pack-slant.view-now .stage-dim-prev{left:7cqw;top:calc(var(--sa-t) + 62px);max-width:78cqw;
+  font-size:clamp(16px,min(3.2cqh,5.4cqw),26px);line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.app.pack-slant.view-now .stage-foot{bottom:calc(var(--sa-b) + 84px);font-size:12.5px;line-height:1.5}
+.app.is-landscape.pack-slant.view-now .stage{padding:calc(var(--sa-t) + 54px) 6cqw calc(var(--sa-b) + 100px)}
+.app.is-landscape.pack-slant.view-now .split{max-width:86cqw;gap:1px 6px}
+.app.is-landscape.pack-slant.view-now .split-token,
+.app.is-landscape.pack-slant.view-now .split-token.key{font-size:calc(var(--lyr-size,12cqw)*.64);line-height:1.02}
+.app.is-landscape.pack-slant.view-now .stage-foot{bottom:calc(var(--sa-b) + 72px);font-size:12px}
+
+/* ---- 3. p2 雾字跳动：只修动画流畅与 UI 互压，字搭配方向/起雾玻璃不动 ---- */
+.app.pack-misthand.view-now .stage{padding:calc(var(--sa-t) + 10cqh) 11cqw calc(var(--sa-b) + 12cqh)}
+.app.pack-misthand.view-now .mist-lyric{max-width:100%;max-height:52cqh;line-height:1.3}
+.app.pack-misthand.view-now .mist-ch{transition:opacity .28s ease,transform .36s var(--ease-out),scale .28s var(--ease-out)}
+.app.pack-misthand.view-now .stage-dim-prev{right:3cqw;top:14%;max-height:34cqh;
+  font-size:clamp(12px,3.2cqw,15px);opacity:.55}
+.app.pack-misthand.view-now .stage-dim-next{margin-top:3.6cqh;
+  font-size:clamp(16px,min(4.4cqh,4.8cqw),24px);line-height:1.35;max-height:2.7em}
+.app.pack-misthand.view-now .stage-trans{font-size:clamp(12px,3.6cqw,14px);margin-top:1.2cqh}
+.app.pack-misthand.view-now .progress-anchor{background:rgba(255,255,255,.24)}
+.app.pack-misthand.view-now .progress-anchor i{background:rgba(233,255,245,.92)}
+.app.is-landscape.pack-misthand.view-now .stage{padding:calc(var(--sa-t) + 54px) 8cqw calc(var(--sa-b) + 104px)}
+.app.is-landscape.pack-misthand.view-now .mist-lyric{font-size:calc(var(--lyr-size,12cqw)*.62);max-height:100%;line-height:1.2}
+.app.is-landscape.pack-misthand.view-now .stage-dim-prev{top:12%;right:3cqw;max-height:30cqh;font-size:12px}
+.app.is-landscape.pack-misthand.view-now .stage-dim-next{margin-top:2cqh;font-size:clamp(13px,4.2cqh,18px)}
+.app.is-landscape.pack-misthand.view-now .stage-trans{font-size:11.5px}
+
+/* ---- 4. p3 律动海报：墙已降档（见 foliaGeom），播放页只理右侧封面卡 UI ---- */
+.app.pack-rhythm.view-now .brush-card{top:calc(var(--sa-t) + 66px);right:3cqw;
+  width:clamp(80px,18cqw,104px);z-index:4}
+.app.is-landscape.pack-rhythm.view-now .brush-card{top:calc(var(--sa-t) + 48px);width:10.5cqw;min-width:74px}
+.app.is-landscape.pack-rhythm.view-now .stage{padding:calc(var(--sa-t) + 54px) 7cqw calc(var(--sa-b) + 104px)}
+.app.pack-rhythm.view-now .brush-sub{width:min(92cqw,calc(100cqw - 24cqw))}
+
+/* ---- 5. p4 雾中展柜：竖屏卡片挪右上，cam-next 让位不互压 ---- */
+.app.pack-free.view-now .cam-card{top:calc(var(--sa-t) + 68px);bottom:auto;right:3cqw;
+  width:clamp(84px,20cqw,112px);min-width:84px;max-width:30cqw;z-index:5}
+.app.pack-free.view-now .cam-next{bottom:calc(var(--sa-b) + 78px);
+  width:min(92cqw,calc(100cqw - 24cqw))}
+.app.is-landscape.pack-free.view-now .cam-card{top:calc(var(--sa-t) + 44px);bottom:auto;
+  width:9.5cqw;min-width:72px;right:2.5cqw}
+.app.is-landscape.pack-free.view-now .cam-next{bottom:calc(var(--sa-b) + 74px)}
+
+/* ---- 6. p5 无界拼贴：字砖墙尺寸改容器单位，横竖屏都收在安全区内 ---- */
+.app.pack-bravais.view-now .stage{
+  background:repeating-linear-gradient(90deg,transparent 0 calc(25cqw - 2px),rgba(0,0,0,.84) calc(25cqw - 2px) 25cqw),
+    repeating-linear-gradient(0deg,transparent 0 calc(12.5cqh - 2px),rgba(0,0,0,.84) calc(12.5cqh - 2px) 12.5cqh);
+  justify-content:center;padding:calc(var(--sa-t) + 72px) 6cqw calc(var(--sa-b) + 86px)}
+.app.pack-bravais.view-now .tile-lyric{display:flex;flex-wrap:wrap;justify-content:center;
+  align-content:center;gap:5px;padding:0;max-height:100%;overflow:hidden}
+.app.pack-bravais.view-now .tile-ch{min-width:1.35em;min-height:1.35em;
+  font-size:clamp(28px,min(8.6cqw,4.8cqh),44px);line-height:1.1;padding:0 .06em}
+.app.pack-bravais.view-now .lyrics-immersive .tile-ch{background:rgba(4,6,9,.84)}
+.app.pack-bravais.view-now .variant-stack .tile-lyric{justify-content:flex-start;text-align:left}
+.app.is-landscape.pack-bravais.view-now .stage{padding:calc(var(--sa-t) + 52px) 5cqw calc(var(--sa-b) + 16px)}
+.app.is-landscape.pack-bravais.view-now .tile-ch{font-size:clamp(20px,min(6.2cqh,4.2cqw),32px);
+  min-width:1.3em;min-height:1.3em}
+
+/* 强转竖屏（选竖屏但手机横着）：当前模板关键尺寸全部走 cqw/cqh/安全区，
+   旧 vw/dvh 规则不外泄；只把常驻控件最大宽改按容器算 */
+.app.force-portrait .capsule{max-width:calc(100cqw - 32px)}
+.app.force-portrait .capsule.tall{max-width:none}
+.app.force-portrait .sheet{max-width:calc(100cqw - 32px)}
 </style>

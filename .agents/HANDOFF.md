@@ -2,6 +2,20 @@
 
 最新在最上面。格式见 TEAM.md「交接」一节。
 
+## 2026-12-16 DeepSeek 手机端同步批量（stylePacks 对齐 / 方向布局 / 返回点击；deepseek/3.14-mobile-sync）
+- 改了什么：
+  - **stylePacks 定义层对齐 PC + 整套切换**：`ios-app/src/stylePacks.ts` 补齐 `home`/`playing`/`themeId`/`homeView`/`lyricsMode`/`lyricsPool` 与 `LyricsModeId`/`ThemeId`/`HomeView` 类型、`stylePackDef`、`pickPackLyricsMode`；五套 id/名称/元数据与 `desktop/src/renderer/stylePacks.ts` 逐字段一致（脚本比对 PASS）。`App.vue` 用 `packDef/packHomeView/isWallHome/packLyricsMode` 真驱动：`homeView:'wall'` 的 slant/rhythm/bravais 统一走拼贴墙（slant 斜切格+白强调、bravais 磁贴格+封面色、rhythm 曲风墙；bravais 不再是「回退为 rhythm 式」的轮播），carousel 的 misthand 恢复拍立得白框、free 恢复取景框虚线；播放页模板分支与逐字版式消费 `lyricsMode/lyricsPool`（bravais 按歌哈希在 poster/immersive 间变、每 4 行换副版式），`themeId` 落到 `theme-*` class/data 属性，不再只是换色。
+  - **方向布局**：删掉 `style.css` 横屏整段 `!important` 叠写（empty/capsule/sheet/drawer/now stage）与失效的 chrome-idle 旧层，横屏布局统一收口到 `App.vue` 一处（胶囊居中且给 fab/盲盒留安全边、面板/提示/空状态唯一权威）；清理 App.vue 旧横屏重复块与 dead central-wrap/now-top 规则。竖屏/强转竖屏关键尺寸由 vw/vh/dvh 改 cqw/cqh（slant/misthand/rhythm 舞台、bravais 网格与字砖、cam-next 等），force-portrait 下不再被物理视口带偏。
+  - **p1 字重叠（slant）**：拆词巨字字号/行高/gap 收紧、舞台上下按 cqh+安全区留白、上句固定到顶栏下方、底行固定贴胶囊上方（留 84px）；横屏矮屏拆词字号按 cqw/cqh 缩到 .64 倍并重算舞台/底行留白，长句不再压上句/底行。
+  - **p2 只修动画与 UI 乱（misthand）**：`FogGlass.vue`/`CamText.vue` 一行未动，竖排/横排/邻句位置的字搭配方向不改；逐字过渡从 color/text-shadow/transform 0.9s 收敛为 opacity/transform/scale 短过渡（减少逐字重绘），竖排上句右移进安全边距不再压正文，主歌词/下一句/译文留白与字号改容器单位；播放页 idle 细进度线改浅色可读。
+  - **p3 排太满（rhythm）**：`foliaGeom` 竖屏 6×11→5×9、横屏 11×6→8×6（格子约减 1/3，hole 仍 2×2），外圈 dim-2/3 不显示格名；起雾玻璃形态与字搭配未动，只把右侧封面卡挪到顶栏下方并收窄 brush-sub 防与卡片互压。
+  - **p4/p5 竖屏**：free 的 cam-card 从底部挪到右上顶栏下（竖/横分别定位并收窄最小宽），cam-next 让出卡片宽度与安全底边；bravais 播放页隐藏邻句/译文/回声/粒子干扰、字砖墙网格与字砖字号全改 cqw/cqh 并限高裁剪、横屏另收紧；bravais 主页改回磁贴墙骨架（随 homeView）。顺带修掉 bravais 横屏网格按 vw/vh 画歪、字砖被物理视口放大的竖屏怪。
+  - **返回点不动/按钮无反应**：`goBackLayer` 顺序改为 弹窗→盲盒→面板→播放页→胶囊展开（顶部返回键恒定直接回主页，不被胶囊展开吃掉；补上盲盒返回）；遮罩/面板返回/返回键/安卓 back/Esc 全走同一 `goBackLayer`；轮播中央卡补 `@click="tapCentral"`（此前只有 dblclick，手机点封面无反应），与拼贴墙中央格/舞台钮一致；长按松手补抑制点击防误触；播放页自动隐藏时顶栏其余内容隐身但仍占位、返回键常驻 44px 视觉热区可点且 `pointer-events:auto`，`pokeChrome` 在隐藏态点到已显形控件不先唤醒（避免顶栏位移导致 click 落空）；播放/暂停、面板、盲盒、提示、胶囊展开状态按既有规则自动显隐，播放中无操作 3.5s（播放页）/5s（主页）隐藏，暂停即显形。
+- 动了哪些文件：`ios-app/src/stylePacks.ts`、`ios-app/src/App.vue`、`ios-app/src/style.css`；文档 `.agents/{TASKS,HANDOFF}.md`、`.agents/status/deepseek.md`。未改 `ios-app/src/services/` 音源与 VIP 链路、未改 `FogGlass.vue`/`CamText.vue`、未动 `desktop/`、未同步壁纸样机/资源、未提交任何密钥 Cookie 账号/生成物。
+- 怎么测的 / 结果：`ios-app` 用 `npm ci --ignore-scripts --cache .npm-cache` 装依赖后 `npx vue-tsc --noEmit` 通过（exit 0）；`@vue/compiler-sfc` 编译 App.vue script/template/scoped style + 全局 style 通过；`postcss` 解析 App.vue 两段 style、style.css、perf.css 通过；Node 脚本对比两端 stylePacks 全部字段逐项一致 PASS；`git diff --check` 通过。`npm run build` 的 ensure-assets 还原 bunny/字体/ort 资源成功，但随包模型从 GitHub 下载 ECONNRESET 未完成，且本沙箱禁止 esbuild 子进程 spawn（EPERM），`vite build` 无法在本环境跑完（与既往轮次同一环境限制）；已清理 npm 缓存、还原产物与临时文件。未做真机/模拟器与截图，全部视觉/交互结论按铁律记「代码层已改，待验证」。
+- 没验证的：真机/模拟器五套主页与播放页视觉并排（slant/bravais 新墙、misthand 拍立得/雾字、free 展柜运镜、rhythm 起雾玻璃原样）；横屏自然旋转与选横屏/竖屏强转两条路径的落点/安全区/字不压行；p1 长句横竖屏不压字；p2 帧率/逐字过渡手感与竖排上句不互压；p3 密度观感；p4/p5 竖屏卡片与字砖不溢出；返回键/顶部返回/安卓物理返回/遮罩/盲盒各层；播放中 3.5s/5s 自动隐藏与唤醒；预设事件整套切换。
+- 风险与下一步：bravais/slant 主页由轮播改为拼贴墙属结构级变化（按 PC homeView 元数据对齐），需 Claude/Muse 真机并排确认是否接受；misthand 拍立得白框横屏已单独收窄，仍需真机核对高度；p2 去掉 color/text-shadow 过渡属观感微调，如需保留渐变更可只留 opacity/transform。等 Claude 验收后由 Muse 合并 main，不自行合 main、不 push；壁纸样机继续按门禁不同步。
+
 ## 2026-12-16 CodeBuddy 手机↔PC 同步差距审计 + 音频分离验收节
 - 改了什么：新增 `.agents/AUDIT-MOBILE-SYNC.md`——对照 desktop/ 当前 main 与 ios-app/（及安卓/iOS 壳），按「PC 定版后同步顺序」分门禁+五梯队逐项核九项已知真机问题（盲盒不播无封面、VIP 读不到、横屏、p1 字重叠、p2 动画、p3 排满、p4/p5 竖屏、返回点不动、预设无区别）；`.agents/ACCEPTANCE-PC.md` 新增第 I 节音频分离验收（I1 下了就能去、I2 下载不卡返回、I3 比例控制、I4 资源安全边界），6s/8s 与 I1–I3 判定线仍标「待用户确认」。
 - 动了哪些文件：`.agents/AUDIT-MOBILE-SYNC.md`（新）、`.agents/ACCEPTANCE-PC.md`、`.agents/HANDOFF.md`、`.agents/status/workbuddy.md`。未改任何业务代码，未动五套定版播放页，p2 起雾玻璃保留本来效果。
