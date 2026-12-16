@@ -31,6 +31,8 @@ export class Canvas2DViz implements VizHandle {
   private readonly rgb: [number, number, number] = [0, 0, 0]
   private rafId = 0
   private running = false
+  private lowPower = false
+  private lastFrameAt = 0
   private motion = 1
   private theme: VizTheme | null = null
   private mode: VizMode = 'vortex'
@@ -61,9 +63,12 @@ export class Canvas2DViz implements VizHandle {
   start(): void {
     if (this.running) return
     this.running = true
-    const loop = () => {
+    const loop = (time: number) => {
       if (!this.running) return
       this.rafId = requestAnimationFrame(loop)
+      // 失焦降帧（资源占用）：~15fps 渲染，隐藏时由外层直接 stop
+      if (this.lowPower && this.lastFrameAt && time - this.lastFrameAt < 66) return
+      this.lastFrameAt = time
       this.frame()
     }
     this.rafId = requestAnimationFrame(loop)
@@ -71,8 +76,15 @@ export class Canvas2DViz implements VizHandle {
 
   stop(): void {
     this.running = false
+    this.lastFrameAt = 0
     if (this.rafId) cancelAnimationFrame(this.rafId)
     this.rafId = 0
+  }
+
+  setLowPower(on: boolean): void {
+    if (this.lowPower === on) return
+    this.lowPower = on
+    if (!on) this.lastFrameAt = 0
   }
 
   setMode(_mode: VizMode): void {

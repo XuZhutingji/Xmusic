@@ -45,8 +45,8 @@ const packName = computed(() => stylePackDef(uiStore.stylePackId).name)
   backdrop-filter: blur(24px) saturate(1.15);
   -webkit-backdrop-filter: blur(24px) saturate(1.15);
   box-shadow: var(--ui-shadow, 0 12px 32px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.07));
-  /* 常驻退后：静止半透明贴顶，hover 浮起变实 */
-  opacity: 0.62;
+  /* 常驻退后：静止半透明贴顶，hover 浮起变实（0.74 保住 --ui-sub 小字/图标的对比度） */
+  opacity: 0.74;
   transition: opacity var(--dur-move) var(--ease-standard), background var(--dur-move) var(--ease-standard),
     transform var(--dur-move) var(--ease-out);
 }
@@ -72,6 +72,19 @@ const packName = computed(() => stylePackDef(uiStore.stylePackId).name)
   white-space: nowrap;
   transition: color var(--dur-fast) var(--ease-standard), background var(--dur-fast) var(--ease-standard),
     transform var(--dur-fast) var(--ease-out);
+}
+/* 3.14 去繁：搜索文字提示默认收起（只留图标胶囊），hover/聚焦展开 */
+.tc-search-hint {
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  transition: max-width var(--dur-move) var(--ease-standard), opacity var(--dur-move) var(--ease-standard);
+}
+.top-capsule:hover .tc-search-hint,
+.top-capsule:focus-within .tc-search-hint {
+  max-width: 72px;
+  opacity: 1;
 }
 .tc-seg:hover {
   color: var(--ui-ink, var(--text-0));

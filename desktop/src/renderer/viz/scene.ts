@@ -21,6 +21,8 @@ const CAMERA_Z: Record<VizMode, number> = { vortex: 11, sphere: 9.5, wave: 12.5 
 export interface VizHandle {
   start(): void
   stop(): void
+  /** 失焦降帧：true 时 RAF 循环降到 ~15fps；恢复焦点传 false 回满帧 */
+  setLowPower(on: boolean): void
   setMode(mode: VizMode): void
   setCount(count: number): void
   setTheme(theme: VizTheme): void
@@ -42,6 +44,8 @@ export class VizScene implements VizHandle {
   private readonly clock = new THREE.Clock()
   private rafId = 0
   private running = false
+  private lowPower = false
+  private lastFrameAt = 0
   private motion = 1
   private targetZ: number
   private mode: VizMode = 'vortex'
@@ -68,9 +72,12 @@ export class VizScene implements VizHandle {
     if (this.running || this.disposed) return
     this.running = true
     this.clock.getDelta() // 重置基准，防止 tab 切换后 dt 巨跳
-    const loop = () => {
+    const loop = (time: number) => {
       if (!this.running) return
       this.rafId = requestAnimationFrame(loop)
+      // 失焦降帧（资源占用）：只在到达 ~15fps 间隔时渲染，隐藏时由外层直接 stop
+      if (this.lowPower && this.lastFrameAt && time - this.lastFrameAt < 66) return
+      this.lastFrameAt = time
       this.frame()
     }
     this.rafId = requestAnimationFrame(loop)
@@ -78,8 +85,15 @@ export class VizScene implements VizHandle {
 
   stop(): void {
     this.running = false
+    this.lastFrameAt = 0
     if (this.rafId) cancelAnimationFrame(this.rafId)
     this.rafId = 0
+  }
+
+  setLowPower(on: boolean): void {
+    if (this.lowPower === on) return
+    this.lowPower = on
+    if (!on) this.lastFrameAt = 0
   }
 
   setMode(mode: VizMode): void {

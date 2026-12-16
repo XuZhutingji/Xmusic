@@ -8,6 +8,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { usePlayerStore } from '../stores/player'
 import { useUiStore } from '../stores/ui'
 import { useCoverColor } from '../composables/useCoverColor'
+import { windowActivity } from '../composables/useWindowActivity'
 
 const props = withDefaults(defineProps<{ space?: 'home' | 'player' }>(), { space: 'home' })
 const playerStore = usePlayerStore()
@@ -50,6 +51,12 @@ function pushLayer(url: string, title: string) {
 watch(source, (s) => pushLayer(s.url, s.title), { immediate: true })
 onBeforeUnmount(() => { if (cleanupTimer) clearTimeout(cleanupTimer) })
 
+/* 资源占用：窗口隐藏/最小化/失焦时暂停取色光斑漂移（纯 CSS 层），
+   回焦自动恢复；封面 crossfade 与模糊底不受影响 */
+const activitySuspended = computed(
+  () => windowActivity.hidden.value || !windowActivity.focused.value,
+)
+
 /* 切歌放慢（同步手机）：slant/misthand 主页背景 crossfade .88s，
    与 HomeStage 卡位 .82s 同节拍；其余包/播放页保持 .48s。 */
 const slowBg = computed(() =>
@@ -63,7 +70,7 @@ const fluidStyle = computed<Record<string, string>>(() => ({
 </script>
 
 <template>
-  <div class="fluid-bg" :class="[`is-${space}`, { 'is-slow-bg': slowBg }]" :style="fluidStyle" aria-hidden="true">
+  <div class="fluid-bg" :class="[`is-${space}`, { 'is-slow-bg': slowBg, 'is-suspended': activitySuspended }]" :style="fluidStyle" aria-hidden="true">
     <div
       v-for="layer in layers"
       :key="layer.key"
@@ -158,6 +165,8 @@ const fluidStyle = computed<Record<string, string>>(() => ({
     linear-gradient(180deg, rgba(5, 7, 10, 0.42), transparent 26%, transparent 68%, rgba(5, 7, 10, 0.6));
 }
 .fluid-bg.is-player .fluid-cover { filter: blur(84px) saturate(1.15) brightness(0.55); }
+/* 窗口隐藏/失焦：暂停光斑漂移动画，回来自动续播 */
+.fluid-bg.is-suspended .fluid-blob { animation-play-state: paused; }
 @media (prefers-reduced-motion: reduce) {
   .fluid-blob { animation: none; }
   .fluid-layer { transition-duration: var(--dur-fast); }

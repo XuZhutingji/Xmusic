@@ -7,6 +7,7 @@
  */
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useUiStore } from '../stores/ui'
+import { windowActivity } from '../composables/useWindowActivity'
 
 const uiStore = useUiStore()
 const label = ref('')
@@ -28,6 +29,14 @@ function loop() {
   raf = requestAnimationFrame(loop)
 }
 
+/* 资源占用：窗口隐藏/失焦时圆环跟随循环暂停，回焦/回显自动续跑 */
+function syncLoop() {
+  if (windowActivity.hidden.value || !windowActivity.focused.value) {
+    if (raf) { cancelAnimationFrame(raf); raf = 0 }
+    return
+  }
+  if (enabled && !raf) raf = requestAnimationFrame(loop)
+}
 function onMove(event: MouseEvent) {
   targetX = event.clientX
   targetY = event.clientY
@@ -66,6 +75,10 @@ function stop() {
 watch(
   () => uiStore.ringCursorOn,
   (on) => (on ? start() : stop()),
+)
+watch(
+  () => [windowActivity.hidden.value, windowActivity.focused.value] as const,
+  () => syncLoop(),
 )
 
 onMounted(() => {

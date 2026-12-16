@@ -10,6 +10,7 @@ import { getSpectrum } from '../audio/engine'
 import { useVizStore } from '../stores/viz'
 import { usePlayerStore } from '../stores/player'
 import { resolveTheme } from '../viz/themes'
+import { windowActivity } from '../composables/useWindowActivity'
 
 /** 雾感强度：主界面压低存在感，播放页稍强（由 App 按播放页开关传入） */
 withDefaults(defineProps<{ intensity?: 'main' | 'stage' }>(), { intensity: 'main' })
@@ -35,6 +36,7 @@ onMounted(() => {
     return
   }
   vizStore.usingFallback = handle.kind === 'canvas2d'
+  applyActivity()
   handle.setMode(vizStore.mode)
   handle.setCount(vizStore.particleCount)
   handle.setMotion(vizStore.motion)
@@ -51,13 +53,23 @@ onBeforeUnmount(() => {
   handle = null
 })
 
+/* 资源占用：窗口隐藏/最小化/遮挡 → 停帧；失焦 → 降 ~15fps；回焦恢复 */
+function applyActivity() {
+  if (!handle) return
+  if (windowActivity.hidden.value || !vizStore.enabled) {
+    handle.stop()
+    return
+  }
+  handle.setLowPower(!windowActivity.focused.value)
+  handle.start()
+}
 watch(
   () => vizStore.enabled,
-  (enabled) => {
-    if (!handle) return
-    if (enabled) handle.start()
-    else handle.stop()
-  },
+  () => applyActivity(),
+)
+watch(
+  () => [windowActivity.hidden.value, windowActivity.focused.value] as const,
+  () => applyActivity(),
 )
 watch(
   () => vizStore.mode,
