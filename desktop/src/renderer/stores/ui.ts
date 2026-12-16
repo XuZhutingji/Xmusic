@@ -37,6 +37,8 @@ export const useUiStore = defineStore('ui', {
     stageOrigin: null as { left: number; top: number; width: number; height: number } | null,
     /** 桌面歌词小窗开关状态 */
     desktopLyricsOn: false,
+    /** 壁纸播放器样机（3.14 实验，默认关，设置里开；透明全屏近似桌面融合） */
+    wallpaperProtoOn: false,
     /** 圆环光标：用户明确鼠标移动不要圆圈效果，默认关且不挂载、不留开关入口 */
     ringCursorOn: false,
     /** 1.0.0 主界面形态：雾中展柜纵深轮播（默认）/ 封面墙 */
@@ -71,6 +73,14 @@ export const useUiStore = defineStore('ui', {
     async toggleDesktopLyrics() {
       this.desktopLyricsOn = await window.api.toggleDesktopLyrics()
       return this.desktopLyricsOn
+    },
+    async toggleWallpaperProto() {
+      try {
+        this.wallpaperProtoOn = await window.api.setWallpaperProto(!this.wallpaperProtoOn)
+      } catch {
+        // IPC 失败保持原状态
+      }
+      return this.wallpaperProtoOn
     },
     toggleHomeView() { this.homeView = this.homeView === 'carousel' ? 'wall' : 'carousel'; return this.homeView },
     /** 整套切换风格包：主界面形态+主题+配套歌词模式一起换，并持久化 */

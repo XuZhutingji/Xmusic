@@ -72,6 +72,24 @@ export const IPC_CHANNELS = {
   /** 扫描本机 Wallpaper Engine 创意工坊壁纸库（只索引不复制） */
   WALLPAPER_SCAN: 'wallpaper:scan',
   WALLPAPER_PICK_DIR: 'wallpaper:pick-dir',
+  /** 壁纸播放器样机（3.14，实验，默认关）：独立透明全屏窗开关 */
+  WALLPAPER_PROTO_SET: 'wallpaper-proto:set',
+  /** 主窗 → 主进程：样机展示状态推送（主进程缓存并转发样机窗） */
+  WALLPAPER_PROTO_PUSH: 'wallpaper-proto:push',
+  /** 主窗 → 主进程：样机频谱数据（仅样机可见且播放时发送） */
+  WALLPAPER_PROTO_SPECTRUM: 'wallpaper-proto:spectrum',
+  /** 主进程 → 样机窗：展示状态 */
+  WALLPAPER_PROTO_DATA: 'wallpaper-proto:data',
+  /** 主进程 → 样机窗：频谱数据（0..255，最多 64 项） */
+  WALLPAPER_PROTO_SPECTRUM_DATA: 'wallpaper-proto:spectrum-data',
+  /** 样机窗 → 主进程：播放命令转发 */
+  WALLPAPER_PROTO_COMMAND: 'wallpaper-proto:command',
+  /** 主进程 → 主窗：样机窗命令（含 exit，用于同步开关状态） */
+  WALLPAPER_PROTO_COMMAND_DATA: 'wallpaper-proto:command-data',
+  /** 主进程 → 主窗：样机窗是否可见/未最小化（不可见时主窗停频谱采样） */
+  WALLPAPER_PROTO_VIEW_STATE: 'wallpaper-proto:view-state',
+  /** 主进程 → 样机窗：自身是否可见/未最小化（隐藏时停动画与频谱） */
+  WALLPAPER_PROTO_WINDOW_STATE: 'wallpaper-proto:window-state',
 } as const
 
 /** 可扫码登录的平台 */
@@ -283,6 +301,24 @@ export interface PulseApi {
   onWallpaperCommand(callback: (command: WallpaperCommand) => void): () => void
   scanWallpaperLibrary(): Promise<WallpaperLibraryResult>
   pickWallpaperDir(): Promise<WallpaperLibraryResult>
+  /** 开/关壁纸播放器样机（3.14 实验，默认关），返回开关后状态 */
+  setWallpaperProto(enabled: boolean): Promise<boolean>
+  /** 主窗推送样机展示状态（send，不等待） */
+  pushWallpaperProto(payload: WallpaperProtoPayload): void
+  /** 主窗推送样机频谱（0..255；隐藏/最小化/暂停时不发） */
+  pushWallpaperProtoSpectrum(bins: number[]): void
+  /** 样机窗发播放命令给主进程转发 */
+  wallpaperProtoCommand(command: WallpaperCommand): Promise<void>
+  /** 样机窗订阅展示状态，返回退订函数 */
+  onWallpaperProtoData(callback: (payload: WallpaperProtoPayload) => void): () => void
+  /** 样机窗订阅频谱数据（空数组表示暂停/停止），返回退订函数 */
+  onWallpaperProtoSpectrum(callback: (bins: number[]) => void): () => void
+  /** 主窗订阅样机窗转发来的命令（含 exit），返回退订函数 */
+  onWallpaperProtoCommand(callback: (command: WallpaperCommand) => void): () => void
+  /** 主窗订阅样机窗可见状态（停频谱采样用），返回退订函数 */
+  onWallpaperProtoViewState(callback: (visible: boolean) => void): () => void
+  /** 样机窗订阅自身可见状态（停动画/频谱用），返回退订函数 */
+  onWallpaperProtoWindowState(callback: (visible: boolean) => void): () => void
 }
 
 export type WallpaperKind = 'video' | 'image' | 'gif' | 'scene' | 'web' | 'other'
@@ -303,6 +339,26 @@ export interface WallpaperLibraryResult {
 }
 
 export type WallpaperCommand = 'toggle' | 'next' | 'prev' | 'exit'
+
+/** 壁纸播放器样机展示状态（主窗 → 主进程 → 样机窗；只含展示数据，不含凭据） */
+export interface WallpaperProtoPayload {
+  hasTrack: boolean
+  title: string
+  artist: string
+  coverUrl: string
+  /** 当前歌词行 */
+  current: string
+  /** 当前行译文（无则空串） */
+  translation: string
+  /** 上一行 / 下一行（无则空串） */
+  prev: string
+  next: string
+  /** 当前行逐字进度 0..1 */
+  lineProgress: number
+  isPlaying: boolean
+  positionMs: number
+  durationMs: number
+}
 
 /** 每日推荐拉取结果 */
 export type DailyResult =

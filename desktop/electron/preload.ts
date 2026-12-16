@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { IPC_CHANNELS, type DesktopLyricsPayload, type PulseApi, type SearchPartialPayload, type WallpaperCommand } from '../src/shared/ipc'
+import { IPC_CHANNELS, type DesktopLyricsPayload, type PulseApi, type SearchPartialPayload, type WallpaperCommand, type WallpaperProtoPayload } from '../src/shared/ipc'
 
 /**
  * 渲染进程唯一的能力入口（window.api）。
@@ -62,6 +62,35 @@ const api: PulseApi = {
   },
   scanWallpaperLibrary: () => ipcRenderer.invoke(IPC_CHANNELS.WALLPAPER_SCAN),
   pickWallpaperDir: () => ipcRenderer.invoke(IPC_CHANNELS.WALLPAPER_PICK_DIR),
+  setWallpaperProto: (enabled) => ipcRenderer.invoke(IPC_CHANNELS.WALLPAPER_PROTO_SET, enabled),
+  pushWallpaperProto: (payload) => { ipcRenderer.send(IPC_CHANNELS.WALLPAPER_PROTO_PUSH, payload) },
+  pushWallpaperProtoSpectrum: (bins) => { ipcRenderer.send(IPC_CHANNELS.WALLPAPER_PROTO_SPECTRUM, bins) },
+  wallpaperProtoCommand: (command) => ipcRenderer.invoke(IPC_CHANNELS.WALLPAPER_PROTO_COMMAND, command),
+  onWallpaperProtoData: (callback) => {
+    const listener = (_event: unknown, payload: WallpaperProtoPayload) => callback(payload)
+    ipcRenderer.on(IPC_CHANNELS.WALLPAPER_PROTO_DATA, listener)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.WALLPAPER_PROTO_DATA, listener)
+  },
+  onWallpaperProtoSpectrum: (callback) => {
+    const listener = (_event: unknown, bins: number[]) => callback(Array.isArray(bins) ? bins : [])
+    ipcRenderer.on(IPC_CHANNELS.WALLPAPER_PROTO_SPECTRUM_DATA, listener)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.WALLPAPER_PROTO_SPECTRUM_DATA, listener)
+  },
+  onWallpaperProtoCommand: (callback) => {
+    const listener = (_event: unknown, command: WallpaperCommand) => callback(command)
+    ipcRenderer.on(IPC_CHANNELS.WALLPAPER_PROTO_COMMAND_DATA, listener)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.WALLPAPER_PROTO_COMMAND_DATA, listener)
+  },
+  onWallpaperProtoViewState: (callback) => {
+    const listener = (_event: unknown, visible: boolean) => callback(Boolean(visible))
+    ipcRenderer.on(IPC_CHANNELS.WALLPAPER_PROTO_VIEW_STATE, listener)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.WALLPAPER_PROTO_VIEW_STATE, listener)
+  },
+  onWallpaperProtoWindowState: (callback) => {
+    const listener = (_event: unknown, visible: boolean) => callback(Boolean(visible))
+    ipcRenderer.on(IPC_CHANNELS.WALLPAPER_PROTO_WINDOW_STATE, listener)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.WALLPAPER_PROTO_WINDOW_STATE, listener)
+  },
 }
 
 contextBridge.exposeInMainWorld('api', api)

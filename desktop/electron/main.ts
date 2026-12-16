@@ -22,6 +22,8 @@ import {
   type LocalImportResult,
   type DesktopLyricsPayload,
   type Track,
+  type WallpaperCommand,
+  type WallpaperProtoPayload,
 } from '../src/shared/ipc'
 import { openDefaultDb } from './db'
 import { ImportService } from './importService'
@@ -70,7 +72,7 @@ if (!gotLock) {
   app.quit()
 } else {
   app.on('second-instance', () => {
-    const win = BrowserWindow.getAllWindows().find((w) => w !== desktopLyricsWindow && w !== wallpaperWindow) ?? BrowserWindow.getAllWindows()[0]
+    const win = BrowserWindow.getAllWindows().find((w) => w !== desktopLyricsWindow && w !== wallpaperWindow && w !== wallpaperProtoWindow) ?? BrowserWindow.getAllWindows()[0]
     if (win) {
       if (win.isMinimized()) win.restore()
       win.focus()
@@ -80,6 +82,7 @@ if (!gotLock) {
   let mainWindow: BrowserWindow | null = null
   let desktopLyricsWindow: BrowserWindow | null = null
   let wallpaperWindow: BrowserWindow | null = null
+  let wallpaperProtoWindow: BrowserWindow | null = null
   let desktopLyricsLocked = false
   let lastDesktopPayload: DesktopLyricsPayload | null = null
   let importService: ImportService | null = null
@@ -125,6 +128,11 @@ if (!gotLock) {
 
     mainWindow.on('closed', () => {
       mainWindow = null
+      // 主窗关闭即退出：样机窗若还开着会变孤儿窗，先一起收掉
+      if (wallpaperProtoWindow && !wallpaperProtoWindow.isDestroyed()) {
+        wallpaperProtoWindow.destroy()
+        wallpaperProtoWindow = null
+      }
     })
 
     if (process.env.VITE_DEV_SERVER_URL) {
@@ -742,6 +750,159 @@ if (!gotLock) {
       return picked.canceled || !dir
         ? { items: [], engineInstalled: false, scannedDir: '' }
         : scanWallpaperLibrary(dir)
+    })
+
+    // ===== 3.14 壁纸播放器样机（实验，默认关；独立透明全屏窗近似桌面共存）=====
+    // 机制边界见 .agents/DECISIONS.md：不是 Wallpaper Engine 真壁纸层，
+    // 也不做 WorkerW 注入；只是一扇无边框透明普通窗铺在主屏工作区上方，
+    // 借封面取色半透明蒙层与桌面壁纸做视觉融合样机。桌面图标/其他窗口
+    // 的层级限制如实写在文档与设置说明里，不进正式默认。
+    let lastWallpaperProtoPayload: WallpaperProtoPayload | null = null
+    let lastWallpaperProtoSpectrum: number[] = []
+
+    function wallpaperProtoActive(win: BrowserWindow | null): boolean {
+      return Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized())
+    }
+
+    function syncWallpaperProtoVisibility(): void {
+      const active = wallpaperProtoActive(wallpaperProtoWindow)
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC_CHANNELS.WALLPAPER_PROTO_VIEW_STATE, active)
+      }
+      if (wallpaperProtoWindow && !wallpaperProtoWindow.isDestroyed()) {
+        wallpaperProtoWindow.webContents.send(IPC_CHANNELS.WALLPAPER_PROTO_WINDOW_STATE, active)
+      }
+    }
+
+    function restoreMainWindowAfterProto(): void {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore()
+        mainWindow.show()
+        mainWindow.focus()
+      }
+    }
+
+    function createWallpaperProtoWindow(): BrowserWindow {
+      // 只铺主屏工作区（不盖任务栏，保留切窗/退出可控）；非 alwaysOnTop：
+      // 其他应用窗口可正常盖在上面，样机不抢最顶层。
+      const area = screen.getPrimaryDisplay().workArea
+      const win = new BrowserWindow({
+        x: area.x,
+        y: area.y,
+        width: area.width,
+        height: area.height,
+        show: false,
+        frame: false,
+        transparent: true,
+        backgroundColor: '#00000000',
+        alwaysOnTop: false,
+        skipTaskbar: true,
+        resizable: false,
+        movable: false,
+        minimizable: true,
+        maximizable: false,
+        fullscreenable: false,
+        hasShadow: false,
+        focusable: true,
+        title: 'Xmusic 壁纸播放器样机',
+        webPreferences: {
+          preload: join(__dirname, 'preload.js'),
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: false,
+          // 样机窗保持默认后台节流：隐藏/最小化时连 Chromium 定时器也降频
+          backgroundThrottling: true,
+        },
+      })
+      win.setMenuBarVisibility(false)
+      win.on('show', syncWallpaperProtoVisibility)
+      win.on('hide', syncWallpaperProtoVisibility)
+      win.on('minimize', syncWallpaperProtoVisibility)
+      win.on('restore', syncWallpaperProtoVisibility)
+      win.once('ready-to-show', () => {
+        if (win.isDestroyed()) return
+        win.show()
+        win.focus()
+        syncWallpaperProtoVisibility()
+      })
+      win.webContents.once('did-finish-load', () => {
+        if (win.isDestroyed()) return
+        if (lastWallpaperProtoPayload) {
+          win.webContents.send(IPC_CHANNELS.WALLPAPER_PROTO_DATA, lastWallpaperProtoPayload)
+        }
+        if (lastWallpaperProtoSpectrum.length > 0) {
+          win.webContents.send(IPC_CHANNELS.WALLPAPER_PROTO_SPECTRUM_DATA, lastWallpaperProtoSpectrum)
+        }
+        syncWallpaperProtoVisibility()
+      })
+      win.on('closed', () => {
+        if (wallpaperProtoWindow === win) wallpaperProtoWindow = null
+        lastWallpaperProtoSpectrum = []
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send(IPC_CHANNELS.WALLPAPER_PROTO_VIEW_STATE, false)
+          mainWindow.webContents.send(IPC_CHANNELS.WALLPAPER_PROTO_COMMAND_DATA, 'exit')
+        }
+        restoreMainWindowAfterProto()
+      })
+      if (process.env.VITE_DEV_SERVER_URL) {
+        void win.loadURL(`${process.env.VITE_DEV_SERVER_URL}#wallpaper-proto`)
+      } else {
+        void win.loadFile(join(__dirname, '../../dist/index.html'), { hash: 'wallpaper-proto' })
+      }
+      return win
+    }
+
+    ipcMain.handle(IPC_CHANNELS.WALLPAPER_PROTO_SET, (_event, enabled: boolean): boolean => {
+      if (!enabled) {
+        const win = wallpaperProtoWindow
+        wallpaperProtoWindow = null
+        if (win && !win.isDestroyed()) win.close()
+        lastWallpaperProtoSpectrum = []
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send(IPC_CHANNELS.WALLPAPER_PROTO_VIEW_STATE, false)
+        }
+        restoreMainWindowAfterProto()
+        return false
+      }
+      if (!wallpaperProtoWindow || wallpaperProtoWindow.isDestroyed()) {
+        wallpaperProtoWindow = createWallpaperProtoWindow()
+      } else if (!wallpaperProtoWindow.isVisible()) {
+        wallpaperProtoWindow.show()
+      }
+      // 样机铺桌面：主窗最小化，避免主窗内容透在透明样机窗后面
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isMinimized()) {
+        mainWindow.minimize()
+      }
+      return true
+    })
+
+    ipcMain.on(IPC_CHANNELS.WALLPAPER_PROTO_PUSH, (_event, payload: WallpaperProtoPayload): void => {
+      lastWallpaperProtoPayload = payload
+      if (wallpaperProtoWindow && !wallpaperProtoWindow.isDestroyed()) {
+        wallpaperProtoWindow.webContents.send(IPC_CHANNELS.WALLPAPER_PROTO_DATA, payload)
+      }
+    })
+
+    ipcMain.on(IPC_CHANNELS.WALLPAPER_PROTO_SPECTRUM, (_event, bins: number[]): void => {
+      const safe = Array.isArray(bins)
+        ? bins.slice(0, 64).map((v) => Math.max(0, Math.min(255, Math.round(Number(v) || 0))))
+        : []
+      lastWallpaperProtoSpectrum = safe
+      if (wallpaperProtoWindow && !wallpaperProtoWindow.isDestroyed()) {
+        wallpaperProtoWindow.webContents.send(IPC_CHANNELS.WALLPAPER_PROTO_SPECTRUM_DATA, safe)
+      }
+    })
+
+    ipcMain.handle(IPC_CHANNELS.WALLPAPER_PROTO_COMMAND, (_event, command: WallpaperCommand): void => {
+      if (command === 'exit') {
+        const win = wallpaperProtoWindow
+        wallpaperProtoWindow = null
+        if (win && !win.isDestroyed()) win.close()
+        return
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC_CHANNELS.WALLPAPER_PROTO_COMMAND_DATA, command)
+      }
     })
 
     createWindow()

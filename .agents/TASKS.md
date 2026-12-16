@@ -8,7 +8,6 @@
 - [ ] PC 定版核查与 p2 起雾玻璃质感重做（负责人：Muse，分支：muse/*）
 
 ## 待领取
-- [ ] 壁纸播放器机制核实与样机（先核实 Mineradio 机制，再分段做）
 - [ ] 整体 UI 去繁重设计（学习笔记确认后启动）
 - [ ] 人声/伴奏分离「下了就能去」：模型自带/快下载不卡返回
 - [ ] 手机端优化（Windows 定版后源代码同步：iOS/安卓性能与真机问题逐项过）
@@ -17,6 +16,7 @@
 ## 待合并
 
 ## 待验收
+- [ ] 壁纸播放器机制核实与样机（负责人：DeepSeek，分支：deepseek/3.14-wallpaper；机制结论写 DECISIONS.md 待 Claude/Muse 确认；样机默认关、设置里开，透明全屏近似桌面融合 + 封面取色歌词 + 极简控件 + 播放自动隐藏 + 隐藏/最小化停动画与频谱；已跑 typecheck:electron / typecheck:renderer；代码层已改，待真机验证，不合并 main）
 - [ ] desktop 审计修复：搜索权益透传 / 超时取消 / 扫码会话与 UX 加固 / 纯函数断言——代码层已改，待真机验收（负责人：Codex，分支：codex/3.14-audit-fix）
 - [ ] Windows 性能优化：搜索慢/QQ 0 首修复——代码层已改，待真机验收（负责人：Codex，分支：codex/3.14-search-fix）
 - [ ] PC UI 硬编码颜色收口为变量 + 低风险去繁（负责人：DeepSeek，分支：deepseek/3.14-batch；代码层已改、待真机验证，待 Muse 验收，不合并 main）
