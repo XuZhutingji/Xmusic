@@ -2,6 +2,7 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import type { Track } from '../../shared/ipc'
 import { usePlaylistsStore } from '../stores/playlists'
+import PlaylistNameDialog from './PlaylistNameDialog.vue'
 
 const props = defineProps<{ track: Track | null; label?: string }>()
 const playlistsStore = usePlaylistsStore()
@@ -34,24 +35,33 @@ async function addTo(playlistId: string, name: string) {
   if (!props.track || busy.value) return
   busy.value = true
   try {
-    await playlistsStore.addTrack(playlistId, props.track)
-    done.value = `已加入「${name}」`
+    const already = playlistsStore.playlists
+      .find((pl) => pl.id === playlistId)?.tracks.some((t) => t.id === props.track!.id)
+    if (!already) await playlistsStore.addTrack(playlistId, props.track)
+    done.value = already ? `已在「${name}」里` : `已加入「${name}」`
     setTimeout(() => { open.value = false; done.value = '' }, 900)
   } finally {
     busy.value = false
   }
 }
 
-async function createAndAdd() {
+/* 应用内弹窗替代 window.prompt（Electron 不支持，搬手机端方案） */
+const nameDialogOpen = ref(false)
+function createAndAdd() {
   if (!props.track || busy.value) return
-  const name = window.prompt('新建歌单名称', '我的歌单')
-  if (!name?.trim()) return
+  nameDialogOpen.value = true
+}
+async function confirmCreateAndAdd(name: string) {
+  nameDialogOpen.value = false
+  if (!props.track || busy.value) return
   busy.value = true
   try {
-    const playlist = await playlistsStore.create(name.trim())
+    const playlist = await playlistsStore.create(name)
     await playlistsStore.addTrack(playlist.id, props.track)
-    done.value = `已加入「${name.trim()}」`
+    done.value = `已加入「${name}」`
     setTimeout(() => { open.value = false; done.value = '' }, 900)
+  } catch (err) {
+    done.value = `操作失败：${err instanceof Error ? err.message : String(err)}`
   } finally {
     busy.value = false
   }
@@ -77,6 +87,8 @@ async function createAndAdd() {
       <button type="button" class="atp-row atp-new" :disabled="busy" @click="createAndAdd">＋ 新建歌单并加入</button>
       <span v-if="done" class="atp-done">{{ done }}</span>
     </span>
+    <PlaylistNameDialog :open="nameDialogOpen" title="新建歌单名称" initial="我的歌单"
+      @confirm="confirmCreateAndAdd" @cancel="nameDialogOpen = false" />
   </span>
 </template>
 
