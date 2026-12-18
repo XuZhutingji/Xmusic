@@ -2536,15 +2536,26 @@ function openCurrentSongMenu() {
   menuSong.value = current.value
   openPanel('songmenu')
 }
-function addToLibrary(song: Song) {
+function isInLibrary(song: Song | null | undefined): boolean {
+  if (!song) return false
+  return !!playlists.value.find((p) => p.id === 'local:library')?.tracks.some((s) => s.id === song.id)
+}
+/* 爱心是开关：已收藏→取消，未收藏→加入；状态与提示都如实，
+   且不切 activePlaylistId——收藏不该把主页封面墙上下文换走 */
+function toggleLibrary(song: Song) {
   let lib = playlists.value.find((p) => p.id === 'local:library')
   if (!lib) {
     lib = { id: 'local:library', platform: 'local', name: '我的收藏', coverUrl: song.coverUrl, tracks: [] }
     playlists.value.unshift(lib)
   }
-  if (!lib.tracks.some((s) => s.id === song.id)) lib.tracks.unshift(song)
-  activePlaylistId.value = lib.id
-  showToast('已加入我的收藏')
+  if (lib.tracks.some((s) => s.id === song.id)) {
+    lib.tracks = lib.tracks.filter((s) => s.id !== song.id)
+    showToast('已取消收藏')
+  } else {
+    lib.tracks.unshift(song)
+    if (!lib.coverUrl && song.coverUrl) lib.coverUrl = song.coverUrl
+    showToast('已加入我的收藏')
+  }
 }
 
 /* ---------- 扫码/登录同步歌单（替代链接导入） ----------
@@ -2835,9 +2846,10 @@ function pickPlaylistForSong(target: Playlist) {
   const song = promptDialog.value?.song
   closePrompt()
   if (!song) return
-  if (!target.tracks.some((t: Song) => t.id === song.id)) target.tracks.push(song)
+  const already = target.tracks.some((t: Song) => t.id === song.id)
+  if (!already) target.tracks.push(song)
   if (!target.coverUrl && song.coverUrl) target.coverUrl = song.coverUrl
-  showToast(`已加入「${target.name}」`)
+  showToast(already ? `已在「${target.name}」里` : `已加入「${target.name}」`)
 }
 function removeSongFromPlaylist(playlistId: string, songId: string) {
   const target = playlists.value.find((p) => p.id === playlistId)
@@ -3213,7 +3225,7 @@ onMounted(() => {
                 <span v-else class="cell-fallback"><b>{{ initial(current) }}</b></span>
                 <p class="brush-card-title">{{ current.title }}</p>
                 <p class="brush-card-artist">{{ current.artist }}</p>
-                <p class="brush-card-icons"><button type="button" aria-label="加入我的收藏" @click.stop="current && addToLibrary(current)">♡</button><button type="button" aria-label="横竖屏切换" @click.stop="setOrientation(isLandscape ? 'portrait' : 'landscape')">⤢</button><button type="button" aria-label="歌曲菜单" @click.stop="openCurrentSongMenu">···</button></p>
+                <p class="brush-card-icons"><button type="button" :aria-label="isInLibrary(current) ? '取消收藏' : '加入我的收藏'" :aria-pressed="isInLibrary(current)" @click.stop="current && toggleLibrary(current)">{{ isInLibrary(current) ? '♥' : '♡' }}</button><button type="button" aria-label="横竖屏切换" @click.stop="setOrientation(isLandscape ? 'portrait' : 'landscape')">⤢</button><button type="button" aria-label="歌曲菜单" @click.stop="openCurrentSongMenu">···</button></p>
               </aside>
               <div class="brush-sub" aria-hidden="true">
                 <p>{{ current.title }} · {{ current.artist }}</p>
@@ -3229,7 +3241,7 @@ onMounted(() => {
                 <button type="button" class="cam-card-x" aria-label="收回封面墙" @click.stop="goBackLayer">×</button>
                 <img v-if="coverOk(current)" :src="current.coverUrl" alt="" draggable="false" @error="markCoverBroken(current)" />
                 <span v-else class="cell-fallback"><b>{{ initial(current) }}</b></span>
-                <p class="cam-card-icons"><button type="button" aria-label="加入我的收藏" @click.stop="current && addToLibrary(current)">♡</button><button type="button" aria-label="横竖屏切换" @click.stop="setOrientation(isLandscape ? 'portrait' : 'landscape')">⤢</button><button type="button" aria-label="歌曲菜单" @click.stop="openCurrentSongMenu">···</button></p>
+                <p class="cam-card-icons"><button type="button" :aria-label="isInLibrary(current) ? '取消收藏' : '加入我的收藏'" :aria-pressed="isInLibrary(current)" @click.stop="current && toggleLibrary(current)">{{ isInLibrary(current) ? '♥' : '♡' }}</button><button type="button" aria-label="横竖屏切换" @click.stop="setOrientation(isLandscape ? 'portrait' : 'landscape')">⤢</button><button type="button" aria-label="歌曲菜单" @click.stop="openCurrentSongMenu">···</button></p>
                 <p class="cam-card-title">{{ current.title }}</p>
                 <p class="cam-card-artist">{{ current.artist }}</p>
               </aside>
@@ -3465,7 +3477,7 @@ onMounted(() => {
                 </span>
                 <span class="result-actions">
                   <button class="mini-cta" @click="playSong(song, searchResults); closePanel()">播放</button>
-                  <button class="mini-cta ghost" @click="addToLibrary(song)">收藏</button>
+                  <button class="mini-cta ghost" @click="toggleLibrary(song)">{{ isInLibrary(song) ? '取消收藏' : '收藏' }}</button>
                   <button class="mini-cta ghost" @click="addSongToPlaylist(song)">＋歌单</button>
                 </span>
               </div>
@@ -3598,7 +3610,7 @@ onMounted(() => {
                 {{ current?.id === menuSong.id && playing ? '暂停' : '播放这首' }}</button>
               <button @click="closePanel(); enterStage()">进入播放页</button>
               <button @click="addSongToPlaylist(menuSong)">加入歌单…</button>
-              <button @click="addToLibrary(menuSong)">加入我的收藏</button>
+              <button @click="toggleLibrary(menuSong)">{{ isInLibrary(menuSong) ? '取消收藏' : '加入我的收藏' }}</button>
               <button v-if="menuSongInActive && activePlaylist"
                 @click="removeSongFromPlaylist(activePlaylist.id, menuSong.id); closePanel()">从当前歌单移除</button>
               <button @click="cyclePlayMode">播放方式 · {{ PLAY_MODE_LABELS[playMode] }}</button>

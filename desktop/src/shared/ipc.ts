@@ -241,7 +241,8 @@ export interface PulseApi {
   getAppInfo(): Promise<AppInfo>
   /** 从 SQLite 读出全部歌单 */
   listPlaylists(): Promise<Playlist[]>
-  createPlaylist(name: string): Promise<Playlist>
+  /** fixedId 仅 'local:library'（我的收藏固定标识，与手机端同口径） */
+  createPlaylist(name: string, fixedId?: string): Promise<Playlist>
   renamePlaylist(id: string, name: string): Promise<void>
   deletePlaylist(id: string): Promise<void>
   addTrackToPlaylist(playlistId: string, track: Track): Promise<void>

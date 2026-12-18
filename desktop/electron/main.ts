@@ -191,7 +191,8 @@ if (!gotLock) {
 
     // IPC：歌单列表（启动加载 + 导入后刷新）
     ipcMain.handle(IPC_CHANNELS.PLAYLISTS_LIST, (): Playlist[] => importService!.listPlaylists())
-    ipcMain.handle(IPC_CHANNELS.PLAYLIST_CREATE, (_e, name: string) => db.createPlaylist(String(name || '新建歌单').slice(0, 60)))
+    ipcMain.handle(IPC_CHANNELS.PLAYLIST_CREATE, (_e, name: string, fixedId?: string) =>
+      db.createPlaylist(String(name || '新建歌单').slice(0, 60), fixedId === 'local:library' ? fixedId : undefined))
     ipcMain.handle(IPC_CHANNELS.PLAYLIST_RENAME, (_e, id: string, name: string) => db.renamePlaylist(id, String(name).slice(0, 60)))
     ipcMain.handle(IPC_CHANNELS.PLAYLIST_DELETE, (_e, id: string) => db.deletePlaylist(id))
     ipcMain.handle(IPC_CHANNELS.PLAYLIST_ADD_TRACK, (_e, playlistId: string, track: Track) => db.addTrackToPlaylist(playlistId, track))

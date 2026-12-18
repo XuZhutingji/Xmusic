@@ -9,7 +9,7 @@ import { IPC_CHANNELS, type DesktopLyricsPayload, type PulseApi, type SearchPart
 const api: PulseApi = {
   getAppInfo: () => ipcRenderer.invoke(IPC_CHANNELS.APP_GET_INFO),
   listPlaylists: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYLISTS_LIST),
-  createPlaylist: (name) => ipcRenderer.invoke(IPC_CHANNELS.PLAYLIST_CREATE, name),
+  createPlaylist: (name, fixedId) => ipcRenderer.invoke(IPC_CHANNELS.PLAYLIST_CREATE, name, fixedId),
   renamePlaylist: (id, name) => ipcRenderer.invoke(IPC_CHANNELS.PLAYLIST_RENAME, id, name),
   deletePlaylist: (id) => ipcRenderer.invoke(IPC_CHANNELS.PLAYLIST_DELETE, id),
   addTrackToPlaylist: (playlistId, track) => ipcRenderer.invoke(IPC_CHANNELS.PLAYLIST_ADD_TRACK, playlistId, track),
