@@ -452,7 +452,8 @@ function refreshBlindOpened() {
 }
 refreshBlindOpened()
 async function playBlind(t: BlindTrack) {
-  const all = playlists.value.flatMap((pl) => pl.tracks)
+  // 队列去重：同一首在多个歌单里只留一份（blindPoolSongs 已去重）
+  const all = blindPoolSongs.value
   const local = all.find((x) => x.id === t.id)
   if (local) { void playSong(local, all); return }
   const demo = blindDemoSongs.value.find((x) => x.id === t.id)
@@ -3652,7 +3653,7 @@ onMounted(() => {
     </Transition>
 
     <Transition name="bb-fade">
-      <BlindBox v-if="blindOpen" :tracks="blindTracks" :ambient-cover="current?.coverUrl || ''"
+      <BlindBox v-if="blindOpen" :tracks="blindTracks" :demo="!blindPoolSongs.length" :ambient-cover="current?.coverUrl || ''"
         :lyric-line="currentLine?.text || ''"
         @play="playBlind" @close="blindOpen = false; refreshBlindOpened()" />
     </Transition>

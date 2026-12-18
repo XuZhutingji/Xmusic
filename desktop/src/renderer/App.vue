@@ -58,13 +58,19 @@ const uiPackClass = computed(() => `pack-${uiStore.stylePackId} theme-${uiStore.
 
 const nowPlayingOpen = ref(false)
 /* 每日音乐盲盒：全部歌单去重为抽盒池，揭晓自动播放；浮层无缝盖在当前画面中间 */
-const blindTracks = computed<BlindTrack[]>(() => {
-  const seen = new Set<string>(); const out: BlindTrack[] = []
+const blindPoolTracks = computed<Track[]>(() => {
+  const seen = new Set<string>(); const out: Track[] = []
   for (const pl of playlistsStore.playlists) for (const t of pl.tracks) {
-    if (seen.has(t.id)) continue; seen.add(t.id)
-    out.push({ id: t.id, title: t.title, artist: t.artist, coverUrl: t.coverUrl, album: t.album })
+    if (seen.has(t.id)) continue; seen.add(t.id); out.push(t)
   }
   return out
+})
+/* 传给 BlindBox 的池：真歌单优先；池空时用 ensureBlindDemo 拉到的真曲
+   真封面兜底（此前拉了却没传进组件，桌面没同步歌单时揭晓落内置演示、
+   还被当当日盲盒冻结）；两者皆空才落组件内置演示 + playBlind 现搜。 */
+const blindTracks = computed<BlindTrack[]>(() => {
+  const src = blindPoolTracks.value.length ? blindPoolTracks.value : blindDemoTracks.value
+  return src.map((t) => ({ id: t.id, title: t.title, artist: t.artist, coverUrl: t.coverUrl, album: t.album }))
 })
 /* 池为空（还没导入歌单）时不落 BlindBox 内置演示：上层用聚合搜索拉真曲真封面
    兜底，揭晓可直接播；拉取失败才回落内置演示，playBlind 再按歌名+歌手搜播。 */
@@ -77,7 +83,7 @@ function searchSongToTrack(t: SearchSong): Track {
   }
 }
 async function ensureBlindDemo() {
-  if (blindTracks.value.length || blindDemoTracks.value.length || blindDemoLoading) return
+  if (blindPoolTracks.value.length || blindDemoTracks.value.length || blindDemoLoading) return
   blindDemoLoading = true
   try {
     const seeds = ['周杰伦', '林俊杰', '邓紫棋', '陈奕迅', '薛之谦', '毛不易', '李荣浩']
@@ -94,20 +100,28 @@ async function ensureBlindDemo() {
   finally { blindDemoLoading = false }
 }
 async function playBlind(t: BlindTrack) {
-  const all = playlistsStore.playlists.flatMap((pl) => pl.tracks)
-  const local = all.find((x) => x.id === t.id)
-  if (local) { playerStore.playQueue(all, all.indexOf(local)); return }
+  // 队列去重：同一首在多个歌单里只留一份，顺序播放不连播同一首
+  const all = blindPoolTracks.value
+  const localIdx = all.findIndex((x) => x.id === t.id)
+  if (localIdx >= 0) { playerStore.playQueue(all, localIdx); return }
   const demoIdx = blindDemoTracks.value.findIndex((x) => x.id === t.id)
   if (demoIdx >= 0) { playerStore.playQueue(blindDemoTracks.value, demoIdx); return }
   /* 内置演示曲（无封面占位）：按歌名+歌手现搜原唱真曲播放 */
   try {
     const result = await window.api.searchSongs(`${t.title} ${t.artist}`)
     if (result.status === 'ok' && result.songs.length) {
-      const found = result.songs.map(searchSongToTrack)
-      blindDemoTracks.value = found
-      const idx = found.findIndex((x) => x.title.includes(t.title) && x.coverUrl)
-      playerStore.playQueue(found, idx >= 0 ? idx : 0)
-      return
+      const found = result.songs
+        .filter((x) => !x.unavailable)
+        .sort((a, b) => Number(a.isPaid ?? false) - Number(b.isPaid ?? false))
+        .map(searchSongToTrack)
+      if (found.length) {
+        blindDemoTracks.value = found
+        // 优先歌名+歌手都对得上且有封面的原唱，其次歌名对得上
+        let idx = found.findIndex((x) => x.title.includes(t.title) && x.artist.includes(t.artist) && x.coverUrl)
+        if (idx < 0) idx = found.findIndex((x) => x.title.includes(t.title) && x.coverUrl)
+        playerStore.playQueue(found, idx >= 0 ? idx : 0)
+        return
+      }
     }
     playerStore.setPlaybackError('没搜到这首，同步歌单后盲盒会抽你的歌')
   } catch (err) {
@@ -620,7 +634,7 @@ onBeforeUnmount(() => {
   <!-- 氛围层压 UI（v6 无底板五法①）：雪粒/封面光晕盖在控件之上，控件被环境包住 -->
   <div class="ui-atmosphere" :class="uiPackClass" :style="uiThemeStyle" aria-hidden="true"></div>
   <Transition name="bb-fade">
-    <BlindBox v-if="uiStore.blindBoxOpen" :tracks="blindTracks"
+    <BlindBox v-if="uiStore.blindBoxOpen" :tracks="blindTracks" :demo="!blindPoolTracks.length"
       :ambient-cover="playerStore.currentTrack?.coverUrl || uiStore.ambientCoverUrl"
       :lyric-line="desktopPayload.current"
       @play="playBlind" @close="uiStore.blindBoxOpen = false; refreshBlindOpened()" />
