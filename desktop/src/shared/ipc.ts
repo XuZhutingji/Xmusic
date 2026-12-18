@@ -16,9 +16,9 @@ export const IPC_CHANNELS = {
   PLAYLIST_DELETE: 'playlists:delete',
   PLAYLIST_ADD_TRACK: 'playlists:add-track',
   PLAYLIST_REMOVE_TRACK: 'playlists:remove-track',
-  /** 人声分离模型：状态/按需下载（进度事件）/分离结果缓存 */
+  /** 人声分离模型：内置状态/准备模型（仅损坏修复时有进度）/分离结果缓存 */
   SEPARATION_MODEL_STATUS: 'separation:model-status',
-  SEPARATION_MODEL_DOWNLOAD: 'separation:model-download',
+  SEPARATION_MODEL_ENSURE: 'separation:model-ensure',
   SEPARATION_MODEL_PROGRESS: 'separation:model-progress',
   SEPARATION_MODEL_CANCEL: 'separation:model-cancel',
   SEPARATION_CACHE_GET: 'separation:cache-get',
@@ -241,14 +241,15 @@ export interface PulseApi {
   getAppInfo(): Promise<AppInfo>
   /** 从 SQLite 读出全部歌单 */
   listPlaylists(): Promise<Playlist[]>
-  createPlaylist(name: string): Promise<Playlist>
+  /** fixedId 仅 'local:library'（我的收藏固定标识，与手机端同口径） */
+  createPlaylist(name: string, fixedId?: string): Promise<Playlist>
   renamePlaylist(id: string, name: string): Promise<void>
   deletePlaylist(id: string): Promise<void>
   addTrackToPlaylist(playlistId: string, track: Track): Promise<void>
   removeTrackFromPlaylist(playlistId: string, trackId: string): Promise<void>
-  separationModelStatus(): Promise<{ downloaded: boolean; sizeBytes: number }>
-  downloadSeparationModel(): Promise<{ ok: boolean; message: string; modelUrl: string }>
-  /** 取消正在进行的模型下载；无下载时返回 false */
+  separationModelStatus(): Promise<{ ready: boolean; bundled: boolean; downloaded: boolean; sizeBytes: number }>
+  ensureSeparationModel(): Promise<{ ok: boolean; message: string; modelUrl: string }>
+  /** 取消正在进行的模型修复下载；无修复下载时返回 false */
   cancelSeparationModelDownload(): Promise<boolean>
   onSeparationProgress(callback: (p: { received: number; total: number }) => void): () => void
   separationCacheGet(trackId: string): Promise<{ vocals: ArrayBuffer; instrumental: ArrayBuffer } | null>

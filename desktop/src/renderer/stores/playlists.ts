@@ -16,6 +16,16 @@ export const usePlaylistsStore = defineStore('playlists', {
     selected(state): Playlist | null {
       return state.playlists.find((p) => p.id === state.selectedId) ?? null
     },
+    /** 我的收藏：固定 id 优先（与手机 local:library 同口径，改名不丢）；
+     *  旧版按名字建的本地歌单作迁移兜底，只认 local 平台，
+     *  同步进来的同名 QQ/网易云歌单不会被误认。 */
+    favoritePlaylist(state): Playlist | null {
+      return (
+        state.playlists.find((p) => p.id === 'local:library') ??
+        state.playlists.find((p) => p.platform === 'local' && p.name === '我的收藏') ??
+        null
+      )
+    },
   },
   actions: {
     async loadFromDb() {
@@ -35,11 +45,27 @@ export const usePlaylistsStore = defineStore('playlists', {
     select(id: string) {
       this.selectedId = id
     },
-    async create(name: string) {
-      const playlist = await window.api.createPlaylist(name)
+    async create(name: string, opts?: { fixedId?: string; select?: boolean }) {
+      const playlist = await window.api.createPlaylist(name, opts?.fixedId)
+      const keepSelected = this.selectedId
       await this.loadFromDb()
-      this.selectedId = playlist.id
+      // 收藏建单不切走当前歌单上下文；显式新建才选中新歌单
+      this.selectedId = opts?.select === false ? keepSelected : playlist.id
       return playlist
+    },
+    isFavorite(trackId: string): boolean {
+      return !!this.favoritePlaylist?.tracks.some((t) => t.id === trackId)
+    },
+    /** 爱心开关：已收藏→取消，未收藏→加入。返回动作供界面如实提示。 */
+    async toggleFavorite(track: Track): Promise<'added' | 'removed'> {
+      let lib = this.favoritePlaylist
+      if (lib?.tracks.some((t) => t.id === track.id)) {
+        await this.removeTrack(lib.id, track.id)
+        return 'removed'
+      }
+      if (!lib) lib = await this.create('我的收藏', { fixedId: 'local:library', select: false })
+      await this.addTrack(lib.id, track)
+      return 'added'
     },
     async rename(id: string, name: string) {
       await window.api.renamePlaylist(id, name)

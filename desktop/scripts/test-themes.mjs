@@ -13,5 +13,5 @@ assert.ok(ui.includes('particleTerrainOn'))
 const home = readFileSync(new URL('../src/renderer/components/HomeStage.vue', import.meta.url), 'utf8')
 assert.ok(home.includes('home-cards') && home.includes('bravais-wall') && home.includes('rhythm-wall'))
 const np = readFileSync(new URL('../src/renderer/components/NowPlayingView.vue', import.meta.url), 'utf8')
-assert.ok(np.includes('ParticleTerrain') && np.includes('np-capsule-bar')) // 3.2 海报死代码已删
+assert.ok(np.includes('ParticleTerrain') && np.includes('np-capsule')) // 3.2 海报死代码已删
 console.log('themes: 8 passed')

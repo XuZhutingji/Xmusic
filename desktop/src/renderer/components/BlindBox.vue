@@ -14,7 +14,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { fetchCoverImage } from '../services/coverColor'
 
 export interface BlindTrack { id: string; title: string; artist: string; coverUrl: string; album?: string; lyric?: string }
-const props = withDefaults(defineProps<{ tracks: BlindTrack[]; ambientCover?: string; lyricLine?: string }>(), { ambientCover: '', lyricLine: '' })
+const props = withDefaults(defineProps<{ tracks: BlindTrack[]; ambientCover?: string; lyricLine?: string; demo?: boolean }>(), { ambientCover: '', lyricLine: '', demo: undefined })
 const emit = defineEmits<{ (e: 'play', track: BlindTrack): void; (e: 'close'): void }>()
 
 /* 演示曲带真封面（公开 CDN，揭晓照常 emit play 由上层按歌名+歌手搜播）；
@@ -26,7 +26,8 @@ const DEMO: BlindTrack[] = [
   { id: 'demo:4', title: '醒时梦', artist: '世界之外', album: '《世界之外》此情久长主题专辑', coverUrl: '' },
 ]
 const pool = computed(() => (props.tracks.length ? props.tracks : DEMO))
-const isDemo = computed(() => !props.tracks.length)
+/* demo 由上层明示（池空拉真曲兜底也算演示）；未传时按旧口径：无曲=内置演示 */
+const isDemo = computed(() => props.demo ?? !props.tracks.length)
 
 function hash(s: string): number {
   let h = 2166136261

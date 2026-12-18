@@ -58,13 +58,13 @@ watch(() => playerStore.currentTrack?.id, () => {
 
 async function refreshModel() {
   try {
-    modelReady.value = (await window.api.separationModelStatus()).downloaded
+    modelReady.value = (await window.api.separationModelStatus()).ready
   } catch {
     modelReady.value = false
   }
 }
 void refreshModel()
-/* 面板打开即默认模型分离当前歌曲（下载模型/推理/缓存全自动，带进度）；
+/* 面板打开即默认模型分离当前歌曲（内置模型/推理/缓存全自动，带进度）；
    比例停在原曲时也预分离，用户一拖滑杆就是干净双轨。 */
 window.setTimeout(() => void maybeAutoSeparate(), 300)
 async function maybeAutoSeparate() {
@@ -111,18 +111,18 @@ async function runModelSeparation() {
       return
     }
 
-    status.value = '准备模型（首次需下载约 64MB，之后本地运行）…'
+    status.value = '准备内置模型…'
     stage.value = 'download'
     offProgress = window.api.onSeparationProgress(({ received, total }) => {
       if (!isCurrent()) return
       progress.value = total > 0 ? received / total : 0
-      status.value = `下载分离模型 ${(received / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`
+      status.value = `内置模型缺失，正在修复 ${(received / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`
     })
-    const dl = await window.api.downloadSeparationModel()
+    const dl = await window.api.ensureSeparationModel()
     clearDownloadProgress()
     if (!isCurrent()) return
     if (!dl.ok || !dl.modelUrl) {
-      status.value = dl.message || '模型下载失败；比例暂为原曲增益，不使用声道法'
+      status.value = dl.message || '模型准备失败；比例暂为原曲增益，不使用声道法'
       return
     }
     modelReady.value = true
@@ -205,14 +205,14 @@ function resetMix() {
       <span>人声</span>
     </div>
     <p class="sep-note">
-      默认模型分离（UVR MDX-Net 本地推理，署名 UVR 团队，MIT）：打开面板即自动
-      下载模型（首次约 64MB）并在 Worker 里整首分离，完成后滑杆是干净双轨
-      增益、无残留；就绪前比例仍输出原曲，不临时用声道法。下载与推理可取消，
+      默认模型分离（UVR MDX-Net 本地推理，署名 UVR 团队，MIT）：模型已随
+      安装包内置，打开面板即自动在 Worker 里整首分离，完成后滑杆是干净双轨
+      增益、无残留；就绪前比例仍输出原曲，不临时用声道法。分离可取消，
       结果按歌曲缓存，重复播放免重算。
     </p>
     <div class="sep-actions">
       <button type="button" :disabled="busy || !playerStore.currentTrack" @click="runModelSeparation">
-        {{ busy ? '模型分离中…' : stemsAppliedFor === playerStore.currentTrack?.id ? '已模型分离（干净双轨）' : modelReady ? '模型分离当前歌曲' : '下载模型并分离' }}
+        {{ busy ? '模型分离中…' : stemsAppliedFor === playerStore.currentTrack?.id ? '已模型分离（干净双轨）' : '模型分离当前歌曲' }}
       </button>
       <button v-if="busy" type="button" @click="cancelSeparation">取消</button>
       <button type="button" @click="resetMix">恢复原曲</button>

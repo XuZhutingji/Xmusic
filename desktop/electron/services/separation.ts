@@ -2,8 +2,9 @@
  * 人声分离模型管线（桌面端）：
  * 模型 UVR-MDX-NET-Voc_FT.onnx（UVR 团队 Anjok07/aufr33 训练，MDX-Net 架构
  * KUIELab；UVR 官方声明其模型可按 MIT 使用并须署名 UVR 及开发者）。
- * 模型按需下载到 userData/models（不进安装包/git），SHA-256 校验后原子改名；
- * 支持主进程级取消，断开的响应不会落成半个模型文件。
+ * 模型随安装包内置在 resources/models，装完即可用；只有内置文件缺失
+ * 或损坏时才回退下载到 userData/models 修复，SHA-256 校验后原子改名。
+ * 修复下载支持主进程级取消，断开的响应不会落成半个模型文件。
  * 分离结果 WAV 缓存到 userData/separations/<trackId 哈希>/，重复播放免重算。
  * 推理在渲染层 Web Worker 里用 ONNX Runtime Web（WebGPU 优先，WASM 兜底）
  * 本地完成，主线程不被推理卡住，音频不出本机。
@@ -26,11 +27,39 @@ export function separationModelPath(userData: string): string {
   return join(userData, 'models', SEPARATION_MODEL.fileName)
 }
 
-export function separationModelStatus(userData: string): { downloaded: boolean; sizeBytes: number } {
-  const path = separationModelPath(userData)
-  if (!existsSync(path)) return { downloaded: false, sizeBytes: 0 }
-  const size = statSync(path).size
-  return { downloaded: size === SEPARATION_MODEL.sizeBytes, sizeBytes: size }
+export function bundledSeparationModelPath(
+  isPackaged: boolean,
+  resourcesPath: string,
+  appPath: string,
+): string {
+  return isPackaged
+    ? join(resourcesPath, 'models', SEPARATION_MODEL.fileName)
+    : join(appPath, 'resources', 'models', SEPARATION_MODEL.fileName)
+}
+
+function modelFileReady(path: string): boolean {
+  return existsSync(path) && statSync(path).size === SEPARATION_MODEL.sizeBytes
+}
+
+export function resolveSeparationModelPath(userData: string, bundledPath: string): string | null {
+  if (modelFileReady(bundledPath)) return bundledPath
+  const downloadedPath = separationModelPath(userData)
+  return modelFileReady(downloadedPath) ? downloadedPath : null
+}
+
+export function separationModelStatus(
+  userData: string,
+  bundledPath: string,
+): { ready: boolean; bundled: boolean; downloaded: boolean; sizeBytes: number } {
+  const bundled = modelFileReady(bundledPath)
+  const downloaded = modelFileReady(separationModelPath(userData))
+  return {
+    ready: bundled || downloaded,
+    bundled,
+    // 兼容旧渲染层字段名：现在表示模型已就绪，不再表示运行时下载过。
+    downloaded: bundled || downloaded,
+    sizeBytes: bundled || downloaded ? SEPARATION_MODEL.sizeBytes : 0,
+  }
 }
 
 /** 主进程当前模型下载的取消源；同一时刻只允许一个下载，防止并发写坏文件 */
@@ -43,14 +72,14 @@ export function cancelSeparationModelDownload(): boolean {
   return true
 }
 
-export async function downloadSeparationModel(
+async function downloadSeparationModel(
   userData: string,
   onProgress: (received: number, total: number) => void,
   signal?: AbortSignal,
-): Promise<{ ok: boolean; message: string }> {
+): Promise<{ ok: boolean; message: string; path: string }> {
   const target = separationModelPath(userData)
-  if (separationModelStatus(userData).downloaded) return { ok: true, message: '模型已下载' }
-  if (activeModelDownload) return { ok: false, message: '模型正在下载，请稍候或取消' }
+  if (modelFileReady(target)) return { ok: true, message: '模型已就绪', path: target }
+  if (activeModelDownload) return { ok: false, message: '模型正在修复下载，请稍候或取消', path: '' }
 
   const dir = join(userData, 'models')
   mkdirSync(dir, { recursive: true })
@@ -64,7 +93,7 @@ export async function downloadSeparationModel(
 
   try {
     const res = await fetch(SEPARATION_MODEL.url, { signal: controller.signal })
-    if (!res.ok || !res.body) return { ok: false, message: `模型下载失败：HTTP ${res.status}` }
+    if (!res.ok || !res.body) return { ok: false, message: `模型修复下载失败：HTTP ${res.status}`, path: '' }
     const total = Number(res.headers.get('content-length') ?? SEPARATION_MODEL.sizeBytes)
     const hash = createHash('sha256')
     let received = 0
@@ -82,17 +111,34 @@ export async function downloadSeparationModel(
     const digest = hash.digest('hex')
     if (digest !== SEPARATION_MODEL.sha256) {
       try { if (existsSync(tmp)) unlinkSync(tmp) } catch { /* 清理失败留给下次覆盖 */ }
-      return { ok: false, message: '模型校验失败（SHA-256 不匹配），已丢弃，请重试' }
+      return { ok: false, message: '模型校验失败（SHA-256 不匹配），已丢弃，请重试', path: '' }
     }
     renameSync(tmp, target)
-    return { ok: true, message: '模型下载完成' }
+    return { ok: true, message: '模型修复完成', path: target }
   } catch (err) {
     try { if (existsSync(tmp)) unlinkSync(tmp) } catch { /* 清理失败留给下次覆盖 */ }
-    if (controller.signal.aborted) return { ok: false, message: '模型下载已取消' }
-    return { ok: false, message: `模型下载失败：${err instanceof Error ? err.message : String(err)}` }
+    if (controller.signal.aborted) return { ok: false, message: '模型修复下载已取消', path: '' }
+    return { ok: false, message: `模型修复下载失败：${err instanceof Error ? err.message : String(err)}`, path: '' }
   } finally {
     activeModelDownload = null
   }
+}
+
+export async function ensureSeparationModel(
+  userData: string,
+  bundledPath: string,
+  onProgress: (received: number, total: number) => void,
+): Promise<{ ok: boolean; message: string; path: string }> {
+  const existing = resolveSeparationModelPath(userData, bundledPath)
+  if (existing) {
+    return {
+      ok: true,
+      message: existing === bundledPath ? '模型已随安装包就绪' : '模型已就绪',
+      path: existing,
+    }
+  }
+  // 正常安装不会走到这里；仅在内置模型被删或损坏时修复。
+  return downloadSeparationModel(userData, onProgress)
 }
 
 function cacheDir(userData: string, trackId: string): string {

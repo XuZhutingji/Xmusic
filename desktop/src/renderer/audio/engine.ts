@@ -213,6 +213,19 @@ export function initAudioEngine(store: PlayerStore): void {
     if (!document.hidden) { resumeAudioContext(); syncStemTracksNow() }
   })
   audio.addEventListener('ended', () => {
+    if (store.repeatMode === 'one' && store.currentTrack) {
+      // 单曲循环：ended 后元素处于 paused，只 seek 回 0 不会续播（手机端
+      // 早已显式 play()，桌面此前只靠 store seek、界面显示播放中却无声）。
+      store.next(false)
+      try { audio!.currentTime = 0 } catch { /* 元数据未就绪 */ }
+      resumeAudioContext()
+      void audio!.play().catch(() => {
+        store.isPlaying = false
+        store.setPlaybackError('单曲循环续播失败，请点击播放按钮')
+      })
+      syncStemTracksNow()
+      return
+    }
     store.next(false)
   })
   audio.addEventListener('error', () => {
@@ -246,8 +259,21 @@ export function initAudioEngine(store: PlayerStore): void {
     () => {
       if (audio && store.currentTrack) {
         audio.currentTime = store.positionMs / 1000
+        // seek 落在 ended 状态（如单曲循环回曲首）时元素仍 paused，显式续播
+        if (audio.ended && store.isPlaying) {
+          resumeAudioContext()
+          void audio.play().catch(() => undefined)
+        }
         syncStemTracksNow()
       }
+    },
+  )
+  // 同曲重载（队列只有一首时跳歌绕回自身 / 重复点同一首）：id 不变，
+  // 换源 watch 不触发，靠 reloadToken 强制重新解析起播
+  watch(
+    () => store.reloadToken,
+    () => {
+      if (store.currentTrack) void loadAndPlay(store)
     },
   )
 }
@@ -344,7 +370,10 @@ function handleUnplayable(store: PlayerStore, message: string): void {
     store.isPlaying = false
     return
   }
-  store.next(false)
+  // 不可播跳歌必须绕过单曲循环：manual 语义强制前进（单曲队列绕回
+  // 自身时靠 reloadToken 重载），否则 src 已卸载还停在无声「播放中」，
+  // 熔断计数也永远走不到。连续失败上限仍由上面的 failureStreak 守。
+  store.next(true)
 }
 
 /** WebAudio 链路：audio → MediaElementSource → Analyser → destination（只建一次） */

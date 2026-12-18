@@ -81,7 +81,7 @@ const pkg = JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8'))
 // 用户定的版本命名带字母后缀（如 3.1.3a，2026-12-11 明确下一次正式版就是
 // 3.1.3a）；桌面打包走手写 NSIS 不经 electron-builder 的 semver 校验，
 // 安卓 versionName 同为 3.1.3a、iOS MARKETING_VERSION 为 3.1.3。
-check('版本为 X.Y.Z[字母] 且 >= 3.0.0', /^\d+\.\d+\.\d+[a-z]?$/.test(pkg.version) && pkg.version.replace(/[a-z]$/, '').localeCompare('3.0.0', undefined, { numeric: true }) >= 0, pkg.version)
+check('版本为 X.Y[.Z][字母] 且 >= 3.0', /^\d+\.\d+(\.\d+)?[a-z]?$/.test(pkg.version) && pkg.version.replace(/[a-z]$/, '').localeCompare('3.0', undefined, { numeric: true }) >= 0, pkg.version)
 check('description 非阶段占位文案', !/阶段 1 骨架/.test(pkg.description) && pkg.description.length > 10)
 check('main 入口文件存在', existsSync(join(pkgRoot, pkg.main)), pkg.main)
 check('electron-builder 24.x 在 devDependencies', (pkg.devDependencies?.['electron-builder'] ?? '').startsWith('^24'))

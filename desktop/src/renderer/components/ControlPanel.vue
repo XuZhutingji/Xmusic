@@ -20,6 +20,7 @@ import AppIcon from './AppIcon.vue'
 import CoverImg from './CoverImg.vue'
 import SeparationPanel from './SeparationPanel.vue'
 import AddToPlaylist from './AddToPlaylist.vue'
+import PlaylistNameDialog from './PlaylistNameDialog.vue'
 import CustomSettingsPanel from './CustomSettingsPanel.vue'
 
 const playerStore = usePlayerStore()
@@ -103,17 +104,29 @@ async function importLocal() {
     localBusy.value = false
   }
 }
-async function createPlaylist() {
-  const name = window.prompt('新建歌单名称', '我的歌单')
-  if (!name?.trim()) return
-  await playlistsStore.create(name.trim())
-  toast(`已创建歌单「${name.trim()}」`)
+/* 应用内弹窗替代 window.prompt（Electron 不支持，搬手机端方案） */
+const nameDialog = ref<{ kind: 'create' | 'rename'; title: string; initial: string; playlistId?: string } | null>(null)
+function createPlaylist() {
+  nameDialog.value = { kind: 'create', title: '新建歌单名称', initial: '我的歌单' }
 }
-async function renamePlaylist(id: string, oldName: string) {
-  const name = window.prompt('重命名歌单', oldName)
-  if (!name?.trim() || name.trim() === oldName) return
-  await playlistsStore.rename(id, name.trim())
-  toast('歌单已重命名')
+function renamePlaylist(id: string, oldName: string) {
+  nameDialog.value = { kind: 'rename', title: '重命名歌单', initial: oldName, playlistId: id }
+}
+async function confirmNameDialog(name: string) {
+  const dialog = nameDialog.value
+  nameDialog.value = null
+  if (!dialog) return
+  try {
+    if (dialog.kind === 'create') {
+      await playlistsStore.create(name)
+      toast(`已创建歌单「${name}」`)
+    } else if (dialog.playlistId && name !== dialog.initial) {
+      await playlistsStore.rename(dialog.playlistId, name)
+      toast('歌单已重命名')
+    }
+  } catch (err) {
+    toast(`操作失败：${err instanceof Error ? err.message : String(err)}`)
+  }
 }
 async function deletePlaylist(id: string, name: string) {
   if (!window.confirm(`删除歌单「${name}」？歌曲本身不会被删除。`)) return
@@ -124,7 +137,7 @@ async function deletePlaylist(id: string, name: string) {
 function onDocPointerDown(e: PointerEvent) {
   if (!uiStore.panelOpen) return
   const t = e.target as HTMLElement
-  if (t.closest('.control-panel') || t.closest('.panel-fab')) return
+  if (t.closest('.control-panel') || t.closest('.panel-fab') || t.closest('.playlist-name-dialog')) return
   uiStore.closePanel()
 }
 onMounted(() => document.addEventListener('pointerdown', onDocPointerDown, true))
@@ -306,6 +319,15 @@ function cycleLyrics() {
       <Transition name="cp-toast"><p v-if="toastText" class="cp-toast" role="status">{{ toastText }}</p></Transition>
     </aside>
   </Transition>
+
+  <PlaylistNameDialog
+    :open="!!nameDialog"
+    :title="nameDialog?.title ?? ''"
+    :initial="nameDialog?.initial ?? ''"
+    :confirm-label="nameDialog?.kind === 'rename' ? '保存' : '创建'"
+    @confirm="confirmNameDialog"
+    @cancel="nameDialog = null"
+  />
 
   <!-- 右下圆钮：同位开关，半藏右缘 hover 滑出，开面板变 X -->
   <button

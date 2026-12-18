@@ -158,8 +158,12 @@ export class AppDb {
     tx()
   }
 
-  createPlaylist(name: string): Playlist {
-    const id = `local:custom-${Date.now()}`
+  createPlaylist(name: string, fixedId?: string): Playlist {
+    if (fixedId) {
+      const exist = this.listPlaylists().find((p) => p.id === fixedId)
+      if (exist) return exist
+    }
+    const id = fixedId ?? `local:custom-${Date.now()}`
     const now = Date.now()
     this.db.prepare('INSERT INTO playlists (id, platform, name, cover_url, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
       .run(id, 'local', name, '', now, now)

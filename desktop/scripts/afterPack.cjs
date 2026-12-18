@@ -1,6 +1,6 @@
 /**
  * afterPack：在没有管理员权限 / 没有 winCodeSign 解压权限的 Windows 机器上，
- * 用随项目自带的 rcedit 给 PulsePlayer.exe 写入图标与版本信息。
+ * 用随项目自带的 rcedit 给 Xmusic.exe 写入图标与版本信息。
  *
  * 背景：electron-builder 默认会下载 winCodeSign-2.6.0.7z，其中含 macOS 的符号链接
  * （darwin/10.12/lib/*.dylib）。普通用户没有 SeCreateSymbolicLinkPrivilege，
@@ -15,7 +15,7 @@ module.exports = async function afterPack(context) {
   if (context.electronPlatformName !== 'win32') return
 
   const projectDir = context.packager.projectDir
-  const exe = path.join(context.appOutDir, 'PulsePlayer.exe')
+  const exe = path.join(context.appOutDir, 'Xmusic.exe')
   const icon = path.join(projectDir, 'build', 'icon.ico')
   const rcedit = path.join(projectDir, 'build', 'tools', 'rcedit-x64.exe')
 
@@ -30,10 +30,10 @@ module.exports = async function afterPack(context) {
 
   const args = [
     exe,
-    '--set-version-string', 'FileDescription', 'PulsePlayer 音乐播放器',
-    '--set-version-string', 'ProductName', 'PulsePlayer',
-    '--set-version-string', 'CompanyName', 'PulsePlayer',
-    '--set-version-string', 'LegalCopyright', 'Copyright © 2026 PulsePlayer',
+    '--set-version-string', 'FileDescription', 'Xmusic 音乐播放器',
+    '--set-version-string', 'ProductName', 'Xmusic',
+    '--set-version-string', 'CompanyName', 'Xmusic',
+    '--set-version-string', 'LegalCopyright', 'Copyright © 2026 Xmusic',
     '--set-file-version', context.packager.appInfo.version,
     '--set-product-version', context.packager.appInfo.version,
   ]

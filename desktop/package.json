@@ -19,7 +19,8 @@
     "test:stage4": "node scripts/test-stage4.mjs",
     "test:stage5": "node scripts/test-stage5.mjs",
     "icon": "node scripts/make-icon.mjs",
-    "dist": "npm run build && electron-builder --win --x64",
+    "ensure:model": "node scripts/ensure-separation-model.mjs",
+    "dist": "npm run ensure:model && npm run build && electron-builder --win --x64",
     "rebuild:native": "electron-rebuild -f -w better-sqlite3",
     "test:audit-pure": "node scripts/test-audit-pure.mjs"
   },

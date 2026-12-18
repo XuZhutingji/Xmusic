@@ -34,6 +34,9 @@ export const usePlayerStore = defineStore('player', {
     positionMs: 0,
     /** seek 提交通道：UI 调 seekTo 时 +1，engine watch 该值应用 currentTime */
     seekToken: 0,
+    /** 强制重载通道：同曲重播/不可播跳回同曲时 currentTrack id 不变、
+     *  engine 的换源 watch 不触发，靠它通知 engine 重新 loadAndPlay */
+    reloadToken: 0,
     volume: 0.8,
     muted: false,
     playMode: loadPlayMode(),
@@ -57,11 +60,15 @@ export const usePlayerStore = defineStore('player', {
     /** 以给定歌曲列表为队列开始播放（双击歌曲入口） */
     playQueue(tracks: Track[], startIndex: number) {
       if (tracks.length === 0 || startIndex < 0 || startIndex >= tracks.length) return
+      const sameTrack = this.currentTrack?.id === tracks[startIndex]!.id
       this.queue = [...tracks]
       this.currentIndex = startIndex
       this.positionMs = 0
       this.playbackError = ''
       this.isPlaying = true
+      // 换了曲目靠 engine 换源 watch 起播；只有同曲重播才需强制重载，
+      // 否则两条通道同时 loadAndPlay 会重复解析
+      if (sameTrack) this.reloadToken++
     },
     togglePlay() {
       if (this.currentIndex >= 0) this.isPlaying = !this.isPlaying
@@ -92,10 +99,12 @@ export const usePlayerStore = defineStore('player', {
           index = 0
         }
       }
+      const sameTrack = index === this.currentIndex
       this.currentIndex = index
       this.positionMs = 0
       this.playbackError = ''
       this.isPlaying = true
+      if (sameTrack) this.reloadToken++
     },
     /** 上一首：播放超过 3 秒先回曲首，否则切换上一首（到队首则绕到队尾） */
     prev() {
@@ -104,10 +113,13 @@ export const usePlayerStore = defineStore('player', {
         this.seekTo(0)
         return
       }
-      this.currentIndex = this.currentIndex <= 0 ? this.queue.length - 1 : this.currentIndex - 1
+      const prevIndex = this.currentIndex <= 0 ? this.queue.length - 1 : this.currentIndex - 1
+      const sameTrack = prevIndex === this.currentIndex
+      this.currentIndex = prevIndex
       this.positionMs = 0
       this.playbackError = ''
       this.isPlaying = true
+      if (sameTrack) this.reloadToken++
     },
     /** engine timeupdate 回写（UI 只读 positionMs，不直接改） */
     onTimeUpdate(ms: number) {

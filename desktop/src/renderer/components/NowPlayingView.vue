@@ -83,16 +83,21 @@ function onSeek(event: Event) {
    ⤢ 全屏开关、··· 打开更多面板（同钮再点关）。 */
 const likedCurrent = computed(() => {
   const t = track.value
-  if (!t) return false
-  const lib = playlistsStore.playlists.find((pl) => pl.name === '我的收藏')
-  return !!lib?.tracks.some((x) => x.id === t.id)
+  return !!t && playlistsStore.isFavorite(t.id)
 })
+/* 爱心是开关：实心再点取消收藏，空心点加入；结果如实提示，
+   且不切走当前歌单上下文（store 内建单 select:false） */
 async function likeCurrent() {
   const t = track.value
-  if (!t || likedCurrent.value) return
-  let lib = playlistsStore.playlists.find((pl) => pl.name === '我的收藏')
-  if (!lib) lib = await playlistsStore.create('我的收藏')
-  await playlistsStore.addTrack(lib.id, t)
+  if (!t) return
+  try {
+    const action = await playlistsStore.toggleFavorite(t)
+    modeToast.value = action === 'added' ? '已加入我的收藏' : '已取消收藏'
+  } catch (err) {
+    modeToast.value = `收藏操作失败：${err instanceof Error ? err.message : String(err)}`
+  }
+  if (modeToastTimer) clearTimeout(modeToastTimer)
+  modeToastTimer = setTimeout(() => { modeToast.value = '' }, 1800)
 }
 function toggleFullscreen() {
   if (document.fullscreenElement) void document.exitFullscreen().catch(() => {})
@@ -1190,7 +1195,7 @@ onBeforeUnmount(() => {
               <CoverImg class="np-brush-card-cover" empty-class="np-brush-card-cover" :src="track.coverUrl" :initial="track.title" />
               <p class="np-brush-card-title">{{ track.title }}</p>
               <p class="np-brush-card-artist">{{ track.artist }}</p>
-              <p class="np-brush-card-icons"><button type="button" :title="likedCurrent ? '已在我的收藏' : '收藏到我的收藏'" :aria-label="likedCurrent ? '已在我的收藏' : '收藏到我的收藏'" @click.stop="likeCurrent">{{ likedCurrent ? '♥' : '♡' }}</button><button type="button" title="全屏开关" aria-label="全屏开关" @click.stop="toggleFullscreen">⤢</button><button type="button" title="更多" aria-label="更多" @click.stop="uiStore.togglePanel('more')">···</button></p>
+              <p class="np-brush-card-icons"><button type="button" :title="likedCurrent ? '取消收藏' : '收藏到我的收藏'" :aria-label="likedCurrent ? '取消收藏' : '收藏到我的收藏'" :aria-pressed="likedCurrent" @click.stop="likeCurrent">{{ likedCurrent ? '♥' : '♡' }}</button><button type="button" title="全屏开关" aria-label="全屏开关" @click.stop="toggleFullscreen">⤢</button><button type="button" title="更多" aria-label="更多" @click.stop="uiStore.togglePanel('more')">···</button></p>
             </aside>
             <div class="np-brush-sub" aria-hidden="true">
               <p>{{ track.title }} · {{ track.artist }}</p>
@@ -1206,7 +1211,7 @@ onBeforeUnmount(() => {
             <aside class="np-cam-card">
               <button type="button" class="np-cam-card-x" title="收回封面墙" aria-label="收回封面墙" @click.stop="emit('close')">×</button>
               <CoverImg class="np-cam-card-cover" empty-class="np-cam-card-cover" :src="track.coverUrl" :initial="track.title" />
-              <p class="np-cam-card-icons"><button type="button" :title="likedCurrent ? '已在我的收藏' : '收藏到我的收藏'" :aria-label="likedCurrent ? '已在我的收藏' : '收藏到我的收藏'" @click.stop="likeCurrent">{{ likedCurrent ? '♥' : '♡' }}</button><button type="button" title="全屏开关" aria-label="全屏开关" @click.stop="toggleFullscreen">⤢</button><button type="button" title="更多" aria-label="更多" @click.stop="uiStore.togglePanel('more')">···</button></p>
+              <p class="np-cam-card-icons"><button type="button" :title="likedCurrent ? '取消收藏' : '收藏到我的收藏'" :aria-label="likedCurrent ? '取消收藏' : '收藏到我的收藏'" :aria-pressed="likedCurrent" @click.stop="likeCurrent">{{ likedCurrent ? '♥' : '♡' }}</button><button type="button" title="全屏开关" aria-label="全屏开关" @click.stop="toggleFullscreen">⤢</button><button type="button" title="更多" aria-label="更多" @click.stop="uiStore.togglePanel('more')">···</button></p>
               <p class="np-cam-card-title">{{ track.title }}</p>
               <p class="np-cam-card-artist">{{ track.artist }}</p>
             </aside>

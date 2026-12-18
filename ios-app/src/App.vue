@@ -452,7 +452,8 @@ function refreshBlindOpened() {
 }
 refreshBlindOpened()
 async function playBlind(t: BlindTrack) {
-  const all = playlists.value.flatMap((pl) => pl.tracks)
+  // 队列去重：同一首在多个歌单里只留一份（blindPoolSongs 已去重）
+  const all = blindPoolSongs.value
   const local = all.find((x) => x.id === t.id)
   if (local) { void playSong(local, all); return }
   const demo = blindDemoSongs.value.find((x) => x.id === t.id)
@@ -1146,9 +1147,22 @@ interface FoliaCell { key: number; song: Song; col: number; row: number; dim: nu
    竖屏 8→6 列），中央卡 hole 相应收为 3×2 / 2×2 保持比例协调 */
 /* p3 排太满：整墙格子从竖屏 6×11 / 横屏 11×6 降到 5×9 / 8×6（约减 1/3），
    格子放大、墙不再密不透风；中央 hole 仍 2×2 保持小播放器份量。 */
-const foliaGeom = computed(() => isLandscape.value
-  ? { cols: 8, rows: 6, left: -22, top: -30, w: 148, h: 156, holeC: 2, holeR: 2, hole0: { col: 3, row: 2 } }
-  : { cols: 5, rows: 9, left: -30, top: -36, w: 160, h: 174, holeC: 2, holeR: 2, hole0: { col: 2, row: 3 } })
+/* 三套墙包共用挤开机制、但几何必须真不同（序 2026-12-16 反馈主页只剩
+   两种/风格包重复）：slant 格大而疏、中央卡更宽；rhythm 保持已认可的
+   5×9 规则拼贴；bravais 格小而密、中央卡竖长。切包 watch 已 resetWallHome，
+   hole/pan 按新几何重算。 */
+const foliaGeom = computed(() => {
+  const land = isLandscape.value
+  if (stylePack.value === 'slant') return land
+    ? { cols: 7, rows: 5, left: -18, top: -24, w: 136, h: 148, holeC: 2, holeR: 2, hole0: { col: 2, row: 1 } }
+    : { cols: 4, rows: 7, left: -22, top: -27, w: 144, h: 154, holeC: 2, holeR: 2, hole0: { col: 1, row: 2 } }
+  if (stylePack.value === 'bravais') return land
+    ? { cols: 10, rows: 7, left: -26, top: -34, w: 152, h: 168, holeC: 3, holeR: 3, hole0: { col: 3, row: 2 } }
+    : { cols: 6, rows: 10, left: -34, top: -40, w: 168, h: 180, holeC: 2, holeR: 3, hole0: { col: 2, row: 3 } }
+  return land
+    ? { cols: 8, rows: 6, left: -22, top: -30, w: 148, h: 156, holeC: 2, holeR: 2, hole0: { col: 3, row: 2 } }
+    : { cols: 5, rows: 9, left: -30, top: -36, w: 160, h: 174, holeC: 2, holeR: 2, hole0: { col: 2, row: 3 } }
+})
 const foliaCells = computed<FoliaCell[]>(() => {
   const { cols, rows } = foliaGeom.value
   const list = wallTracks.value
@@ -2432,8 +2446,11 @@ function onTouchEnd(e: TouchEvent) {
   const ax = Math.abs(dx); const ay = Math.abs(dy)
   if (Math.max(ax, ay) < 56) return
   const target = e.target as HTMLElement
-  // 「接下来」横条的横滑归它自己（松手聚焦滑到的歌），不触发整页左右滑切焦点
-  if (target.closest('input, textarea, .sheet-mask, .queue-strip')) return
+  // 「接下来」横条的横滑归它自己（松手聚焦滑到的歌），不触发整页左右滑切焦点；
+  // 封面墙主页的拖动归墙自己平移浏览，不触发上滑进播放页/左右滑切焦点
+  // （序 2026-12-16 真机反馈：主页划着划着就进播放器了）。
+  // 进播放页仍走中央卡点击、「舞台 ›」展开钮与底部胶囊。
+  if (target.closest('input, textarea, .sheet-mask, .queue-strip, .folia-home')) return
   suppressClickUntil = Date.now() + 350
   if (ax > ay * 1.4) {
     if (view.value === 'home') focusStep(dx < 0 ? 1 : -1)
@@ -2520,15 +2537,26 @@ function openCurrentSongMenu() {
   menuSong.value = current.value
   openPanel('songmenu')
 }
-function addToLibrary(song: Song) {
+function isInLibrary(song: Song | null | undefined): boolean {
+  if (!song) return false
+  return !!playlists.value.find((p) => p.id === 'local:library')?.tracks.some((s) => s.id === song.id)
+}
+/* 爱心是开关：已收藏→取消，未收藏→加入；状态与提示都如实，
+   且不切 activePlaylistId——收藏不该把主页封面墙上下文换走 */
+function toggleLibrary(song: Song) {
   let lib = playlists.value.find((p) => p.id === 'local:library')
   if (!lib) {
     lib = { id: 'local:library', platform: 'local', name: '我的收藏', coverUrl: song.coverUrl, tracks: [] }
     playlists.value.unshift(lib)
   }
-  if (!lib.tracks.some((s) => s.id === song.id)) lib.tracks.unshift(song)
-  activePlaylistId.value = lib.id
-  showToast('已加入我的收藏')
+  if (lib.tracks.some((s) => s.id === song.id)) {
+    lib.tracks = lib.tracks.filter((s) => s.id !== song.id)
+    showToast('已取消收藏')
+  } else {
+    lib.tracks.unshift(song)
+    if (!lib.coverUrl && song.coverUrl) lib.coverUrl = song.coverUrl
+    showToast('已加入我的收藏')
+  }
 }
 
 /* ---------- 扫码/登录同步歌单（替代链接导入） ----------
@@ -2819,9 +2847,10 @@ function pickPlaylistForSong(target: Playlist) {
   const song = promptDialog.value?.song
   closePrompt()
   if (!song) return
-  if (!target.tracks.some((t: Song) => t.id === song.id)) target.tracks.push(song)
+  const already = target.tracks.some((t: Song) => t.id === song.id)
+  if (!already) target.tracks.push(song)
   if (!target.coverUrl && song.coverUrl) target.coverUrl = song.coverUrl
-  showToast(`已加入「${target.name}」`)
+  showToast(already ? `已在「${target.name}」里` : `已加入「${target.name}」`)
 }
 function removeSongFromPlaylist(playlistId: string, songId: string) {
   const target = playlists.value.find((p) => p.id === playlistId)
@@ -3197,7 +3226,7 @@ onMounted(() => {
                 <span v-else class="cell-fallback"><b>{{ initial(current) }}</b></span>
                 <p class="brush-card-title">{{ current.title }}</p>
                 <p class="brush-card-artist">{{ current.artist }}</p>
-                <p class="brush-card-icons"><button type="button" aria-label="加入我的收藏" @click.stop="current && addToLibrary(current)">♡</button><button type="button" aria-label="横竖屏切换" @click.stop="setOrientation(isLandscape ? 'portrait' : 'landscape')">⤢</button><button type="button" aria-label="歌曲菜单" @click.stop="openCurrentSongMenu">···</button></p>
+                <p class="brush-card-icons"><button type="button" :aria-label="isInLibrary(current) ? '取消收藏' : '加入我的收藏'" :aria-pressed="isInLibrary(current)" @click.stop="current && toggleLibrary(current)">{{ isInLibrary(current) ? '♥' : '♡' }}</button><button type="button" aria-label="横竖屏切换" @click.stop="setOrientation(isLandscape ? 'portrait' : 'landscape')">⤢</button><button type="button" aria-label="歌曲菜单" @click.stop="openCurrentSongMenu">···</button></p>
               </aside>
               <div class="brush-sub" aria-hidden="true">
                 <p>{{ current.title }} · {{ current.artist }}</p>
@@ -3213,7 +3242,7 @@ onMounted(() => {
                 <button type="button" class="cam-card-x" aria-label="收回封面墙" @click.stop="goBackLayer">×</button>
                 <img v-if="coverOk(current)" :src="current.coverUrl" alt="" draggable="false" @error="markCoverBroken(current)" />
                 <span v-else class="cell-fallback"><b>{{ initial(current) }}</b></span>
-                <p class="cam-card-icons"><button type="button" aria-label="加入我的收藏" @click.stop="current && addToLibrary(current)">♡</button><button type="button" aria-label="横竖屏切换" @click.stop="setOrientation(isLandscape ? 'portrait' : 'landscape')">⤢</button><button type="button" aria-label="歌曲菜单" @click.stop="openCurrentSongMenu">···</button></p>
+                <p class="cam-card-icons"><button type="button" :aria-label="isInLibrary(current) ? '取消收藏' : '加入我的收藏'" :aria-pressed="isInLibrary(current)" @click.stop="current && toggleLibrary(current)">{{ isInLibrary(current) ? '♥' : '♡' }}</button><button type="button" aria-label="横竖屏切换" @click.stop="setOrientation(isLandscape ? 'portrait' : 'landscape')">⤢</button><button type="button" aria-label="歌曲菜单" @click.stop="openCurrentSongMenu">···</button></p>
                 <p class="cam-card-title">{{ current.title }}</p>
                 <p class="cam-card-artist">{{ current.artist }}</p>
               </aside>
@@ -3449,7 +3478,7 @@ onMounted(() => {
                 </span>
                 <span class="result-actions">
                   <button class="mini-cta" @click="playSong(song, searchResults); closePanel()">播放</button>
-                  <button class="mini-cta ghost" @click="addToLibrary(song)">收藏</button>
+                  <button class="mini-cta ghost" @click="toggleLibrary(song)">{{ isInLibrary(song) ? '取消收藏' : '收藏' }}</button>
                   <button class="mini-cta ghost" @click="addSongToPlaylist(song)">＋歌单</button>
                 </span>
               </div>
@@ -3582,7 +3611,7 @@ onMounted(() => {
                 {{ current?.id === menuSong.id && playing ? '暂停' : '播放这首' }}</button>
               <button @click="closePanel(); enterStage()">进入播放页</button>
               <button @click="addSongToPlaylist(menuSong)">加入歌单…</button>
-              <button @click="addToLibrary(menuSong)">加入我的收藏</button>
+              <button @click="toggleLibrary(menuSong)">{{ isInLibrary(menuSong) ? '取消收藏' : '加入我的收藏' }}</button>
               <button v-if="menuSongInActive && activePlaylist"
                 @click="removeSongFromPlaylist(activePlaylist.id, menuSong.id); closePanel()">从当前歌单移除</button>
               <button @click="cyclePlayMode">播放方式 · {{ PLAY_MODE_LABELS[playMode] }}</button>
@@ -3624,7 +3653,7 @@ onMounted(() => {
     </Transition>
 
     <Transition name="bb-fade">
-      <BlindBox v-if="blindOpen" :tracks="blindTracks" :ambient-cover="current?.coverUrl || ''"
+      <BlindBox v-if="blindOpen" :tracks="blindTracks" :demo="!blindPoolSongs.length" :ambient-cover="current?.coverUrl || ''"
         :lyric-line="currentLine?.text || ''"
         @play="playBlind" @close="blindOpen = false; refreshBlindOpened()" />
     </Transition>
@@ -5602,6 +5631,22 @@ onMounted(() => {
   font-weight:900;font-style:italic;letter-spacing:-.01em}
 .folia-home.genre-melancholy .folia-title{font-weight:500;letter-spacing:.16em}
 .folia-home.genre-electronic .folia-title{letter-spacing:.06em}
+/* 三套墙包格面处理真拉开（几何见 foliaGeom）：slant 斜切格+左对齐大标题；
+   bravais 无字磁贴墙、格面不压暗只靠黑缝，中央卡直角无圆角；
+   rhythm 保持规则拼贴+曲风压暗原样。 */
+.app.pack-slant .folia-cell .cover-fill,.app.pack-slant .folia-cell .cell-fallback{
+  clip-path:polygon(0 0,100% 0,92% 100%,0 100%)}
+.app.pack-slant .folia-cell::after{clip-path:polygon(0 0,100% 0,92% 100%,0 100%)}
+.app.pack-slant .folia-title{font-style:italic;font-weight:900;transform:skewX(-6deg);transform-origin:0 100%}
+.app.pack-slant .folia-central{border-radius:2px}
+.app.pack-bravais .folia-cell-title{display:none}
+.app.pack-bravais .folia-cell.dim-0::after{opacity:.04}
+.app.pack-bravais .folia-cell.dim-1::after{opacity:.14}
+.app.pack-bravais .folia-cell.dim-2::after{opacity:.26}
+.app.pack-bravais .folia-cell.dim-3::after{opacity:.4}
+.app.pack-bravais .folia-central{border-radius:0}
+.app.pack-bravais .folia-title{font-weight:900;letter-spacing:-.01em}
+.app.view-home.pack-slant .capsule,.app.view-home.pack-bravais .capsule{display:none!important}
 
 /* ---- 播放页 Folia 沉浸 + 曲风形态 ---- */
 .app.pack-rhythm.view-now .bg-layer.front{opacity:.46}
@@ -6167,4 +6212,27 @@ onMounted(() => {
 .app.force-portrait .capsule{max-width:calc(100cqw - 32px)}
 .app.force-portrait .capsule.tall{max-width:none}
 .app.force-portrait .sheet{max-width:calc(100cqw - 32px)}
+
+/* ---- 7. 轮播两套主页几何拉开（序真机反馈「主页只剩两种/风格包重复」）----
+   misthand/free 此前共用同一 --card-w 与居中骨架，只换卡面处理，
+   切包像换色。竖屏分几何：misthand 拍立得收小左偏、右侧留给竖排
+   歌手、邻卡退成雾里淡影、接下来横条同步收小；free 展柜卡放大
+   居中、邻卡贴近更亮、歌名区居中。控件位置/点击、横屏、播放页不动。 */
+.app.view-home.pack-misthand:not(.is-landscape) .carousel{--card-w:min(66cqw,272px,32cqh)}
+.app.view-home.pack-misthand:not(.is-landscape) .card-stage{justify-items:start;padding-left:8cqw}
+.app.view-home.pack-misthand:not(.is-landscape) .carousel:not(.expanding) .side-card{
+  opacity:.38;filter:grayscale(.6) brightness(.94)}
+.app.view-home.pack-misthand:not(.is-landscape) .card-meta{transform:translateX(-7cqw)}
+.app.view-home.pack-misthand:not(.is-landscape) .queue-item{width:56px}
+.app.view-home.pack-misthand:not(.is-landscape) .queue-cover{width:56px;height:56px;border-radius:8px}
+.app.view-home.pack-free:not(.is-landscape) .carousel{--card-w:min(82cqw,340px,38.5cqh)}
+.app.view-home.pack-free:not(.is-landscape) .carousel:not(.expanding) .side-card{
+  opacity:.82;filter:brightness(.85) saturate(.95)}
+.app.view-home.pack-free:not(.is-landscape) .side-l{transform:translate(-66%,-50%) scale(.92)}
+.app.view-home.pack-free:not(.is-landscape) .side-r{transform:translate(66%,-50%) scale(.92)}
+.app.view-home.pack-free:not(.is-landscape) .card-meta{text-align:center}
+.app.view-home.pack-free:not(.is-landscape) .meta-title-row{justify-content:center}
+.app.view-home.pack-free:not(.is-landscape) .central-title{flex:none;max-width:100%}
+.app.view-home.pack-free:not(.is-landscape) .card-meta .hero-artist,
+.app.view-home.pack-free:not(.is-landscape) .card-meta .mid-lyric{text-align:center}
 </style>
