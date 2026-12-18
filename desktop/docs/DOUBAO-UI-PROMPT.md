@@ -10,9 +10,9 @@
 
 - 项目名：PulsePlayer，Windows 桌面音乐播放器
 - 技术栈：Electron 30 + Vue 3 + TypeScript + Pinia + Canvas 2D
-- **源码目录**（就在你当前工作环境里）：`C:\Users\<user>\Documents\deepseek-harness\default-workspace\pulse-player`
+- **源码目录**（就在你当前工作环境里）：`%USERPROFILE%\Documents\deepseek-harness\default-workspace\pulse-player`
 - **必读**：先完整读 `pulse-player/HANDOFF.md`，里面写了架构、目录、构建打包部署命令、以及哪些文件不能碰。
-- 已安装运行位置：`C:\Users\<user>\AppData\Local\Programs\PulsePlayer\PulsePlayer.exe`
+- 已安装运行位置：`%USERPROFILE%\AppData\Local\Programs\PulsePlayer\PulsePlayer.exe`
 
 ## 二、硬约束（违反即返工）
 

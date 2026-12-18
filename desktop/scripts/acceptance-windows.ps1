@@ -1,5 +1,5 @@
 ﻿# ============================================================================
-#  PulsePlayer · Windows 真机验收脚本（九项清单）
+#  Xmusic · Windows 真机验收脚本（九项清单）
 #  用法：在解压后的 pulse-player 目录里，用 PowerShell 执行
 #      powershell -ExecutionPolicy Bypass -File scripts\acceptance-windows.ps1
 #  可选参数：
@@ -18,9 +18,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AppName = 'PulsePlayer'
-$ExeName = 'PulsePlayer.exe'
-$SetupRel = 'release\PulsePlayer-Setup-0.1.0.exe'
+$AppName = 'Xmusic'
+$ExeName = 'Xmusic.exe'
+$SetupRel = 'release\Xmusic-Setup-3.14a.exe'
 $ReportPath = Join-Path (Get-Location) 'acceptance-report.txt'
 $script:Results = New-Object System.Collections.ArrayList
 
@@ -46,7 +46,7 @@ function Wait-Until([scriptblock]$Condition, [int]$TimeoutSec) {
   return $false
 }
 
-Write-Host '================ PulsePlayer Windows 真机验收 ================'
+Write-Host '================ Xmusic Windows 真机验收 ================'
 $osCaption = (Get-CimInstance Win32_OperatingSystem).Caption
 Write-Host ("系统：{0}" -f $osCaption)
 
@@ -144,8 +144,8 @@ $r7 = Ask-Manual '粒子律动与面板调节实时生效？'
 Add-Result 7 '粒子可视化' $r7 '人工确认'
 
 # ---------- 8. 数据落盘 + 重启数据仍在 ----------
-Write-Host "`n[8/9] 完全退出 → 检查 %APPDATA%\PulsePlayer\pulse-player.db → 重启验证数据仍在"
-Write-Host '  请先完全关闭 PulsePlayer 窗口，然后回车继续'
+Write-Host "`n[8/9] 完全退出 → 检查 %APPDATA%\Xmusic\pulse-player.db → 重启验证数据仍在"
+Write-Host '  请先完全关闭 Xmusic 窗口，然后回车继续'
 [void](Read-Host '  （回车继续）')
 Get-Process -Name $AppName -ErrorAction SilentlyContinue | Stop-Process -Force
 $DbPath = Join-Path $env:APPDATA ($AppName + '\pulse-player.db')
@@ -182,12 +182,12 @@ if (-not $SkipUninstall) {
   Add-Result 9 '卸载' ($dirGone -and $lnkGone) ("目录已删={0} 快捷方式已删={1}；用户数据目录保留={2}（预期应保留）" -f $dirGone, $lnkGone, $dataKept)
   }
 } else {
-  Add-Result 9 '卸载' $true ('跳过（-SkipUninstall）——人工卸载时核对：目录与快捷方式消失、%APPDATA%\PulsePlayer 保留')
+  Add-Result 9 '卸载' $true ('跳过（-SkipUninstall）——人工卸载时核对：目录与快捷方式消失、%APPDATA%\Xmusic 保留')
 }
 
 # ---------- 报告 ----------
 $report = @()
-$report += 'PulsePlayer Windows 真机验收报告'
+$report += 'Xmusic Windows 真机验收报告'
 $report += ('生成时间：' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
 $report += ('系统：' + $osCaption)
 try { $report += ('Node：' + (node --version)) } catch { $report += 'Node：未安装' }

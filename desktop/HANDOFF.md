@@ -9,7 +9,7 @@
 Windows 桌面音乐播放器（Electron）。核心能力：**导入 QQ 音乐 / 网易云的歌单，直接播放；播放页有粒子律动效果**。
 
 - 技术栈：Electron 30.5.1 + Vue 3 + TypeScript + Pinia + better-sqlite3 + Canvas 2D 粒子
-- 安装位置：`C:\Users\<user>\AppData\Local\Programs\PulsePlayer\`（当前用户级安装，免管理员）
+- 安装位置：`%USERPROFILE%\AppData\Local\Programs\PulsePlayer\`（当前用户级安装，免管理员）
 - 源码位置：本仓库根目录（`pulse-player/`）
 - 数据库：`%APPDATA%\PulsePlayer\pulse-player.db`（SQLite，WAL）
 
