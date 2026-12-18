@@ -1,7 +1,7 @@
 {
   "name": "xmusic",
   "productName": "Xmusic",
-  "version": "3.14a",
+  "version": "3.14.0",
   "private": true,
   "description": "Xmusic 3.14a · 统一点击模型 / 四套风格包 / Folia 三态动效 / 扫码选歌单同步 / QQ+网易云聚合原唱播放器",
   "main": "dist-electron/electron/main.js",

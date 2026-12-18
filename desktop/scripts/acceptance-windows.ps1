@@ -20,7 +20,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $AppName = 'Xmusic'
 $ExeName = 'Xmusic.exe'
-$SetupRel = 'release\Xmusic-Setup-3.14a.exe'
+$SetupRel = 'release\Xmusic-Setup-3.14.0.exe'
 $ReportPath = Join-Path (Get-Location) 'acceptance-report.txt'
 $script:Results = New-Object System.Collections.ArrayList
 
