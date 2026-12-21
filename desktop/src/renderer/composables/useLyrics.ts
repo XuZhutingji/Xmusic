@@ -38,22 +38,41 @@ export function useTrackLyrics(trackId: () => string | null | undefined): TrackL
       }
       loading.value = true
       lines.value = []
-      void window.api
-        .getLyrics(id)
-        .then((result) => {
-          const sorted =
-            result.status === 'ok'
-              ? [...result.lines].sort((a, b) => a.timeMs - b.timeMs)
-              : []
-          cache.set(id, sorted)
-          if (my === token) lines.value = sorted
-        })
-        .catch(() => {
-          if (my === token) lines.value = []
-        })
-        .finally(() => {
-          if (my === token) loading.value = false
-        })
+      const load = (attempt: number): void => {
+        void window.api
+          .getLyrics(id)
+          .then((result) => {
+            const sorted =
+              result.status === 'ok'
+                ? [...result.lines].sort((a, b) => a.timeMs - b.timeMs)
+                : []
+            // 空歌词不缓存（第二批）：首播网络抖动/未登录拿到空，
+            // 同曲内 12 秒后自动重试一次，切走再切回也会重新拉，
+            // 不用重启 app。非空才落缓存。
+            if (sorted.length > 0) cache.set(id, sorted)
+            if (my === token) {
+              lines.value = sorted
+              loading.value = false
+              if (sorted.length === 0 && attempt === 0) {
+                setTimeout(() => {
+                  if (my === token) load(1)
+                }, 12_000)
+              }
+            }
+          })
+          .catch(() => {
+            if (my === token) {
+              lines.value = []
+              loading.value = false
+              if (attempt === 0) {
+                setTimeout(() => {
+                  if (my === token) load(1)
+                }, 12_000)
+              }
+            }
+          })
+      }
+      load(0)
     },
     { immediate: true },
   )

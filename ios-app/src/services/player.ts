@@ -152,6 +152,7 @@ export async function getLyrics(song: Song, cookies: Cookies): Promise<LyricsLin
     ).catch(() => null)
     if (matched) lines = await fetchLyrics(matched.src, matched.key, cookies)
   }
-  lyricsCache.set(song.id, lines)
+  // 空歌词不落永久缓存（第二批，与桌面同口径）：下次播放重试
+  if (lines.length > 0) lyricsCache.set(song.id, lines)
   return lines
 }

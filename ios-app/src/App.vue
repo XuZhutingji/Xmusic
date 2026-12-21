@@ -1988,9 +1988,17 @@ async function loadAndPlay(song: Song, opts: { force?: boolean; skipDirect?: boo
     currentRemoteUrl = resolved.url
     // 锁屏/灵动岛元数据与歌词不等 play() 成功：NotAllowedError 时也要齐全
     updateMediaSession(song)
-    getLyrics(song, cookies).then((lines) => {
-      if (token === loadToken && current.value?.id === song.id) lyrics.value = lines
-    })
+    // 空歌词不缓存（第二批）：首播拿到空时同曲 12 秒后重试一次
+    const loadLyrics = (attempt: number): void => {
+      getLyrics(song, cookies).then((lines) => {
+        if (token !== loadToken || current.value?.id !== song.id) return
+        lyrics.value = lines
+        if (lines.length === 0 && attempt === 0) {
+          window.setTimeout(() => loadLyrics(1), 12_000)
+        }
+      }).catch(() => undefined)
+    }
+    loadLyrics(0)
     // 分离开启也不阻塞出声：先 plainAudio 直链立即播，blob 取回后
     // syncStemSource 无缝切到 stemAudio（旧版等整首下载完才出声，
     // 且给 plain 设 src+preload 还会平行再下载一遍整首）

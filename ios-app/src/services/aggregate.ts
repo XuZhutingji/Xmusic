@@ -19,6 +19,11 @@ export interface MusicSourceOptions {
 export function normTitle(input: string): string {
   return input
     .toLowerCase()
+    // 繁简归一 + 全角拉丁转半角（第二批）：繁体标题与简体同版能对上
+    .replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .split('')
+    .map((ch) => TRAD_TO_SIMP[ch] ?? ch)
+    .join('')
     .replace(/\([^)]*\)|（[^）]*）|\[[^\]]*\]|【[^】]*】/g, ' ')
     .replace(/\b(feat|ft)\.?\s.*$/g, ' ')
     .replace(/[-–—]\s*(remaster(ed)?|single|ep)\b.*$/g, ' ')
@@ -28,10 +33,26 @@ export function normTitle(input: string): string {
 
 /** 歌手归一化：去分隔与空格，并去掉重音符号（bôa → boa） */
 const TRAD_TO_SIMP: Record<string, string> = {
+  見: '见', 覺: '觉', 觀: '观', 親: '亲', 讓: '让', 誰: '谁', 謝: '谢', 話: '话',
+  語: '语', 詩: '诗', 詞: '词', 誠: '诚', 諾: '诺', 謊: '谎', 變: '变', 戀: '恋',
   師: '师', 麼: '么', 這: '这', 們: '们', 國: '国', 愛: '爱', 樂: '乐', 島: '岛',
   櫻: '樱', 澤: '泽', 濱: '滨', 廣: '广', 東: '东', 車: '车', 馬: '马', 龍: '龙',
   鳳: '凤', 雲: '云', 風: '风', 傑: '杰', 倫: '伦', 華: '华', 劉: '刘', 張: '张',
-  陳: '陈', 黃: '黄', 楊: '杨', 吳: '吴', 鄭: '郑', 謝: '谢', 蔡: '蔡', 許: '许',
+  陳: '陈', 黃: '黄', 楊: '杨', 吳: '吴', 鄭: '郑', 蔡: '蔡', 許: '许', 歡: '欢',
+  傷: '伤', 淚: '泪', 夢: '梦', 憶: '忆', 願: '愿', 遠: '远', 邊: '边', 過: '过',
+  還: '还', 歲: '岁', 時: '时', 間: '间', 點: '点', 聽: '听', 說: '说', 講: '讲',
+  讀: '读', 寫: '写', 給: '给', 記: '记', 認: '认', 識: '识', 應: '应', 該: '该',
+  當: '当', 將: '将', 進: '进', 連: '连', 達: '达', 選: '选', 遺: '遗', 錯: '错',
+  鐵: '铁', 銀: '银', 錢: '钱', 門: '门', 閉: '闭', 開: '开', 關: '关', 聞: '闻',
+  聲: '声', 響: '响', 飛: '飞', 飄: '飘', 霧: '雾', 雪: '雪', 靈: '灵', 靜: '静',
+  顏: '颜', 顧: '顾', 頭: '头', 臉: '脸', 眼: '眼', 雙: '双', 單: '单', 隻: '只',
+  條: '条', 個: '个', 為: '为', 與: '与', 於: '于', 從: '从', 來: '来', 後: '后',
+  裡: '里', 內: '内', 萬: '万', 億: '亿', 兩: '两', 幾: '几', 無: '无', 沒: '没',
+  並: '并', 會: '会', 實: '实', 現: '现', 場: '场', 慶: '庆', 節: '节', 禮: '礼',
+  曆: '历', 歷: '历', 歸: '归', 離: '离', 難: '难', 易: '易', 雜: '杂', 亂: '乱',
+  優: '优', 憂: '忧', 懷: '怀', 驚: '惊', 嚇: '吓', 嘆: '叹', 喚: '唤', 喪: '丧',
+  圓: '圆', 團: '团', 圍: '围', 圖: '图', 園: '园', 壓: '压', 壞: '坏', 塊: '块',
+  堅: '坚', 報: '报',
 }
 export function normArtist(input: string): string {
   return input
@@ -59,6 +80,13 @@ const VERSION_TAG_PATTERNS: Array<[string, RegExp]> = [
   ['demo', /\bdemo\b|试听|片段|剪辑版/i],
   ['bgm', /\bbgm\b|环绕版|黑胶版|铃声版/i],
   ['medley', /串烧|组曲|\bmedley\b/i],
+  ['cantonese', /粤语版|粵語版|粤语|粵語|cantonese/i],
+  ['mandarin', /国语版|國語版|普通话版|国语|國語|mandarin/i],
+  ['english', /英文版|英语版|english\s*version/i],
+  ['japanese', /日文版|日语版|japanese\s*version/i],
+  ['korean', /韩文版|韩语版|korean\s*version/i],
+  ['chorus', /合唱版|合唱|对唱版|对唱|群星版/i],
+  ['rerecord', /重录版|重錄版|重新录制|新录版|re-?recorded/i],
 ]
 
 export function versionTags(title: string, album = ''): Set<string> {
@@ -196,22 +224,45 @@ export function isOriginalMatch(
   return diff <= 3 && albumStrong && crossLanguage
 }
 
+// 手机搜索超时+缓存（第二批，与桌面同口径）：单源 6s 截止，一平台
+// 挂住不无限等；双源都按时返回才缓存 3 分钟，空源不缓存免钉故障
+const searchCache = new Map<string, { at: number; songs: UnionSong[] }>()
+async function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ms) }),
+    ])
+  } finally { if (timer) clearTimeout(timer) }
+}
 async function searchAll(
   keyword: string,
   limit: number,
   options: MusicSourceOptions = {},
 ): Promise<UnionSong[]> {
+  const key = `${keyword}|${limit}|${options.neteaseCookie ? 1 : 0}${options.qqCookie ? 1 : 0}`
+  const hit = searchCache.get(key)
+  if (hit && Date.now() - hit.at < 180_000) return hit.songs
   const results = await Promise.allSettled([
-    searchNetease(keyword, limit, options.neteaseCookie ?? ''),
-    searchQq(keyword, limit, options.qqCookie ?? ''),
+    withDeadline(searchNetease(keyword, limit, options.neteaseCookie ?? ''), 6000),
+    withDeadline(searchQq(keyword, limit, options.qqCookie ?? ''), 6000),
   ])
   const out: UnionSong[] = []
+  let bothOk = true
   for (const r of results) {
-    if (r.status === 'fulfilled') {
+    if (r.status === 'fulfilled' && r.value) {
       r.value.forEach((song, i) => out.push({ ...song, rank: i }))
     } else {
-      options.diag?.errors.push(r.reason instanceof Error ? r.reason.message : String(r.reason))
+      bothOk = false
+      if (r.status === 'rejected') {
+        options.diag?.errors.push(r.reason instanceof Error ? r.reason.message : String(r.reason))
+      }
     }
+  }
+  if (bothOk && out.length) {
+    if (searchCache.size > 60) searchCache.clear()
+    searchCache.set(key, { at: Date.now(), songs: out })
   }
   return out
 }

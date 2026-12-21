@@ -116,6 +116,8 @@ export async function getLyricsForTrack(
       lines = []
     }
   }
-  cache.set(track.id, lines)
+  // 空歌词不落永久缓存：网络抖动/未登录首播拿到空，下次播放重试，
+  // 不用重启 app（第二批修复）。非空才缓存。
+  if (lines.length > 0) cache.set(track.id, lines)
   return lines
 }
